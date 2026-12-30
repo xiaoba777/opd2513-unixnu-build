@@ -491,7 +491,7 @@ void touchWorker(void *arg, wait_result_t) {
                                               wakeEvents, cnt,
                                               fingers[0].x, fingers[0].y, hx, hy,
                                               native_touch_hid_reports, hidRc);
-                        } else if (totalEvents < 12u || cnt != prevCount) {
+                        } else if (totalEvents < 12u) {
                             iceland_power_log("iceland-touch: event #%u fingers=%u raw=(%u,%u) hid=(%u,%u)\n",
                                               ++totalEvents, cnt,
                                               cnt ? fingers[0].x : 0u, cnt ? fingers[0].y : 0u, hx, hy);

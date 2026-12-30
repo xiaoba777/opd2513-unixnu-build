@@ -21,6 +21,10 @@
 static const NSTimeInterval kNextField = 0.3;
 // Debounce focus-enter rise so transient activate->deactivate flashes from button clicks never pop the keyboard.
 static const NSTimeInterval kRiseDebounce = 0.12;
+// Tap-to-focus correlation windows and drag threshold so passive focus and scroll gestures never pop the keyboard.
+static const CFTimeInterval kTapFocusWindow = 0.65;
+static const CFTimeInterval kDirectTapFallbackWindow = 0.45;
+static const CGFloat kDragThreshold = 14.0;
 // The system ignores a caps lock shorter than 75 ms (IOHIDFamily IOHIDKeyboardFilter.mm, kCapsLockDelayMS).
 static const NSTimeInterval kCapsLockHold = 0.1;
 
@@ -38,9 +42,8 @@ static AXUIElementRef copyFocusedAxElement(void) {
     return (AXUIElementRef)focused;
 }
 
-static BOOL focusedElementBlocksOsk(void) {
-    AXUIElementRef el = copyFocusedAxElement();
-    if (!el) return NO; // fail-open when AX cannot tell
+static BOOL elementBlocksOsk(AXUIElementRef el) {
+    if (!el) return NO;
     CFTypeRef roleObj = NULL;
     BOOL blocks = NO;
     if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleObj) == kAXErrorSuccess && roleObj) {
@@ -52,41 +55,44 @@ static BOOL focusedElementBlocksOsk(void) {
                 kBlockedRoles = [NSSet setWithArray:@[
                     @"AXButton", @"AXCheckBox", @"AXRadioButton", @"AXPopUpButton",
                     @"AXMenuButton", @"AXMenuItem", @"AXDisclosureTriangle", @"AXSlider",
-                    @"AXIncrementor", @"AXTabGroup", @"AXToolbar", @"AXScrollBar",
-                    @"AXLink", @"AXImage"
+                    @"AXIncrementor", @"AXTabGroup", @"AXTab", @"AXToolbar", @"AXScrollBar",
+                    @"AXLink", @"AXImage", @"AXCloseButton", @"AXZoomButton", @"AXMinimizeButton"
                 ]];
             });
             blocks = [kBlockedRoles containsObject:role];
         }
         CFRelease(roleObj);
     }
-    CFRelease(el);
     return blocks;
 }
 
-static BOOL focusedElementIsTextInput(void) {
-    AXUIElementRef el = copyFocusedAxElement();
+static BOOL elementIsDiscreteTextRole(AXUIElementRef el) {
     if (!el) return NO;
-    BOOL isText = NO;
     CFTypeRef roleObj = NULL;
+    BOOL isDiscrete = NO;
     if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleObj) == kAXErrorSuccess && roleObj) {
         if (CFGetTypeID(roleObj) == CFStringGetTypeID()) {
             NSString *role = (__bridge NSString *)roleObj;
-            isText = [role isEqualToString:@"AXTextField"] ||
-                     [role isEqualToString:@"AXTextArea"] ||
-                     [role isEqualToString:@"AXComboBox"] ||
-                     [role isEqualToString:@"AXSearchField"];
+            isDiscrete = [role isEqualToString:@"AXTextField"] ||
+                         [role isEqualToString:@"AXTextArea"] ||
+                         [role isEqualToString:@"AXComboBox"] ||
+                         [role isEqualToString:@"AXSearchField"];
         }
         CFRelease(roleObj);
     }
-    if (!isText) {
-        CFTypeRef editableObj = NULL;
-        if (AXUIElementCopyAttributeValue(el, CFSTR("AXEditable"), &editableObj) == kAXErrorSuccess && editableObj) {
-            if (CFGetTypeID(editableObj) == CFBooleanGetTypeID()) {
-                isText = CFBooleanGetValue((CFBooleanRef)editableObj);
-            }
-            CFRelease(editableObj);
+    return isDiscrete;
+}
+
+static BOOL elementIsTextInput(AXUIElementRef el) {
+    if (!el || elementBlocksOsk(el)) return NO;
+    if (elementIsDiscreteTextRole(el)) return YES;
+    BOOL isText = NO;
+    CFTypeRef editableObj = NULL;
+    if (AXUIElementCopyAttributeValue(el, CFSTR("AXEditable"), &editableObj) == kAXErrorSuccess && editableObj) {
+        if (CFGetTypeID(editableObj) == CFBooleanGetTypeID()) {
+            isText = CFBooleanGetValue((CFBooleanRef)editableObj);
         }
+        CFRelease(editableObj);
     }
     if (!isText) {
         CFTypeRef rangeObj = NULL;
@@ -95,8 +101,60 @@ static BOOL focusedElementIsTextInput(void) {
             CFRelease(rangeObj);
         }
     }
+    return isText;
+}
+
+static BOOL focusedElementBlocksOsk(void) {
+    AXUIElementRef el = copyFocusedAxElement();
+    if (!el) return NO; // fail-open when AX cannot tell
+    const BOOL blocks = elementBlocksOsk(el);
+    CFRelease(el);
+    return blocks;
+}
+
+static BOOL focusedElementIsTextInput(void) {
+    AXUIElementRef el = copyFocusedAxElement();
+    if (!el) return NO;
+    const BOOL isText = elementIsTextInput(el);
     CFRelease(el);
     return isText;
+}
+
+static BOOL copyElementFrame(AXUIElementRef el, CGRect *outRect) {
+    if (!el || !outRect) return NO;
+    CFTypeRef posVal = NULL, sizeVal = NULL;
+    BOOL ok = NO;
+    if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &posVal) == kAXErrorSuccess && posVal &&
+        AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sizeVal) == kAXErrorSuccess && sizeVal) {
+        CGPoint pos = CGPointZero;
+        CGSize sz = CGSizeZero;
+        if (CFGetTypeID(posVal) == AXValueGetTypeID() && CFGetTypeID(sizeVal) == AXValueGetTypeID() &&
+            AXValueGetValue((AXValueRef)posVal, kAXValueCGPointType, &pos) &&
+            AXValueGetValue((AXValueRef)sizeVal, kAXValueCGSizeType, &sz) &&
+            sz.width > 0.0 && sz.height > 0.0) {
+            *outRect = CGRectMake(pos.x, pos.y, sz.width, sz.height);
+            ok = YES;
+        }
+    }
+    if (posVal) CFRelease(posVal);
+    if (sizeVal) CFRelease(sizeVal);
+    return ok;
+}
+
+static CGPoint appKitPointToQuartz(NSPoint pt) {
+    NSScreen *primary = NSScreen.screens.firstObject;
+    const CGFloat h = primary ? primary.frame.size.height : 0.0;
+    return CGPointMake(pt.x, h - pt.y);
+}
+
+static AXUIElementRef copyAxElementAtQuartzPoint(CGPoint qPt) {
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return NULL;
+    AXUIElementRef hit = NULL;
+    const AXError err = AXUIElementCopyElementAtPosition(sys, (float)qPt.x, (float)qPt.y, &hit);
+    CFRelease(sys);
+    if (err != kAXErrorSuccess || !hit) return NULL;
+    return hit;
 }
 
 @interface NSEvent (OpdTouchKeyboard)
@@ -311,7 +369,7 @@ static Keyboard *keyboard;
 @implementation Keyboard {
     IMKServer *server;
     IOHIDUserDeviceRef device;
-    id fingers, mice;  // the monitors of presses in other applications
+    id fingers, mice, dragMonitor;  // the monitors of presses in other applications
     int modeToken, seenToken;
     TouchState state;
     NSTimeInterval since[kTouchKeyCount];
@@ -330,6 +388,9 @@ static Keyboard *keyboard;
     NSRect caret;     // where, empty when the client does not tell
     unsigned looks;   // still to come after a finger
     NSUInteger enterSeq;  // cancels pending rise debounce on leave/re-enter
+    CFTimeInterval lastTouchAt, lastClickAt;
+    NSPoint lastClickScreenPt;
+    BOOL lastClickValid, lastGestureDragged;
 }
 
 - (instancetype)init {
@@ -375,8 +436,20 @@ static Keyboard *keyboard;
     }
     // A pen comes as a mouse. A press while the focus is being looked at is what an application makes of the finger.
     mice = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^(NSEvent *event) {
+        const CFTimeInterval now = CACurrentMediaTime();
+        self->lastClickAt = now;
+        self->lastClickScreenPt = event.locationInWindow;
+        self->lastClickValid = YES;
+        self->lastGestureDragged = NO;
         if (event.subtype == NSEventSubtypeTabletPoint) [self touchedElsewhere];
-        else if (!self->looks) erhai_osk_pressed(&self->rise, true);
+        else if (!self->looks && (now - self->lastTouchAt) > 0.35) erhai_osk_pressed(&self->rise, true);
+    }];
+    dragMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged handler:^(NSEvent *event) {
+        if (!self->lastClickValid || self->lastGestureDragged) return;
+        const NSPoint pt = event.locationInWindow;
+        const CGFloat dx = pt.x - self->lastClickScreenPt.x;
+        const CGFloat dy = pt.y - self->lastClickScreenPt.y;
+        if (dx * dx + dy * dy > kDragThreshold * kDragThreshold) self->lastGestureDragged = YES;
     }];
     notify_register_check([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String, &seenToken);
     notify_register_dispatch([NSString stringWithFormat:@ERHAI_OSK_MODE_FORMAT, getuid()].UTF8String, &modeToken, dispatch_get_main_queue(), ^(int token) {
@@ -454,6 +527,9 @@ static Keyboard *keyboard;
     if (kTouchKeys[key].usage == kTouchHide) {
         if (tapped) {
             rise.up = false;
+            lastTouchAt = 0;
+            lastClickValid = NO;
+            lastGestureDragged = NO;
         } else {
             split = !split;
             [NSUserDefaults.standardUserDefaults setBool:split forKey:@"split"];
@@ -513,7 +589,59 @@ static Keyboard *keyboard;
 // a web page, one view with many fields, would keep the focus change to itself until the next key. An event without a meaning, the
 // one a script launches a running application with, makes AppKit look. A tap ends before the press gesture takes it for more than
 // a click, most of them long before that.
+- (BOOL)tapTargetsFocusedTextInput {
+    const CFTimeInterval now = CACurrentMediaTime();
+    if (lastTouchAt <= 0.0 || (now - lastTouchAt) > kTapFocusWindow || lastGestureDragged) return NO;
+    AXUIElementRef focused = copyFocusedAxElement();
+    if (focused && elementBlocksOsk(focused)) {
+        CFRelease(focused);
+        return NO;
+    }
+    const BOOL hasTapPt = lastClickValid && (now - lastClickAt) <= kTapFocusWindow;
+    if (hasTapPt) {
+        const CGPoint qPt = appKitPointToQuartz(lastClickScreenPt);
+        AXUIElementRef hit = copyAxElementAtQuartzPoint(qPt);
+        if (hit) {
+            const BOOL hitBlocks = elementBlocksOsk(hit);
+            const BOOL hitText = !hitBlocks && elementIsTextInput(hit);
+            CFRelease(hit);
+            if (hitBlocks) {
+                if (focused) CFRelease(focused);
+                return NO;
+            }
+            if (hitText) {
+                if (focused) CFRelease(focused);
+                return YES;
+            }
+        }
+        if (focused) {
+            CGRect axRect = CGRectZero;
+            if (copyElementFrame(focused, &axRect)) {
+                NSScreen *scr = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+                const CGFloat screenArea = scr ? (scr.frame.size.width * scr.frame.size.height) : 0.0;
+                const BOOL discrete = elementIsDiscreteTextRole(focused) ||
+                                      (elementIsTextInput(focused) && screenArea > 0.0 &&
+                                       axRect.size.width * axRect.size.height < screenArea * 0.80);
+                if (discrete) {
+                    CFRelease(focused);
+                    return CGRectContainsPoint(CGRectInset(axRect, -24.0, -24.0), qPt);
+                }
+            }
+            CFRelease(focused);
+        }
+        if (!NSEqualRects(caret, NSZeroRect)) {
+            return NSPointInRect(lastClickScreenPt, NSInsetRect(caret, -160.0, -48.0));
+        }
+        return NO;
+    }
+    const BOOL ok = (now - lastTouchAt) <= kDirectTapFallbackWindow && focused && elementIsTextInput(focused);
+    if (focused) CFRelease(focused);
+    return ok;
+}
+
 - (void)touchedElsewhere {
+    lastTouchAt = CACurrentMediaTime();
+    lastGestureDragged = NO;
     erhai_osk_pressed(&rise, false);
     if (rise.up != shown) [self settleAfter:0];
     if (rise.mode != ERHAI_OSK_AUTO) return;
@@ -531,6 +659,7 @@ static Keyboard *keyboard;
                                 returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
             [nothing sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendNeverInteract timeout:0 error:nil];
             if (!asks || self->rise.up || self->focus != controller) return;
+            if (self->lastGestureDragged || ![self tapTargetsFocusedTextInput]) return;
             const NSRange now = controller.client.selectedRange;
             const BOOL blankText = !controller.client.length && focusedElementIsTextInput();
             erhai_osk_looked(&self->rise, now.length, !NSEqualRanges(now, before), blankText);
@@ -552,24 +681,27 @@ static Keyboard *keyboard;
         const BOOL isText = client.length != INT_MAX &&
                             ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"];
         if (isText && focusedElementBlocksOsk()) {
-            erhai_osk_focused(&self->rise, false);
+            erhai_osk_focused(&self->rise, false, false);
             [self settleAfter:kNextField];
             return;
         }
-        erhai_osk_focused(&self->rise, isText);
-        if (self->rise.up && !self->shown) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRiseDebounce * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                if (self->enterSeq != seq || self->focus != controller || !self->rise.up) return;
-                if (focusedElementBlocksOsk()) {
-                    self->rise.up = false;
-                    return;
-                }
-                [self settleAfter:0];
-            });
-        } else {
-            [self settleAfter:self->rise.up ? 0 : kNextField];
+        if (!isText) {
+            erhai_osk_focused(&self->rise, false, false);
+            [self settleAfter:kNextField];
+            return;
         }
+        if (self->rise.up) {
+            erhai_osk_focused(&self->rise, true, false);
+            [self settleAfter:0];
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRiseDebounce * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (self->enterSeq != seq || self->focus != controller) return;
+            const BOOL userTap = [self tapTargetsFocusedTextInput];
+            erhai_osk_focused(&self->rise, true, userTap);
+            if (self->rise.up) [self settleAfter:0];
+        });
     });
 }
 
@@ -579,7 +711,7 @@ static Keyboard *keyboard;
     ++enterSeq;
     focus = nil;
     caret = NSZeroRect;
-    erhai_osk_focused(&rise, false);
+    erhai_osk_focused(&rise, false, false);
     [self settleAfter:rise.up ? 0 : kNextField];
 }
 

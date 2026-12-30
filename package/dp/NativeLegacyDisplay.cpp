@@ -2102,7 +2102,7 @@ public:
         if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
         unsigned hz=vsyncHz?vsyncHz:native_legacy_refresh_hz();
         if(hz<30 || hz>240)return true;
-        unsigned locked=0;if(!dpOut)PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
+        unsigned locked=1;if(!dpOut)PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
         const uint64_t minInterval=(1ull<<32)/hz;
         uint64_t minMach=0;nanoseconds_to_absolutetime(minInterval*1000000000ull>>32,&minMach);
         words[0]=minInterval;words[1]=minMach;

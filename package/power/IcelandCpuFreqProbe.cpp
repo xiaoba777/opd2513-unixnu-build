@@ -864,7 +864,9 @@ extern "C" void iceland_input_boost(uint32_t ms) {
         }
     }
     if (&iceland_gpu_input_boost) {
-        iceland_gpu_input_boost(ms > 200u ? 200u : ms);
+        const uint32_t gpuMs = (currentMode() == 0u) ? (ms > 200u ? 200u : ms)
+                                                     : (ms < 500u ? 500u : (ms > 600u ? 600u : ms));
+        iceland_gpu_input_boost(gpuMs);
     }
 }
 

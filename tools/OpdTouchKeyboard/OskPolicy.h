@@ -129,7 +129,7 @@ typedef struct {
 } ErhaiOskRise;
 
 static inline void erhai_osk_set_mode(ErhaiOskRise *k, enum ErhaiOskMode mode) {
-    if (mode != k->mode) k->up = mode == ERHAI_OSK_ALWAYS || (mode == ERHAI_OSK_AUTO && k->text);
+    if (mode != k->mode) k->up = mode == ERHAI_OSK_ALWAYS;
     k->mode = mode;
 }
 
@@ -138,9 +138,12 @@ static inline void erhai_osk_pressed(ErhaiOskRise *k, bool pointer) {
     if (!pointer && k->mode == ERHAI_OSK_ALWAYS) k->up = true;
 }
 
-static inline void erhai_osk_focused(ErhaiOskRise *k, bool text) {
+static inline void erhai_osk_focused(ErhaiOskRise *k, bool text, bool userTap) {
     k->text = text;
-    if (k->mode == ERHAI_OSK_AUTO) k->up = text && (k->up || !k->pointer);
+    if (k->mode == ERHAI_OSK_AUTO) {
+        if (!text) k->up = false;
+        else if (!k->up && userTap && !k->pointer) k->up = true;
+    }
 }
 
 // The focus is where it was before a finger came down: a tap in the text puts the caret somewhere or finds an empty field, a
