@@ -451,7 +451,7 @@ void touchWorker(void *arg, wait_result_t) {
                 }
                 cnt = 0u;
             } else if (cnt > 0u || prevCount > 0u) {
-                if (cnt > 0u && &iceland_input_boost) iceland_input_boost(260u);
+                if (cnt > 0u && &iceland_input_boost) iceland_input_boost(450u);
                 const uint64_t nowUs = touchNowUs();
                 // Always emit down / up / finger-count transitions immediately (0 ms delay).
                 // For continuous MOVE frames, deduplicate identical sub-pixel coordinates (<= 0.2 px)

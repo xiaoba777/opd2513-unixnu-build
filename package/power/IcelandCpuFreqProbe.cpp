@@ -248,7 +248,8 @@ inline int commitFastLocked(unsigned d, uint32_t target, FastRequest req) {
         return -1;
     }
     const uint64_t nowAbs = mach_absolute_time();
-    if (req != FastRequest::Clamp && !ds.shouldUpdate(nowAbs)) return -1;
+    const bool rising = target > current;
+    if (req != FastRequest::Clamp && !ds.shouldUpdate(nowAbs, rising)) return -1;
     if (!fcSetLevelRaw(d, dom.levels[target].perfVal)) return -1;
     const uint64_t doneAbs = mach_absolute_time();
     __atomic_store_n(&ds.lastUpdate, doneAbs, __ATOMIC_RELEASE);
@@ -282,13 +283,13 @@ inline uint32_t computeExtraFloorKhz(unsigned d, uint64_t nowAbs, uint32_t perfM
     if (gpuHeavy) {
         uint32_t gf = 0u;
         if (perfMode >= 2u) gf = d ? 3400000u : 3000000u;
-        else if (!lpmActive) gf = d ? 2200000u : 2100000u;
+        else if (!lpmActive) gf = d ? 2700000u : 2500000u;
         if (gf > floor) floor = gf;
     } else if (gpuLight) {
         uint32_t lf = 0u;
         if (lpmActive) lf = d ? 800000u : 1200000u;
         else if (perfMode >= 2u) lf = d ? 1500000u : 2000000u;
-        else lf = d ? 1000000u : 1200000u;
+        else lf = d ? 2100000u : 1950000u;
         if (lf > floor) floor = lf;
     }
     return floor > capKhz ? capKhz : floor;
@@ -325,7 +326,7 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     const unsigned domIdx = static_cast<unsigned>(d);
     auto &ds = gSched.sched[domIdx];
     const uint64_t nowAbs = mach_absolute_time();
-    if (!ds.shouldUpdate(nowAbs)) return;
+    if (!ds.shouldUpdate(nowAbs, true)) return;
 
     const auto &dom = gSched.domains[domIdx];
     const uint32_t perfMode = currentMode();
@@ -337,6 +338,8 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     const uint32_t target = ds.clampLevel(iceland_cpu_gov::slowestAtLeast(dom, reqKhz));
     const uint32_t curTarget = __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED);
     if (target == curTarget || (quantum && target < curTarget)) return;
+    const bool rising = target > curTarget;
+    if (!ds.shouldUpdate(nowAbs, rising)) return;
 
     const FastRequest req = quantum ? FastRequest::RiseOnly : FastRequest::Demand;
     if (quantum) {
@@ -627,7 +630,8 @@ void cpufreqWorker(void *arg, wait_result_t) {
             if (!gSched.fcLock[d]) gSched.fcLock[d] = IOSimpleLockAlloc();
             const auto &dom = gSched.domains[d];
             if (!dom.count) continue;
-            gSched.sched[d].rateLimitAbs = absFromMs(iceland_cpu_gov::kRateLimitMs);
+            gSched.sched[d].rateLimitAbs = absFromMs(iceland_cpu_gov::kUpRateLimitMs);
+            gSched.sched[d].downRateLimitAbs = absFromMs(iceland_cpu_gov::kDownRateLimitBalMs);
             __atomic_store_n(&gSched.sched[d].nextLevel, domCurIdx[d], __ATOMIC_RELEASE);
             thermal[d].level = bootCapIdx[d];
             const uint32_t initial = caps[d].effective(bootCapIdx[d], currentMode(), true, false);
@@ -736,6 +740,10 @@ void cpufreqWorker(void *arg, wait_result_t) {
             for (unsigned d = 0; d < scanDomains; ++d) {
                 const auto &dom = gSched.domains[d];
                 if (!dom.count) continue;
+                __atomic_store_n(&gSched.sched[d].downRateLimitAbs,
+                                 absFromMs(pMode == 0u ? iceland_cpu_gov::kDownRateLimitLpmMs
+                                                       : iceland_cpu_gov::kDownRateLimitBalMs),
+                                 __ATOMIC_RELEASE);
                 thermal[d].sample(caps[d], pMode, thUnlock, temp[d], battT, tNs, allowClimb);
                 const uint32_t cap = thermal[d].level;
                 const bool nowThrot = cap < bootCapIdx[d];
@@ -853,7 +861,7 @@ extern "C" void iceland_cpufreq_sleep(bool entering) {
 
 extern "C" void iceland_input_boost(uint32_t ms) {
     if (__atomic_load_n(&gCpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) return;
-    const uint32_t clampedMs = ms < 200u ? 200u : (ms > 400u ? 400u : ms);
+    const uint32_t clampedMs = ms < 200u ? 200u : (ms > 600u ? 600u : ms);
     const uint64_t nowAbs = mach_absolute_time();
     if (__atomic_load_n(&gSched.fastSwitchReady, __ATOMIC_ACQUIRE) != 0u) {
         CallbackScope scope;
@@ -873,15 +881,15 @@ extern "C" void iceland_input_boost(uint32_t ms) {
 extern "C" void iceland_gpu_activity_notify(uint32_t busyPct) {
     if (__atomic_load_n(&gCpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) return;
     const uint64_t nowAbs = mach_absolute_time();
-    if (busyPct >= 55u) {
-        const uint64_t until = nowAbs + absFromMs(220ULL);
+    if (busyPct >= 50u) {
+        const uint64_t until = nowAbs + absFromMs(320ULL);
         uint64_t prev = __atomic_load_n(&gGpuHeavyUntilAbs, __ATOMIC_RELAXED);
         if (until > prev) {
             __atomic_store_n(&gGpuHeavyUntilAbs, until, __ATOMIC_RELEASE);
             if (nowAbs >= prev) thread_wakeup(event_t(&gBoostWait));
         }
-    } else if (busyPct >= 25u) {
-        const uint64_t until = nowAbs + absFromMs(180ULL);
+    } else if (busyPct >= 20u) {
+        const uint64_t until = nowAbs + absFromMs(260ULL);
         uint64_t prev = __atomic_load_n(&gGpuLightUntilAbs, __ATOMIC_RELAXED);
         if (until > prev) {
             __atomic_store_n(&gGpuLightUntilAbs, until, __ATOMIC_RELEASE);

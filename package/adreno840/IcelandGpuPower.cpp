@@ -1115,11 +1115,12 @@ static void gpuDcvsThread(void *, wait_result_t) {
         // Keep CPU clusters boosted during genuine sustained GPU workloads or active UI bursts,
         // raising the gate in PowerSave/Balanced so light video/UI compositing does not wake CPU rails.
         if (&iceland_gpu_activity_notify) {
-            const uint32_t notifyBusy = (perfMode == 0u) ? 45u : ((perfMode == 1u) ? 35u : 25u);
-            const uint32_t notifyUi   = (perfMode == 0u) ? 30u : ((perfMode == 1u) ? 22u : 12u);
+            const uint32_t notifyBusy = (perfMode == 0u) ? 45u : ((perfMode == 1u) ? 30u : 25u);
+            const uint32_t notifyUi   = (perfMode == 0u) ? 30u : ((perfMode == 1u) ? 6u : 10u);
             if (active && smoothBusy >= notifyBusy) {
                 iceland_gpu_activity_notify(smoothBusy);
-            } else if (uiBurstActive && active && smoothBusy >= notifyUi) {
+            } else if ((uiBurstActive && active && smoothBusy >= notifyUi) ||
+                       (perfMode >= 1u && presenting && gov.interactive() && active)) {
                 iceland_gpu_activity_notify(35u);
             }
         }

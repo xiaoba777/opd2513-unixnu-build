@@ -178,6 +178,29 @@ int main() {
         assert(!erhai_osk_should_raise_for_tap(c));
     }
 
+    // 9. Scale & origin clamp helpers.
+    {
+        assert(erhai_osk_clamp_scale(-5) == ERHAI_OSK_SCALE_COMPACT);
+        assert(erhai_osk_clamp_scale(1) == ERHAI_OSK_SCALE_MEDIUM);
+        assert(erhai_osk_clamp_scale(9) == ERHAI_OSK_SCALE_FULL);
+        assert(erhai_osk_scale_factor(0) > 0.60f && erhai_osk_scale_factor(0) < 0.65f);
+        assert(erhai_osk_scale_factor(1) > 0.78f && erhai_osk_scale_factor(1) < 0.82f);
+        assert(erhai_osk_scale_factor(2) == 1.00f);
+
+        double x = -50.0, y = 2000.0;
+        erhai_osk_clamp_origin(&x, &y, 600.0, 300.0, 0.0, 20.0, 1696.0, 1200.0);
+        assert(x == 0.0 && y == 900.0);
+
+        x = 1500.0; y = -10.0;
+        erhai_osk_clamp_origin(&x, &y, 600.0, 300.0, 0.0, 20.0, 1696.0, 1200.0);
+        assert(x == 1096.0 && y == 20.0);
+
+        // Panel wider than bounds pins to minX/minY.
+        x = 100.0; y = 100.0;
+        erhai_osk_clamp_origin(&x, &y, 2000.0, 1500.0, 10.0, 20.0, 1696.0, 1200.0);
+        assert(x == 10.0 && y == 20.0);
+    }
+
     std::puts("OSK tap-gated focus policy tests passed");
     return 0;
 }

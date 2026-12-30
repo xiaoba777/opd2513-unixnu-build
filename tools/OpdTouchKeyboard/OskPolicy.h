@@ -194,6 +194,30 @@ static inline bool erhai_osk_should_raise_for_tap(ErhaiOskTapContext c) {
     return c.caretMoved || c.clientEmpty;
 }
 
+enum { ERHAI_OSK_SCALE_COMPACT = 0, ERHAI_OSK_SCALE_MEDIUM = 1, ERHAI_OSK_SCALE_FULL = 2 };
+
+static inline unsigned erhai_osk_clamp_scale(int scaleIndex) {
+    return scaleIndex <= 0 ? 0u : (scaleIndex >= 2 ? 2u : (unsigned)scaleIndex);
+}
+
+static inline float erhai_osk_scale_factor(unsigned scaleIndex) {
+    return scaleIndex == 0u ? 0.62f : (scaleIndex == 1u ? 0.80f : 1.00f);
+}
+
+// Clamp a floating panel origin (x, y) of size (w, h) strictly inside a screen bounds rect.
+static inline void erhai_osk_clamp_origin(double *x, double *y, double w, double h,
+                                          double minX, double minY, double maxX, double maxY) {
+    if (!x || !y) return;
+    const double loX = minX;
+    const double hiX = (maxX - w > loX) ? (maxX - w) : loX;
+    const double loY = minY;
+    const double hiY = (maxY - h > loY) ? (maxY - h) : loY;
+    if (*x < loX) *x = loX;
+    if (*x > hiX) *x = hiX;
+    if (*y < loY) *y = loY;
+    if (*y > hiY) *y = hiY;
+}
+
 // Whether the system's keyboard has to be switched. ENABLED is the setting, RUNNING its process: one can be there without the
 // other. Where it is the only way to type it comes back whenever it is closed; otherwise it is closed once and is then the
 // user's to open. LAST is what was wanted before.
