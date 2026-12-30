@@ -21,6 +21,7 @@
 #include <math.h>
 #include <unistd.h>
 #include "../PadAudio/PadAudioConfig.h"
+#include "PadDisplayPolicy.h"
 
 #define PAD_AUDIO_PROP_STATUS ((uint32_t)'PAST')
 
@@ -28,6 +29,14 @@
 // Display Clamshell Helpers (SkyLight / CoreGraphics)
 // ============================================================================
 typedef CGError (*ConfigureDisplayEnabledFn)(CGDisplayConfigRef config, CGDirectDisplayID display, bool enabled);
+
+// The CG callback can arrive off the main thread. Only the latest completed
+// configuration may enable another transaction, after the burst has settled.
+static uint64_t displayChangeGeneration;
+static uint64_t settledDisplayGeneration; // main thread only
+static BOOL displayChangePending(void) {
+    return settledDisplayGeneration != __atomic_load_n(&displayChangeGeneration, __ATOMIC_ACQUIRE);
+}
 
 static ConfigureDisplayEnabledFn resolveConfigureDisplayEnabled(void) {
     static ConfigureDisplayEnabledFn fn = NULL;
@@ -48,6 +57,11 @@ static ConfigureDisplayEnabledFn resolveConfigureDisplayEnabled(void) {
 
 static BOOL displayIsActuallyActive(CGDirectDisplayID did) {
     return (did != 0 && CGDisplayIsOnline(did) == 1 && CGDisplayIsActive(did) == 1 && CGDisplayPixelsWide(did) > 0);
+}
+
+static BOOL windowNeedsUpdates(NSWindow *window) {
+    return window.isVisible && !window.isMiniaturized &&
+           (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
 }
 
 static BOOL isBuiltinDisplayID(CGDirectDisplayID did) {
@@ -144,7 +158,9 @@ static BattTelemetry readBatteryTelemetry(void) {
     CFMutableDictionaryRef cfProps = NULL;
     if (IORegistryEntryCreateCFProperties(svc, &cfProps, kCFAllocatorDefault, 0) == KERN_SUCCESS && cfProps) {
         NSDictionary *p = (__bridge_transfer NSDictionary *)cfProps;
-        t.valid = YES;
+        // A partially republished power source after wake is not an unplug.
+        t.valid = [p[@"ExternalConnected"] isKindOfClass:[NSNumber class]] &&
+                  [p[@"CurrentCapacity"] isKindOfClass:[NSNumber class]];
         t.soc = (int)dictSignedInt(p, @"CurrentCapacity", 0);
         t.rawCap = (int)dictSignedInt(p, @"AppleRawCurrentCapacity", 0);
         t.maxCap = (int)dictSignedInt(p, @"AppleRawMaxCapacity", 12140);
@@ -318,7 +334,7 @@ static BOOL writeRefreshRateHz(uint32_t hz) {
     // Prefer native CoreGraphics mode switch so WindowServer, CVDisplayLink,
     // IOMFBDisplayRefresh, and DPU DFPS (via setDigitalOutMode) stay in lockstep.
     CGDirectDisplayID did = builtinPanelID();
-    if (!did || !displayIsActuallyActive(did)) return NO;
+    if (!did || displayChangePending() || !displayIsActuallyActive(did) || CGDisplayIsAsleep(did)) return NO;
     BOOL cgApplied = NO;
     if (did) {
         NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
@@ -744,8 +760,8 @@ static AudioDeviceID findShengDevice(void) {
     if ((self = [super initWithFrame:f])) { _items = items; _selectedIndex = 0; }
     return self;
 }
-- (void)setSelectedIndex:(NSInteger)idx { _selectedIndex = idx; [self setNeedsDisplay:YES]; }
-- (void)setDimmed:(BOOL)dimmed { _dimmed = dimmed; [self setNeedsDisplay:YES]; }
+- (void)setSelectedIndex:(NSInteger)idx { if (_selectedIndex != idx) { _selectedIndex = idx; [self setNeedsDisplay:YES]; } }
+- (void)setDimmed:(BOOL)dimmed { if (_dimmed != dimmed) { _dimmed = dimmed; [self setNeedsDisplay:YES]; } }
 - (void)mouseDown:(NSEvent *)e {
     if (self.dimmed || self.items.count == 0) return;
     NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
@@ -801,8 +817,8 @@ static AudioDeviceID findShengDevice(void) {
     if ((self = [super initWithFrame:f])) { _onColor = [NSColor systemCyanColor]; }
     return self;
 }
-- (void)setOn:(BOOL)on { _on = on; [self setNeedsDisplay:YES]; }
-- (void)setDimmed:(BOOL)dimmed { _dimmed = dimmed; [self setNeedsDisplay:YES]; }
+- (void)setOn:(BOOL)on { if (_on != on) { _on = on; [self setNeedsDisplay:YES]; } }
+- (void)setDimmed:(BOOL)dimmed { if (_dimmed != dimmed) { _dimmed = dimmed; [self setNeedsDisplay:YES]; } }
 - (void)mouseDown:(NSEvent *)e {
     (void)e;
     if (self.dimmed) return;
@@ -1579,10 +1595,14 @@ static void stopPointerHidObserver(void) {
 
 // Clamshell state
 @property (assign) CGDirectDisplayID hiddenBuiltinID;
-@property (assign) CGDirectDisplayID lastKnownBuiltinID;
 @property (assign) CGDirectDisplayID knownRealExternalID;
 @property (assign) BOOL hideBuiltinFailed;
+@property (assign) BOOL configuringPanel;
 @property (assign) NSTimeInterval externalFirstSeenAt;
+@property (assign) BOOL screensAsleep;
+@property (strong) NSTimer *restoreTimer;
+@property (assign) NSUInteger restoreAttempts;
+@property (assign) NSTimeInterval nextRestoreTime;
 
 - (void)syncExternalClamshell;
 - (void)refreshHardware;
@@ -1593,17 +1613,20 @@ static void stopPointerHidObserver(void) {
 
 static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryFlags f, void *ctx) {
     (void)d;
+    const uint64_t generation = __atomic_add_fetch(&displayChangeGeneration, 1, __ATOMIC_ACQ_REL);
     if (f & kCGDisplayBeginConfigurationFlag) return;
     PadConsoleDelegate *del = (__bridge PadConsoleDelegate *)ctx;
     if (!del) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (generation != __atomic_load_n(&displayChangeGeneration, __ATOMIC_ACQUIRE)) return;
+        settledDisplayGeneration = generation;
+        if (del.screensAsleep) return;
         uint32_t liveHz = readLiveRefreshRateHz();
         if (liveHz && liveHz != del.targetRefreshHz) {
             del.targetRefreshHz = liveHz;
             if (del.refreshRateSelector) del.refreshRateSelector.selectedIndex = hzToSelectorIndex(liveHz);
             if (del.wHzSelector) del.wHzSelector.selectedIndex = hzToSelectorIndex(liveHz);
         }
-        [del syncExternalClamshell];
         [del refreshHardware];
     });
 }
@@ -2206,6 +2229,8 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     self.hudPendingTarget = -1;
     self.widgetPinned = [[NSUserDefaults standardUserDefaults] boolForKey:@"WidgetPinned"];
     NSNotificationCenter *wnc = [NSWorkspace sharedWorkspace].notificationCenter;
+    [wnc addObserver:self selector:@selector(onScreenPower:) name:NSWorkspaceScreensDidSleepNotification object:nil];
+    [wnc addObserver:self selector:@selector(onScreenPower:) name:NSWorkspaceScreensDidWakeNotification object:nil];
     [wnc addObserver:self selector:@selector(onWorkspaceAppChanged:) name:NSWorkspaceDidLaunchApplicationNotification object:nil];
     [wnc addObserver:self selector:@selector(onWorkspaceAppChanged:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
 
@@ -2302,7 +2327,6 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     [self selectPage:0]; // Open on 硬件监控 (CPU / GPU / VPU / Power / Storage)
 
     CGDisplayRegisterReconfigurationCallback(displayReconfigCallback, (__bridge void *)self);
-    [self syncExternalClamshell];
     NSUserDefaults *udInit = [NSUserDefaults standardUserDefaults];
     if ([udInit objectForKey:@"IcelandPerfMode"] != nil) {
         NSInteger savedMode = [udInit integerForKey:@"IcelandPerfMode"];
@@ -2337,8 +2361,8 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
 }
 
 - (void)syncTimersForVisibility {
-    BOOL winVis = self.window.isVisible && !self.window.isMiniaturized;
-    BOOL widVis = (self.widgetPanel && self.widgetPanel.isVisible);
+    BOOL winVis = !self.screensAsleep && windowNeedsUpdates(self.window);
+    BOOL widVis = !self.screensAsleep && windowNeedsUpdates(self.widgetPanel);
     BOOL wantSlow = !(winVis || widVis);
     if (!self.hwTimer || self.hwTimerSlow != wantSlow) {
         [self.hwTimer invalidate];
@@ -2785,7 +2809,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
                              maxCpuT:(double)maxCpuT
                               etaStr:(NSString *)etaStr {
     (void)battPowerW; (void)maxCpuT;
-    if (!self.widgetPanel || !self.widgetPanel.isVisible) return;
+    if (!windowNeedsUpdates(self.widgetPanel)) return;
     NSString *sign = displayPowerW >= 0.05 ? @"+" : @"";
     self.wHeaderSub.stringValue = [NSString stringWithFormat:@"SM8850P · %uHz%@", self.targetRefreshHz, self.widgetPinned ? @" · 已置顶" : @""];
     self.wPowerBig.stringValue = [NSString stringWithFormat:@"%@%.2f W", sign, displayPowerW];
@@ -3223,6 +3247,10 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
 - (void)quitApp:(id)s      { (void)s; [NSApp terminate:nil]; }
 - (BOOL)windowShouldClose:(NSWindow *)s { (void)s; [self.window orderOut:nil]; [self syncTimersForVisibility]; return NO; }
 - (void)windowDidMiniaturize:(NSNotification *)n { (void)n; [self syncTimersForVisibility]; }
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+    [self syncTimersForVisibility];
+    if (!self.screensAsleep && windowNeedsUpdates(n.object)) [self refreshHardware];
+}
 - (void)windowDidDeminiaturize:(NSNotification *)n { (void)n; [self syncTimersForVisibility]; [self refreshHardware]; }
 - (void)togglePin:(id)s    { (void)s; self.window.level = self.pinSwitch.on ? NSFloatingWindowLevel : NSNormalWindowLevel; }
 - (void)toggleThermalUnlock:(id)s {
@@ -3246,77 +3274,118 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     } else [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
 }
 
-- (void)restoreBuiltinID:(CGDirectDisplayID)tid {
-    if (!tid) return;
+- (BOOL)setBuiltinID:(CGDirectDisplayID)tid enabled:(BOOL)enabled {
+    if (!padCanConfigurePanel(tid, self.hiddenBuiltinID, enabled, self.screensAsleep,
+                              self.configuringPanel, displayChangePending())) return NO;
     ConfigureDisplayEnabledFn fn = resolveConfigureDisplayEnabled();
-    if (!fn) return;
+    if (!fn) return NO;
+    self.configuringPanel = YES;
+    BOOL success = NO;
     CGDisplayConfigRef cfg = NULL;
     if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
-        if (fn(cfg, tid, true) == kCGErrorSuccess) {
-            if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess && displayIsActuallyActive(tid)) self.hiddenBuiltinID = 0;
+        if (fn(cfg, tid, enabled) == kCGErrorSuccess) {
+            success = CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess;
+            if (success && !enabled) self.hiddenBuiltinID = tid;
         } else CGCancelDisplayConfiguration(cfg);
     }
+    self.configuringPanel = NO;
+    return success;
 }
 - (void)restoreBuiltinIfHidden {
-    CGDirectDisplayID t = self.hiddenBuiltinID ?: self.lastKnownBuiltinID ?: (CGDirectDisplayID)[[NSUserDefaults standardUserDefaults] integerForKey:@"LastKnownBuiltinDisplayID"] ?: 1;
-    if (!displayIsActuallyActive(t) || self.hiddenBuiltinID != 0) [self restoreBuiltinID:t];
+    const CGDirectDisplayID tid = self.hiddenBuiltinID;
+    if (tid && !displayIsActuallyActive(tid)) [self setBuiltinID:tid enabled:YES];
+}
+- (void)cancelDisplayRecovery {
+    if (!self.restoreTimer && !self.restoreAttempts && self.nextRestoreTime == 0) return;
+    [self.restoreTimer invalidate];
+    self.restoreTimer = nil;
+    self.restoreAttempts = 0;
+    self.nextRestoreTime = 0;
+}
+- (void)onScreenPower:(NSNotification *)notification {
+    self.screensAsleep = [notification.name isEqualToString:NSWorkspaceScreensDidSleepNotification];
+    self.externalFirstSeenAt = 0;
+    [self cancelDisplayRecovery];
+    [self syncTimersForVisibility];
+    if (!self.screensAsleep) [self refreshHardware];
+}
+- (void)retryDisplayRecovery:(NSTimer *)timer {
+    if (timer != self.restoreTimer) return;
+    self.restoreTimer = nil;
+    [self syncExternalClamshell];
 }
 - (void)syncExternalClamshell {
+    if (self.screensAsleep || self.configuringPanel || displayChangePending()) return;
     BOOL wantHide = self.autoHideSwitch.on;
+    if (!wantHide && !self.hiddenBuiltinID) return;
     CGDirectDisplayID online[16]; uint32_t count = 0;
-    if (CGGetOnlineDisplayList(16, online, &count) != kCGErrorSuccess) count = 0;
-    if (!self.lastKnownBuiltinID) self.lastKnownBuiltinID = (uint32_t)[[NSUserDefaults standardUserDefaults] integerForKey:@"LastKnownBuiltinDisplayID"];
-    CGDirectDisplayID builtinID = self.hiddenBuiltinID ?: self.lastKnownBuiltinID;
+    if (CGGetOnlineDisplayList(16, online, &count) != kCGErrorSuccess) return;
+    CGDirectDisplayID builtinID = self.hiddenBuiltinID;
     for (uint32_t i = 0; i < count; ++i) {
         if (isBuiltinDisplayID(online[i])) {
-            builtinID = online[i]; self.lastKnownBuiltinID = online[i];
-            [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)online[i] forKey:@"LastKnownBuiltinDisplayID"];
+            if (builtinID && builtinID != online[i]) return;
+            builtinID = online[i];
         }
     }
-    if (!builtinID) builtinID = 1;
+    if (!builtinID) return;
     int realExt = 0; BOOL knownStill = NO;
     for (uint32_t i = 0; i < count; ++i) {
         CGDirectDisplayID d = online[i];
-        if (!displayIsActuallyActive(d) || d == builtinID || isBuiltinDisplayID(d)) continue;
+        if (d == builtinID || isBuiltinDisplayID(d)) continue;
+        if (CGDisplayIsAsleep(d)) return;
+        if (!displayIsActuallyActive(d)) continue;
         if (self.knownRealExternalID && d == self.knownRealExternalID) { realExt++; knownStill = YES; }
         else if (isRealExternalDisplayID(d, builtinID)) { self.knownRealExternalID = d; realExt++; knownStill = YES; }
     }
     if (!knownStill) self.knownRealExternalID = 0;
     if (!wantHide || realExt == 0) {
         self.externalFirstSeenAt = 0;
-        if (!displayIsActuallyActive(builtinID) || self.hiddenBuiltinID != 0) {
-            [self restoreBuiltinID:builtinID];
-            if (!displayIsActuallyActive(builtinID)) {
-                int delays[3] = {250, 700, 1500};
-                for (int k = 0; k < 3; ++k) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[k] * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ [self syncExternalClamshell]; });
-            }
+        self.hideBuiltinFailed = NO;
+        // Do not enter CGCompleteDisplayConfiguration on an ordinary sleep,
+        // even if the display callback precedes NSWorkspaceScreensDidSleep.
+        if (!self.hiddenBuiltinID) return;
+        if (displayIsActuallyActive(builtinID)) {
+            self.hiddenBuiltinID = 0;
+            [self cancelDisplayRecovery];
+            return;
+        }
+        // Only one retry may be pending, even if a display callback and the
+        // hardware timer both observe the same failed restore.
+        if (self.restoreTimer || CACurrentMediaTime() < self.nextRestoreTime) return;
+        // A failed configuration can itself trigger display notifications.
+        // After the three short retries, let normal polling try at most every 5s.
+        static const NSTimeInterval delays[] = {0.25, 0.45, 0.80};
+        if (self.restoreAttempts >= sizeof(delays) / sizeof(delays[0]))
+            self.nextRestoreTime = CACurrentMediaTime() + 5.0;
+        [self setBuiltinID:builtinID enabled:YES];
+        if (displayIsActuallyActive(builtinID)) {
+            self.hiddenBuiltinID = 0;
+            [self cancelDisplayRecovery];
+            return;
+        }
+        if (self.restoreAttempts < sizeof(delays) / sizeof(delays[0])) {
+            NSTimeInterval delay = delays[self.restoreAttempts++];
+            self.restoreTimer = [NSTimer scheduledTimerWithTimeInterval:delay target:self
+                selector:@selector(retryDisplayRecovery:) userInfo:nil repeats:NO];
         }
         return;
     }
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    [self cancelDisplayRecovery];
+    NSTimeInterval now = CACurrentMediaTime();
     if (self.externalFirstSeenAt == 0) {
         self.externalFirstSeenAt = now;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1100 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ [self syncExternalClamshell]; });
         return;
     }
     if (now - self.externalFirstSeenAt < 1.0) return;
-    if (realExt >= 1 && builtinID && displayIsActuallyActive(builtinID) && !self.hideBuiltinFailed) {
-        ConfigureDisplayEnabledFn fn = resolveConfigureDisplayEnabled();
-        if (!fn) { self.hideBuiltinFailed = YES; return; }
-        CGDisplayConfigRef cfg = NULL;
-        if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
-            if (fn(cfg, builtinID, false) == kCGErrorSuccess) {
-                if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess) {
-                    self.hiddenBuiltinID = builtinID; self.lastKnownBuiltinID = builtinID;
-                    [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)builtinID forKey:@"LastKnownBuiltinDisplayID"];
-                }
-            } else { CGCancelDisplayConfiguration(cfg); self.hideBuiltinFailed = YES; }
-        }
+    if (!self.hiddenBuiltinID && displayIsActuallyActive(builtinID) &&
+        !CGDisplayIsAsleep(builtinID) && !self.hideBuiltinFailed) {
+        self.hideBuiltinFailed = ![self setBuiltinID:builtinID enabled:NO];
     }
 }
 - (void)toggleAutoHide:(id)s {
     (void)s; [[NSUserDefaults standardUserDefaults] setBool:self.autoHideSwitch.on forKey:@"AutoHideBuiltinOnExternal"];
-    self.hideBuiltinFailed = NO; [self syncExternalClamshell]; [self refreshHardware];
+    self.hideBuiltinFailed = NO; [self cancelDisplayRecovery]; [self refreshHardware];
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
     (void)n;
@@ -3325,6 +3394,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     applySystemCursorHidden(NO);
     [self cancelStatusLongPress];
     [self removeWidgetOutsideMonitor];
+    [self cancelDisplayRecovery];
     if (self.widgetPanel && self.widgetPinned) {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setDouble:self.widgetPanel.frame.origin.x forKey:@"WidgetPosX"];
@@ -3333,7 +3403,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     if (self.keepAwakeAssertion) { IOPMAssertionRelease(self.keepAwakeAssertion); self.keepAwakeAssertion = 0; }
     [[NSWorkspace sharedWorkspace].notificationCenter removeObserver:self];
     CGDisplayRemoveReconfigurationCallback(displayReconfigCallback, (__bridge void *)self);
-    [self restoreBuiltinIfHidden];
+    if (!self.screensAsleep) [self restoreBuiltinIfHidden];
 }
 
 // ============================================================================
@@ -3342,6 +3412,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
 - (void)refreshHardware {
     [self syncExternalClamshell];
     BattTelemetry t = readBatteryTelemetry();
+    if (!t.valid) return;
     self.lastTelemetry = t;
 
     // 1) Plug / unplug automatic power profile switching
@@ -3373,6 +3444,9 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
         self.chargeLimitAlerted = NO;
     }
 
+    // Keep charging and power profiles active without updating status windows in sleep.
+    if (self.screensAsleep) return;
+
     // 3) Smooth battery current EWMA & ETA estimation
     if (self.smoothBattMa == 0.0 || ((self.smoothBattMa > 0.0) != (t.amperageMa > 0))) {
         self.smoothBattMa = (double)t.amperageMa;
@@ -3399,20 +3473,23 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     NSString *vpuTag = (t.hasVpuTelemetry && t.vpuActive) ? @" 🎬" : @"";
     NSString *kaTag = self.keepAwakeOn ? @" ☕" : @"";
     NSString *bellTag = (self.chargeLimitAlerted && t.externalConnected) ? @" 🔔" : @"";
+    NSString *title;
     if (self.compactMenuSwitch.on) {
-        self.statusItem.button.title = [NSString stringWithFormat:@"%@ %@%.1fW  %d%%%@%@", icon, sign, displayPowerW, t.soc, kaTag, bellTag];
+        title = [NSString stringWithFormat:@"%@ %@%.1fW  %d%%%@%@", icon, sign, displayPowerW, t.soc, kaTag, bellTag];
     } else {
-        self.statusItem.button.title = (t.hasHwTelemetry && maxCpuT > 0.0 && t.gpuTempValid)
+        title = (t.hasHwTelemetry && maxCpuT > 0.0 && t.gpuTempValid)
             ? [NSString stringWithFormat:@"%@ %@%.1fW  C%.0f° G%.0f°%@  %d%%%@%@", icon, sign, displayPowerW, maxCpuT, t.gpuTempC, vpuTag, t.soc, kaTag, bellTag]
             : [NSString stringWithFormat:@"%@ %@%.1fW  %.1f°C  %d%%%@%@", icon, sign, displayPowerW, t.tempC, t.soc, kaTag, bellTag];
     }
-    if (self.statusTouchView) self.statusTouchView.frame = self.statusItem.button.bounds;
-
+    if (![self.statusItem.button.title isEqualToString:title]) self.statusItem.button.title = title;
+    if (self.statusTouchView && !NSEqualRects(self.statusTouchView.frame, self.statusItem.button.bounds))
+        self.statusTouchView.frame = self.statusItem.button.bounds;
     // Update Floating Quick Widget whenever visible (regardless of main window page/visibility)
     [self updateWidgetUIWithTelemetry:&t displayPowerW:displayPowerW battPowerW:battPowerW maxCpuT:maxCpuT etaStr:etaStr];
 
     // Update Page 2 (Quick Tools) when visible
-    if (self.window.isVisible && self.activePage == 2) {
+    if (!windowNeedsUpdates(self.window)) return;
+    if (self.activePage == 2) {
         self.refreshRateBadge.stringValue = [NSString stringWithFormat:@"DPU 动态刷新率 · 当前 %u Hz", self.targetRefreshHz];
         if (t.hasPsciTelemetry) {
             self.psciSummaryLabel.stringValue = [NSString stringWithFormat:@"PSCI 核级掉电 (C4): 累计 %u 次  |  失败 %u 次", t.psciIdleTotal, t.psciIdleFails];
@@ -3438,7 +3515,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     }
 
     // Skip hidden window layout/disk/UI redraws to minimize idle CPU & WindowServer wakeups!
-    if (!self.window.isVisible || self.activePage != 0) return;
+    if (self.activePage != 0) return;
 
     double cpuPct = readCpuUsagePercent(), usedGB = 0, totalGB = 0;
     readMemoryGB(&usedGB, &totalGB);

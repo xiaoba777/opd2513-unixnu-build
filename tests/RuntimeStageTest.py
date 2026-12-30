@@ -1,18 +1,69 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check the generated stage script and critical runtime/kernel invariants without executing system commands."""
-import ast
 from pathlib import Path
+import plistlib
+import runpy
+import struct
 import subprocess
+from unittest.mock import patch
 
 source = Path('scripts/build-opd2513-runtime.py')
-runtime_text = source.read_text(encoding='utf-8')
-module = ast.parse(runtime_text, filename=str(source))
-stage = next(ast.literal_eval(n.value) for n in module.body if isinstance(n, ast.Assign)
-             and getattr(n.targets[0], 'id', None) == 'STAGE_SCRIPT')
+runtime = runpy.run_path(str(source))
+stage = runtime['STAGE_SCRIPT']
 subprocess.run(['/bin/sh', '-n'], input=stage, text=True, check=True)
 
-for needle in ('com.apple.private.tcc.allow', 'kTCCServicePostEvent'):
-    assert needle in runtime_text, f'Missing {needle} in {source}'
+
+def must_reject(func, *args):
+    try:
+        func(*args)
+    except SystemExit as error:
+        assert error.code
+        return
+    raise AssertionError(f'{func.__name__} accepted invalid data')
+
+
+# The old keyboard that failed to create a HID device had the first two
+# permissions, but lacked all three TCC services. Exercise signed plist checks.
+keyboard = Path('OpdTouchKeyboard')
+tcc = 'com.apple.private.tcc.allow'
+permissions = {
+    'com.apple.developer.hid.virtual.device': True,
+    'com.apple.private.SkyLight.accessibility.ui': True,
+    tcc: ['kTCCServicePostEvent', 'kTCCServiceListenEvent', 'kTCCServiceAccessibility'],
+}
+assert runtime['KEYBOARD_ENTITLEMENTS'] == permissions
+verify = runtime['verify_keyboard_entitlements']
+with patch('subprocess.check_output') as read:
+    read.return_value = plistlib.dumps({**permissions, tcc: permissions[tcc][::-1]})
+    verify(keyboard)
+    read.assert_called_once_with(['codesign', '--display', '--entitlements', '-', '--xml', str(keyboard)])
+    for key in permissions:
+        read.return_value = plistlib.dumps({k: v for k, v in permissions.items() if k != key})
+        must_reject(verify, keyboard)
+    for excluded in permissions[tcc]:
+        read.return_value = plistlib.dumps({**permissions, tcc: [s for s in permissions[tcc] if s != excluded]})
+        must_reject(verify, keyboard)
+    for bad in (b'', b'<?xml version="1.0"?><plist>', plistlib.dumps([])):
+        read.return_value = bad
+        must_reject(verify, keyboard)
+
+with patch('subprocess.run') as run:
+    for page in (4096, 16384):
+        run.return_value.stderr = f"Page size={page}\nCDHash={'a' * 40}\n"
+        if page == 4096:
+            assert runtime['verified_cdhash'](keyboard) == 'a' * 40
+        else:
+            must_reject(runtime['verified_cdhash'], keyboard)
+
+bundle = struct.pack('<III16sI20sB3x', 1, 8, 2, bytes(16), 1, bytes(20), 2)
+validate = runtime['valid_like_the_loader']
+assert validate(bundle)
+assert runtime['existing_trust_hashes'](bundle) == {'00' * 20}
+for n in range(len(bundle)):
+    assert not validate(bundle[:n]), f'Truncated trust cache accepted at {n} bytes'
+assert not validate(struct.pack('<II', 2, 12))
+print('Keyboard TCC, virtual HID, signature page and trust cache checks passed')
+
 for needle in ('opd2513-osk-v2-clean', 'preventHighPerformanceConnections', 'com.apple.modelcatalogd'):
     assert needle in stage, f'Missing {needle} in STAGE_SCRIPT'
 

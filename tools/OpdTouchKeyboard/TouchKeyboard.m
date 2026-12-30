@@ -52,7 +52,7 @@ static BOOL cycleKeyboardInputSource(void) {
         }
         [sources addObject:item];
     }
-    if (sources.count < 2) return NO;
+    if (!sources.count) return NO;
 
     NSString *curId = nil;
     TISInputSourceRef cur = TISCopyCurrentKeyboardInputSource();
@@ -76,9 +76,15 @@ static BOOL cycleKeyboardInputSource(void) {
             }
         }
     }
-    const NSUInteger nextIdx = (curIdx == NSNotFound) ? 0 : ((curIdx + 1) % sources.count);
-    TISInputSourceRef nextSrc = (__bridge TISInputSourceRef)sources[nextIdx];
-    return TISSelectInputSource(nextSrc) == noErr;
+    // An enabled source can be unavailable for the current text field.
+    // Try each alternative once, preserving the user's input source order.
+    const NSUInteger first = curIdx == NSNotFound ? 0 : curIdx + 1;
+    for (NSUInteger i = 0; i < sources.count; ++i) {
+        const NSUInteger idx = (first + i) % sources.count;
+        if (idx == curIdx) break;
+        if (TISSelectInputSource((__bridge TISInputSourceRef)sources[idx]) == noErr) return YES;
+    }
+    return NO;
 }
 
 static NSString *currentInputSourceBadge(void) {
@@ -315,21 +321,53 @@ static OSStatus selectAsInputMethod(void) {
     return error ? error : TISSelectInputSource(source);
 }
 
-// What each key says on the current keyboard layout, with these modifiers of HIToolbox down.
+static const UCKeyboardLayout *layoutData(TISInputSourceRef source) {
+    if (!source) return NULL;
+    CFDataRef data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    if (!data || CFGetTypeID(data) != CFDataGetTypeID() ||
+        CFDataGetLength(data) < (CFIndex)sizeof(UCKeyboardLayout)) return NULL;
+    return (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+}
+
+// Last resort for the ANSI keys on the login screen, before TIS is ready.
+static NSString *fallbackLegend(uint8_t usage, UInt32 modifiers) {
+    const BOOL shift = (modifiers & shiftKey) != 0;
+    if (usage >= 0x04 && usage <= 0x1d) {
+        const BOOL upper = shift != ((modifiers & alphaLock) != 0);
+        return [NSString stringWithFormat:@"%c", (upper ? 'A' : 'a') + usage - 0x04];
+    }
+    if (usage >= 0x1e && usage <= 0x27)
+        return [NSString stringWithFormat:@"%c", (shift ? "!@#$%^&*()" : "1234567890")[usage - 0x1e]];
+    if (usage >= 0x2d && usage <= 0x38)
+        return [NSString stringWithFormat:@"%c", (shift ? "_+{}|~:\"~<>?" : "-=[]\\#;'`,./")[usage - 0x2d]];
+    return @"";
+}
+
+// An input method change can temporarily leave us without layout data.
+// The fallback only supplies key labels. It never changes the selected IME.
 static NSArray<NSString *> *legendsWith(UInt32 modifiers) {
     TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
-    CFDataRef layout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+    const UCKeyboardLayout *layout = layoutData(source);
+    if (!layout) {
+        if (source) CFRelease(source);
+        source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+        layout = layoutData(source);
+    }
+    const UInt32 keyboardType = LMGetKbdType();
     NSMutableArray *legends = [NSMutableArray new];
     for (unsigned key = 0; key < kTouchKeyCount; ++key) {
         UniChar text[4];
         UniCharCount length = 0;
         UInt32 dead = 0;
-        if (layout && kTouchKeys[key].mac != kTouchNoCode)
-            UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(layout), kTouchKeys[key].mac, kUCKeyActionDown, modifiers >> 8,
-                           LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &length, text);
-        [legends addObject:kTouchKeys[key].name ? @(kTouchKeys[key].name) : [NSString stringWithCharacters:text length:length]];
+        if (layout && kTouchKeys[key].mac != kTouchNoCode &&
+            UCKeyTranslate(layout, kTouchKeys[key].mac, kUCKeyActionDown, modifiers >> 8,
+                           keyboardType, kUCKeyTranslateNoDeadKeysMask, &dead, 4, &length, text) != noErr)
+            length = 0;
+        NSString *label = kTouchKeys[key].name ? @(kTouchKeys[key].name) :
+            (length ? [NSString stringWithCharacters:text length:length] : fallbackLegend(kTouchKeys[key].usage, modifiers));
+        [legends addObject:label];
     }
-    CFRelease(source);
+    if (source) CFRelease(source);
     return legends;
 }
 
@@ -359,6 +397,7 @@ typedef NS_ENUM(NSInteger, BarAction) {
 @property (nonatomic, copy) NSString *inputBadge;
 @property unsigned scaleIndex;
 - (void)touches:(NSEvent *)event;
+- (void)cancelTracking;
 @end
 
 @interface BarTouches : NSGestureRecognizer
@@ -366,7 +405,7 @@ typedef NS_ENUM(NSInteger, BarAction) {
 
 @interface Keyboard : NSObject <CAAnimationDelegate>
 - (void)press:(unsigned)key at:(NSTimeInterval)time;
-- (void)lift:(unsigned)key at:(NSTimeInterval)time;
+- (void)lift:(unsigned)key at:(NSTimeInterval)time cancelled:(BOOL)cancelled;
 - (void)enter:(id)controller client:(id<IMKTextInput>)client;
 - (void)leave:(id)controller;
 - (BOOL)isOn:(unsigned)key;
@@ -439,17 +478,17 @@ static Keyboard *keyboard;
     [fingers removeAllObjects];
 }
 
-- (void)lift:(id<NSCopying>)finger at:(NSTimeInterval)time {
+- (void)lift:(id<NSCopying>)finger at:(NSTimeInterval)time cancelled:(BOOL)cancelled {
     NSNumber *key = fingers[finger];
     if (!key) return;
     [fingers removeObjectForKey:finger];
-    [keyboard lift:key.unsignedIntValue at:time];
+    [keyboard lift:key.unsignedIntValue at:time cancelled:cancelled];
 }
 
 - (void)press:(id<NSCopying>)finger point:(NSPoint)p at:(NSTimeInterval)time {
     const NSSize size = self.bounds.size;
     const unsigned key = touch_hit((float)p.x, (float)p.y, self.part, (float)size.width, (float)size.height);
-    [self lift:finger at:time];
+    [self lift:finger at:time cancelled:YES];
     if (key == kTouchKeyCount) return;
     fingers[finger] = @(key);
     [keyboard press:key at:time];
@@ -460,7 +499,7 @@ static Keyboard *keyboard;
     if (event == seen) return;
     seen = event;
     for (NSTouch *t in [event touchesMatchingPhase:NSTouchPhaseEnded | NSTouchPhaseCancelled inView:self])
-        [self lift:(id<NSCopying>)t.identity at:event.timestamp];
+        [self lift:(id<NSCopying>)t.identity at:event.timestamp cancelled:t.phase == NSTouchPhaseCancelled];
     for (NSTouch *t in [event touchesMatchingPhase:NSTouchPhaseBegan inView:self])
         [self press:(id<NSCopying>)t.identity point:[t locationInView:self] at:event.timestamp];
 }
@@ -476,7 +515,7 @@ static Keyboard *keyboard;
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    [self lift:@"mouse" at:event.timestamp];
+    [self lift:@"mouse" at:event.timestamp cancelled:NO];
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -671,6 +710,14 @@ typedef struct {
     if (!dragging && (delta.x * delta.x + delta.y * delta.y) < 9.0) return;
     dragging = YES;
     [keyboard dragPanel:self.panelIndex fromOrigin:dragStartOrigin byDelta:delta];
+}
+
+- (void)cancelTracking {
+    activeTouch = nil;
+    downAction = BarActionNone;
+    dragging = NO;
+    lastGripTapAt = 0;
+    self.needsDisplay = YES;
 }
 
 - (void)endAt:(NSPoint)localPt id:(id<NSCopying>)finger at:(NSTimeInterval)time cancelled:(BOOL)cancelled {
@@ -893,8 +940,9 @@ typedef struct {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged)
                                                name:NSApplicationDidChangeScreenParametersNotification object:nil];
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
-    [workspace addObserver:self selector:@selector(letGo) name:NSWorkspaceWillSleepNotification object:nil];
-    [workspace addObserver:self selector:@selector(letGo) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
+    [workspace addObserver:self selector:@selector(cancelInput:) name:NSWorkspaceWillSleepNotification object:nil];
+    [workspace addObserver:self selector:@selector(cancelInput:) name:NSWorkspaceScreensDidSleepNotification object:nil];
+    [workspace addObserver:self selector:@selector(cancelInput:) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
     [workspace addObserver:self selector:@selector(tellSeen) name:NSWorkspaceScreensDidWakeNotification object:nil];
     // AppKit holds these back from an application that is not active, and this one never is.
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(relabel)
@@ -1027,12 +1075,13 @@ typedef struct {
     [self redraw:key from:before];
 }
 
-- (void)lift:(unsigned)key at:(NSTimeInterval)time {
+- (void)lift:(unsigned)key at:(NSTimeInterval)time cancelled:(BOOL)cancelled {
     const NSTimeInterval held = time - since[key];
     // The time after which AppKit's press gesture takes a press for more than a click.
-    const BOOL tapped = held < NSEvent.doubleClickInterval;
+    const BOOL tapped = !cancelled && held < NSEvent.doubleClickInterval;
     const uint8_t usage = kTouchKeys[key].usage;
     if (usage == kTouchHide) {
+        if (cancelled) return;
         if (tapped) {
             [self hideKeyboard];
         } else {
@@ -1043,10 +1092,10 @@ typedef struct {
     if (usage == kTouchGlobe) {
         globeDown = NO;
         [self redraw:key from:state.now.modifiers];
-        [self switchInputSource];
+        if (!cancelled) [self switchInputSource];
         return;
     }
-    if (usage == kTouchCapsLock && held < kCapsLockHold)
+    if (!cancelled && usage == kTouchCapsLock && held < kCapsLockHold)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kCapsLockHold - held) * NSEC_PER_SEC)), dispatch_get_main_queue(),
                        ^{ [self up:key tapped:tapped]; });
     else
@@ -1075,12 +1124,22 @@ typedef struct {
 
 - (void)hideKeyboard {
     rise.up = false;
+    [self invalidateTap];
+    [self settleAfter:0];
+}
+
+- (void)invalidateTap {
     lastTouchAt = 0;
     lastClickValid = NO;
     lastGestureDragged = NO;
     ++enterSeq;
     ++touchSeq;
-    [self settleAfter:0];
+}
+
+- (void)cancelInput:(NSNotification *)notification {
+    (void)notification;
+    [self invalidateTap];
+    [self letGo];
 }
 
 - (NSScreen *)targetScreen {
@@ -1161,6 +1220,8 @@ typedef struct {
 
 - (void)letGo {
     for (KeyView *view in views) [view forgetFingers];
+    for (KeyboardBarView *bar in bars) [bar cancelTracking];
+    globeDown = NO;
     [self send:touch_release(&state)];
     [self relabel];
 }
@@ -1293,18 +1354,23 @@ typedef struct {
     erhai_osk_pressed(&rise, false);
     if (rise.up != shown) [self settleAfter:0];
     if (rise.mode != ERHAI_OSK_AUTO) return;
+    // A delayed focus probe must never follow a switch to another app.
+    NSRunningApplication *target = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (target.processIdentifier <= 0) return;
     IMKInputController *controller = focus;
-    const BOOL asks = !rise.up && rise.text;
+    const BOOL asks = controller && !rise.up && rise.text;
     const NSRange before = asks ? controller.client.selectedRange : NSMakeRange(NSNotFound, 0);
     for (NSNumber *after in @[@0.22, @(NSEvent.doubleClickInterval + 0.08)]) {
         ++looks;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             --self->looks;
-            if (self->touchSeq != myTouchSeq || self->lastGestureDragged ||
+            if (self->touchSeq != myTouchSeq || self->lastGestureDragged || self->rise.pointer ||
+                self->rise.mode != ERHAI_OSK_AUTO || target.terminated ||
                 (self->lastScrollAt > 0.0 && self->lastScrollAt >= myTouchAt - 0.05)) {
                 return;
             }
             const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+            if (front != target.processIdentifier) return;
             NSAppleEventDescriptor *nothing = [NSAppleEventDescriptor
                 appleEventWithEventClass:kASAppleScriptSuite eventID:kASLaunchEvent
                         targetDescriptor:[NSAppleEventDescriptor descriptorWithProcessIdentifier:front]
@@ -1368,6 +1434,7 @@ typedef struct {
 - (void)readMode {
     uint64_t asked = 0;
     notify_get_state(modeToken, &asked);
+    if (rise.mode != (asked & ERHAI_OSK_MODE_BITS)) [self invalidateTap];
     erhai_osk_set_mode(&rise, (enum ErhaiOskMode)(asked & ERHAI_OSK_MODE_BITS));
     [self letGo];
     [self settleAfter:0];
@@ -1390,6 +1457,7 @@ typedef struct {
 }
 
 - (void)screenChanged {
+    [self invalidateTap];
     [self letGo];
     [self settleAfter:0];
 }
@@ -1460,26 +1528,30 @@ typedef struct {
         bars[0].inputBadge = inputBadge;
         bars[1].inputBadge = inputBadge;
 
-        [panels[0] setFrame:NSMakeRect(x0, y0, w0, totalH) display:NO];
-        [views[0] setFrame:NSMakeRect(0.0, 0.0, w0, keyH)];
-        [bars[0] setFrame:NSMakeRect(0.0, keyH, w0, kBarHeight)];
-        views[0].needsDisplay = YES;
-        bars[0].needsDisplay = YES;
-
-        [panels[1] setFrame:NSMakeRect(x1, y1, w1, totalH) display:NO];
-        [views[1] setFrame:NSMakeRect(0.0, 0.0, w1, keyH)];
-        [bars[1] setFrame:NSMakeRect(0.0, keyH, w1, kBarHeight)];
-        views[1].needsDisplay = YES;
-        bars[1].needsDisplay = YES;
-
-        if (shown && !halves) [panels[1] orderOut:nil];
-        else if (shown) [panels[1] orderFrontRegardless];
+        for (NSUInteger i = 0; i < (halves ? 2u : 1u); ++i) {
+            const CGFloat w = i ? w1 : w0;
+            const NSRect frame = NSMakeRect(i ? x1 : x0, i ? y1 : y0, w, totalH);
+            const NSRect keys = NSMakeRect(0, 0, w, keyH);
+            const NSRect bar = NSMakeRect(0, keyH, w, kBarHeight);
+            if (!NSEqualRects(panels[i].frame, frame)) [panels[i] setFrame:frame display:NO];
+            if (!NSEqualRects(views[i].frame, keys)) views[i].frame = keys;
+            if (!NSEqualRects(bars[i].frame, bar)) bars[i].frame = bar;
+            views[i].needsDisplay = YES;
+            bars[i].needsDisplay = YES;
+        }
+        if (!halves && panels[1].isVisible) {
+            [panels[1].contentView.layer removeAnimationForKey:@"slide"];
+            [panels[1] orderOut:nil];
+        } else if (shown && halves && !panels[1].isVisible) {
+            [panels[1] orderFrontRegardless];
+        }
     }
     if (raise == shown) return;
     shown = raise;
 
     for (NSUInteger i = 0; i < panels.count; ++i) {
         NSPanel *panel = panels[i];
+        if (i && views[0].part != kTouchLeftHalf) continue;
         CALayer *layer = panel.contentView.layer;
         const CGFloat height = panel.contentView.frame.size.height;
         const CGFloat below = layer.superlayer.contentsAreFlipped ? height : -height;
@@ -1492,19 +1564,19 @@ typedef struct {
         slide.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay;
         slide.fillMode = kCAFillModeBoth;
         slide.removedOnCompletion = shown;
-        slide.delegate = self;
+        // Only the primary panel finishes a hide, even with a split keyboard.
+        if (i == 0 && !shown) slide.delegate = self;
         [layer addAnimation:slide forKey:@"slide"];
         // Before the slide is there, the window would show the keyboard already up.
-        if (shown && (i == 0 || views[0].part == kTouchLeftHalf)) [panel orderFrontRegardless];
+        if (shown) [panel orderFrontRegardless];
     }
 }
 
 - (void)animationDidStop:(CAAnimation *)slide finished:(BOOL)finished {
-    (void)finished;
     // Only the slide down stays when it is over.
-    if (slide.removedOnCompletion || shown) return;
+    if (!finished || slide.removedOnCompletion || shown) return;
     for (NSPanel *panel in panels) {
-        [panel orderOut:nil];
+        if (panel.isVisible) [panel orderOut:nil];
         [panel.contentView.layer removeAnimationForKey:@"slide"];
     }
     [self letGo];

@@ -20,6 +20,7 @@
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <string.h>
+#include "IcelandTouchPolicy.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
@@ -56,7 +57,9 @@ IOReturn submitKeys(OSObject *owner, void *data, void *, void *, void *) {
     return result;
 }
 
-static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth) {
+// Keep the result alive after the iterator is released, including across
+// DriverKit detach/reattach during wake. Caller releases the result.
+static IORegistryEntry *copyEventDriver(IORegistryEntry *parent, unsigned depth) {
     if (!parent || !depth) return nullptr;
     OSIterator *it = parent->getChildIterator(gIOServicePlane);
     if (!it) return nullptr;
@@ -65,25 +68,38 @@ static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth)
         IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, child);
         if (!entry) continue;
         if (entry->metaCast("IOHIDEventDriver") || entry->metaCast("IOHIDEventService")) {
+            entry->retain();
             found = entry;
             break;
         }
-        if ((found = findEventDriver(entry, depth - 1))) break;
+        if ((found = copyEventDriver(entry, depth - 1))) break;
     }
     it->release();
     return found;
 }
 
-static bool hasDigitizerPair(IORegistryEntry *driver) {
+static bool sameProperty(IORegistryEntry *device, IORegistryEntry *driver, const char *key) {
+    OSObject *expected = device->copyProperty(key);
+    OSObject *actual = driver->copyProperty(key);
+    const bool matches = expected && actual && expected->isEqualTo(actual);
+    OSSafeReleaseNULL(actual);
+    OSSafeReleaseNULL(expected);
+    return matches;
+}
+
+static bool hasDigitizerPair(IORegistryEntry *device, IORegistryEntry *driver) {
     OSObject *pageVal = driver->copyProperty("PrimaryUsagePage");
     OSObject *usageVal = driver->copyProperty("PrimaryUsage");
-    OSObject *uuidVal = driver->copyProperty("displayUUID");
     OSNumber *page = OSDynamicCast(OSNumber, pageVal);
     OSNumber *usage = OSDynamicCast(OSNumber, usageVal);
-    bool ok = page && usage && uuidVal &&
+    bool ok = page && usage &&
               page->unsigned32BitValue() == 0x0du &&
-              usage->unsigned32BitValue() == 4u;
-    OSSafeReleaseNULL(uuidVal);
+              usage->unsigned32BitValue() == 4u &&
+              driver->getProperty("Built-In") == kOSBooleanTrue &&
+              driver->getProperty("DisplayIntegrated") == kOSBooleanTrue &&
+              driver->getProperty("DigitizerCollectionDispatch") == kOSBooleanTrue &&
+              sameProperty(device, driver, "displayUUID") &&
+              (!device->getProperty("kUSBContainerID") || sameProperty(device, driver, "kUSBContainerID"));
     OSSafeReleaseNULL(usageVal);
     OSSafeReleaseNULL(pageVal);
     return ok;
@@ -105,36 +121,54 @@ static void publishDigitizer(IORegistryEntry *device, IORegistryEntry *driver) {
     driver->setProperty("PrimaryUsage", (unsigned long long)4u, 32);
     copyProp(device, driver, "displayUUID");
     copyProp(device, driver, "kUSBContainerID");
-    if (IORegistryEntry *iface = driver->getParentEntry(gIOServicePlane)) {
-        iface->setProperty("Built-In", kOSBooleanTrue);
-        iface->setProperty("DisplayIntegrated", kOSBooleanTrue);
-        iface->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
-        iface->setProperty("PrimaryUsagePage", (unsigned long long)0x0du, 32);
-        iface->setProperty("PrimaryUsage", (unsigned long long)4u, 32);
-        copyProp(device, iface, "displayUUID");
-        copyProp(device, iface, "kUSBContainerID");
+}
+
+static bool repairDigitizerPair(IORegistryEntry *device, IORegistryEntry *driver) {
+    if (device->getProperty("Built-In") != kOSBooleanTrue || !device->getProperty("displayUUID")) return false;
+    bool repaired = !hasDigitizerPair(device, driver);
+    if (repaired) publishDigitizer(device, driver);
+    if (IORegistryEntry *iface = driver->copyParentEntry(gIOServicePlane)) {
+        if (iface != device && !hasDigitizerPair(device, iface)) {
+            publishDigitizer(device, iface);
+            repaired = true;
+        }
+        iface->release();
     }
+    return repaired;
 }
 
 static void digitizerPairGuard(void *context, wait_result_t) {
     IORegistryEntry *device = static_cast<IORegistryEntry *>(context);
     unsigned publishCount = 0u;
     unsigned elapsedMs = 0u;
+    unsigned stableMs = 0u;
+    bool wasPaired = false;
     for (;;) {
-        if (IORegistryEntry *driver = findEventDriver(device, 4)) {
-            if (device->getProperty("Built-In") && !hasDigitizerPair(driver)) {
-                publishDigitizer(device, driver);
+        bool paired = false;
+        if (IORegistryEntry *driver = copyEventDriver(device, 4)) {
+            if (repairDigitizerPair(device, driver)) {
                 if (++publishCount <= 8u) {
                     const char *cls = driver->getMetaClass() ? driver->getMetaClass()->getClassName() : "?";
                     iceland_power_log("iceland-hid: digitizer pair+UUID published #%u at +%ums (%s)\n",
                                       publishCount, elapsedMs, cls);
                 }
-            }
+            } else paired = device->getProperty("displayUUID") != nullptr;
+            driver->release();
         }
-        const unsigned step = (publishCount >= 2u && elapsedMs > 60000u) ? 500u : 10u;
+        // Also back off if DriverKit is unavailable for an extended period.
+        if (paired != wasPaired) stableMs = 0u;
+        wasPaired = paired;
+        const unsigned step = iceland_touch::guardDelayMs(stableMs);
         IOSleep(step);
+        if (stableMs < 60000u) stableMs += step;
         elapsedMs += step;
     }
+}
+
+static void startDigitizerGuard(IOService *device) {
+    thread_t guard = nullptr;
+    if (kernel_thread_start(digitizerPairGuard, device, &guard) == KERN_SUCCESS)
+        thread_deallocate(guard);
 }
 }  // namespace
 
@@ -167,13 +201,10 @@ volatile int native_hid_input_results[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
 bool native_hid_input_requested(void) { return false; }
 
 void native_hid_live_checkpoint(IOService *device) {
-    if (!device) return;
-    if (IORegistryEntry *driver = findEventDriver(device, 4)) {
-        static IORegistryEntry *publishedFor = nullptr;
-        if (device->getProperty("Built-In") && (publishedFor != driver || !hasDigitizerPair(driver))) {
-            publishedFor = driver;
-            publishDigitizer(device, driver);
-        }
+    if (!device || device->getProperty("Built-In") != kOSBooleanTrue || !device->getProperty("displayUUID")) return;
+    if (IORegistryEntry *driver = copyEventDriver(device, 4)) {
+        repairDigitizerPair(device, driver);
+        driver->release();
     }
 }
 
@@ -235,9 +266,15 @@ void hidWorker(void *, wait_result_t) {
         return;
     }
 
-    // Default (matching upstream UniXNU-sheng): ONE combined NativeHidInput (kbd + 10-finger digitizer)
-    // so DriverKit AppleUserHIDEventDriver attaches cleanly without two competing digitizer instances.
-    // Separate touch-only device is opt-in via touch-split=1.
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    unsigned split = 1, touchHid = 0;
+#else
+    unsigned split = 0, touchHid = 0;
+#endif
+    PE_parse_boot_argn("touch-split", &split, sizeof split);
+    PE_parse_boot_argn("touch-hid", &touchHid, sizeof touchHid);
+    const bool separateTouch = split == 1u && touchHid == 1u;
+    // Start exactly one guard, even if DriverKit publishes displayUUID late.
     IOService *device = native_hid_input_allocate();
     bool started = false;
     if (device) {
@@ -245,17 +282,15 @@ void hidWorker(void *, wait_result_t) {
         if (started) {
             device->registerService();
             __atomic_store_n(&keyboardDevice, static_cast<IOHIDDevice *>(device), __ATOMIC_RELEASE);
-            thread_t guard = nullptr;
-            if (kernel_thread_start(digitizerPairGuard, device, &guard) == KERN_SUCCESS) {
-                thread_deallocate(guard);
-            }
+            if (!separateTouch) startDigitizerGuard(device);
         } else {
             device->detach(parent);
             OSSafeReleaseNULL(device);
         }
     }
-    iceland_power_log("iceland-hid: NativeHidInput(combined) started=%u parent=%s\n",
-                      started ? 1u : 0u, resource ? "IOHIDResource" : "IOResources");
+    iceland_power_log("iceland-hid: NativeHidInput(%s) started=%u parent=%s\n",
+                      separateTouch ? "keyboard" : "combined", started ? 1u : 0u,
+                      resource ? "IOHIDResource" : "IOResources");
 
     // The Apple HID bridge on 26C5035r can register successfully but
     // leave both surface bounds at zero. Do not suppress the wheel path
@@ -278,22 +313,12 @@ void hidWorker(void *, wait_result_t) {
     iceland_power_log("iceland-hid: IcelandMtpDevice(MTCompactV7 trackpad) started=%u active=%u\n",
                       mtpStarted ? 1u : 0u, iceland_mtp_active() ? 1u : 0u);
 
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-    unsigned split = 1, touchHid = 0;
-#else
-    unsigned split = 0, touchHid = 0;
-#endif
-    PE_parse_boot_argn("touch-split", &split, sizeof split);
-    PE_parse_boot_argn("touch-hid", &touchHid, sizeof touchHid);
-    if (started && split == 1u && touchHid == 1u) {
+    if (started && separateTouch) {
         IOService *touch = native_hid_touch_allocate();
         bool tok = touch && touch->init() && touch->attach(parent) && touch->start(parent);
         if (tok) {
             touch->registerService();
-            thread_t tguard = nullptr;
-            if (kernel_thread_start(digitizerPairGuard, touch, &tguard) == KERN_SUCCESS) {
-                thread_deallocate(tguard);
-            }
+            startDigitizerGuard(touch);
         }
         iceland_power_log("iceland-hid: NativeHidTouch(split) started=%u\n", tok ? 1u : 0u);
     }

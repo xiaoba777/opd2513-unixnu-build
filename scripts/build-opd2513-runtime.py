@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 BOARD = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1]).resolve()
 
@@ -135,17 +136,50 @@ def verified_cdhash(path: Path) -> str:
         ['codesign', '--display', '--verbose=4', str(path)],
         check=True, capture_output=True, text=True,
     ).stderr
+    if not re.search(r'^Page size=4096$', detail, re.M):
+        raise SystemExit(f'Expected a 4096-byte signing page for {path}')
     m = re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)
     if not m:
         raise SystemExit(f'Missing CDHash for {path}')
     return m.group(1)
 
 
+KEYBOARD_ENTITLEMENTS = {
+    'com.apple.developer.hid.virtual.device': True,
+    'com.apple.private.SkyLight.accessibility.ui': True,
+    'com.apple.private.tcc.allow': [
+        'kTCCServicePostEvent',
+        'kTCCServiceListenEvent',
+        'kTCCServiceAccessibility',
+    ],
+}
+
+
+def verify_keyboard_entitlements(path: Path) -> None:
+    # Check the signed executable, not just the plist passed to codesign.
+    raw = subprocess.check_output(['codesign', '--display', '--entitlements', '-', '--xml', str(path)])
+    try:
+        signed = plistlib.loads(raw)
+    except (ValueError, ExpatError, plistlib.InvalidFileException) as exc:
+        raise SystemExit(f'Unreadable keyboard entitlements for {path}') from exc
+    if not isinstance(signed, dict):
+        raise SystemExit(f'Invalid keyboard entitlements for {path}')
+    for key, expected in KEYBOARD_ENTITLEMENTS.items():
+        value = signed.get(key)
+        if isinstance(expected, list):
+            valid = (isinstance(value, list) and len(value) == len(expected)
+                     and all(service in value for service in expected))
+        else:
+            valid = value is expected
+        if not valid:
+            raise SystemExit(f'Unexpected or missing keyboard entitlement {key} for {path}')
+
+
 def valid_like_the_loader(data: bytes) -> bool:
     if len(data) < 4:
         return False
     count = struct.unpack_from('<I', data, 0)[0]
-    if not 0 < count <= 128:
+    if not 0 < count <= 128 or len(data) < 4 + 4 * count:
         return False
     for index in range(count):
         start = struct.unpack_from('<I', data, 4 + 4 * index)[0]
@@ -313,21 +347,14 @@ def build_osk(board: Path, work: Path, sdk: str, pagesize: str) -> list[str]:
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.write_bytes(plistlib.dumps({'CFBundleDisplayName': title, 'CFBundleName': title}))
     tk_ent = work / 'touchkeyboard.entitlements.plist'
-    tk_ent.write_bytes(plistlib.dumps({
-        'com.apple.developer.hid.virtual.device': True,
-        'com.apple.private.SkyLight.accessibility.ui': True,
-        'com.apple.private.tcc.allow': [
-            'kTCCServicePostEvent',
-            'kTCCServiceListenEvent',
-            'kTCCServiceAccessibility',
-        ],
-    }))
+    tk_ent.write_bytes(plistlib.dumps(KEYBOARD_ENTITLEMENTS))
     subprocess.run([
         'codesign', '--force', '--sign', '-', '--pagesize', pagesize,
         '--identifier', tk_id, '--entitlements', str(tk_ent), str(app),
     ], check=True)
     verified_cdhash(app)
     tk_cdhash = verified_cdhash(tk_bin)
+    verify_keyboard_entitlements(tk_bin)
 
     agents_dir = work / 'agents'
     agents_dir.mkdir(parents=True, exist_ok=True)
@@ -430,10 +457,10 @@ def main():
             'Library/LaunchDaemons', str(daemons_dir),
             'Library/LaunchAgents', str(agents_dir),
         ], check=True)
-        final_addon = out / 'opd2513-full-addon.bin'
-        candidate.replace(final_addon)
-
-        missing = sorted(set(all_cdhashes) - existing_trust_hashes(trust.read_bytes()))
+        trust_data = trust.read_bytes()
+        if not valid_like_the_loader(trust_data):
+            raise SystemExit('Existing trust bundle failed valid_like_the_loader check')
+        missing = sorted(set(all_cdhashes) - existing_trust_hashes(trust_data))
         final_trust = trust
         if missing:
             cand_trust = work / 'opd2513-owner-trust.bundle'
@@ -441,13 +468,17 @@ def main():
                 sys.executable, str(tree / 'scripts/trust-append-module.py'),
                 str(trust), str(cand_trust), *missing,
             ], check=True)
-            if not valid_like_the_loader(cand_trust.read_bytes()):
+            updated = cand_trust.read_bytes()
+            if not valid_like_the_loader(updated):
                 raise SystemExit('OPD2513 trust bundle failed valid_like_the_loader check')
+            if not set(all_cdhashes).issubset(existing_trust_hashes(updated)):
+                raise SystemExit('OPD2513 trust bundle is missing companion app CDHashes')
             final_trust = out / 'opd2513-owner-trust.bundle'
             cand_trust.replace(final_trust)
-        elif not valid_like_the_loader(final_trust.read_bytes()):
-            raise SystemExit('Existing trust bundle failed valid_like_the_loader check')
 
+        # Do not replace a working addon if validation of its trust cache failed.
+        final_addon = out / 'opd2513-full-addon.bin'
+        candidate.replace(final_addon)
         generated['gpu_addon'] = str(final_addon)
         generated['trust_cache'] = str(final_trust)
         gen_path.write_text(json.dumps(generated, indent=2) + '\n', encoding='utf-8')

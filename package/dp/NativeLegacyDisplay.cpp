@@ -2908,6 +2908,14 @@ public:
                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
                 if(primary)__atomic_store_n(&gPrimaryDisplay,this,__ATOMIC_RELEASE);
                 valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+                // GOP scanout has no programmable ICC curve or matrix. Declare
+                // this before publishing the inner panel to Core Animation.
+                // gop-icc-legacy=1 restores the previous, unspecified capability.
+                unsigned legacyICC=0;
+                PE_parse_boot_argn("gop-icc-legacy",&legacyICC,sizeof(legacyICC));
+                if(valid && !legacyICC)setProperty("IOMFBSupportsICC",kOSBooleanFalse);
+#endif
 #if defined(NATIVE_LEGACY_DEFAULT_SURFACE) && NATIVE_LEGACY_DEFAULT_SURFACE
                 // The family calls its void slot 316 after startHardware. Our backend supplies the client's default surface.
                 if(valid)valid=installDefaultSurface(width,height);
@@ -3433,6 +3441,13 @@ public:
         IOLog("dpout: second display head ready (unplugged placeholder %ux%u, reg=%d)\n",width,height,r);
         return true;
     }
+    bool modePropertyMatches(const char *key,uint32_t value) {
+        OSObject *current=copyProperty(key);
+        OSNumber *number=OSDynamicCast(OSNumber,current);
+        const bool same=number && number->unsigned32BitValue()==value;
+        OSSafeReleaseNULL(current);
+        return same;
+    }
     IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
         if(dpOut)IOLog("dpout: setMode c=%u t=%u (n=%u)\n",colorID,timingID,dpoModes);
         if(colorID!=kDisplayColorID)return kIOReturnBadArgument;
@@ -3454,6 +3469,15 @@ public:
             if(timingID<kDisplayTimingID || timingID>=kDisplayTimingID+4u)return kIOReturnBadArgument;
             uint32_t nhz=kDfpsRates[timingID-kDisplayTimingID];
             const uint32_t cur=(&iceland_dpu_dfps_hz)?iceland_dpu_dfps_hz():vsyncHz;
+            // Do not rewrite registry properties on an identical request.
+            // Always repair a missing publication or a mismatched software
+            // clock, even when the DPU is already at the requested rate.
+            if(nhz==cur && vsyncHz==nhz && vsyncInterval && getProperty("IOMFBDisplayRefresh") &&
+               modePropertyMatches("DPTimingModeId",timingID)) {
+                uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
+                if(modePropertyMatches("DisplayWidth",w) && modePropertyMatches("DisplayHeight",h))
+                    return kIOReturnSuccess;
+            }
             if(nhz!=cur) {
                 const int rc=iceland_dpu_dfps_set(nhz);
                 if(rc<0)return kIOReturnError;

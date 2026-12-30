@@ -10,7 +10,7 @@ on:
       - 'tools/PadMonitor/**'
       - 'tools/PadFpsHud/**'
       - 'tools/OpdTouchKeyboard/**'
-      - 'package/touch/IcelandTouchProbe.cpp'
+      - 'package/touch/**'
       - 'package/build-iceland-adreno840.py'
       - 'configs/iceland_macos_defconfig'
       - 'patches/xnu-12377/iceland-vm16k.patch'
@@ -40,5 +40,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test CPU, GPU, OSK and Metal policies and build both monitors on macOS
+      - name: Test CPU, GPU, touch, display, OSK and Metal policies and build both monitors on macOS
         run: bash scripts/test-gpu-policy.sh

@@ -40,6 +40,8 @@ void native_touch_set_sink(void (*fn)(void *), void *ctx) {
 }
 }
 
+#include "IcelandTouchPolicy.h"
+
 namespace {
 volatile uint32_t gTouchWorkerReady = 0u;
 volatile uint32_t gTouchAsleep = 0u;
@@ -99,8 +101,7 @@ static constexpr uint32_t kNativeHidMaxX = 30480u;
 static constexpr uint32_t kNativeHidMaxY = 20320u;
 
 void publishFingers(const struct nvt_finger fingers[NVT_MAX_FINGERS], unsigned count,
-                    unsigned rotMode, unsigned flipMask,
-                    uint32_t *outFirstHx, uint32_t *outFirstHy) {
+                    unsigned rotMode, unsigned flipMask) {
     // OPD2513 NT36536 reports native portrait 10x sub-pixel coords: X in 0..23999, Y in 0..33919
     // (verified from live.dts panel-coords=<0x5dc0 0x8480>, Android getevent -p, and stock ko).
     // Note: FWINFO b[4..7] swaps to 33920x24000 due to tx_rx_num_exchange_support; always use panel-coords.
@@ -108,7 +109,6 @@ void publishFingers(const struct nvt_finger fingers[NVT_MAX_FINGERS], unsigned c
     const uint32_t rawMaxY = TB_PANEL_Y_MAX;  // 33920
     if (count > 10u) count = 10u;
 
-    uint32_t firstHx = 0, firstHy = 0;
     int tmpHx[10] = {}, tmpHy[10] = {}, tmpIds[10] = {};
     for (unsigned i = 0; i < count; ++i) {
         uint32_t rx = fingers[i].x;
@@ -148,10 +148,7 @@ void publishFingers(const struct nvt_finger fingers[NVT_MAX_FINGERS], unsigned c
         tmpHx[i]  = (int)hx;
         tmpHy[i]  = (int)hy;
         tmpIds[i] = (int)fingers[i].id;
-        if (i == 0u) { firstHx = hx; firstHy = hy; }
     }
-    if (outFirstHx) *outFirstHx = firstHx;
-    if (outFirstHy) *outFirstHy = firstHy;
 
     uint32_t seq = __atomic_load_n(&native_touch_seq, __ATOMIC_RELAXED);
     __atomic_store_n(&native_touch_seq, seq + 1u, __ATOMIC_RELEASE);
@@ -385,22 +382,19 @@ void touchWorker(void *arg, wait_result_t) {
     struct nvt_finger fingers[NVT_MAX_FINGERS];
     struct iceland_tnoise tnoise;
     iceland_tnoise_reset(&tnoise);
-    unsigned prevCount = 0;
-    unsigned lastPubCnt = 0;
-    uint64_t lastPubUs = 0ULL;
-    uint8_t lastPubId[NVT_MAX_FINGERS] = {};
-    uint16_t lastPubX[NVT_MAX_FINGERS] = {};
-    uint16_t lastPubY[NVT_MAX_FINGERS] = {};
-    uint32_t totalPolls = 0, totalEvents = 0, readErrs = 0, consecErrs = 0, wakeEvents = 8u, noiseLogged = 0u;
+    iceland_touch::PublishedContacts published;
+    iceland_touch::FrameHealth health;
+    uint32_t idlePolls = 0u;
+    auto releaseContacts = [&]() {
+        if (published.release()) publishFingers(fingers, 0u, rotMode, flipMask);
+        idlePolls = 0u;
+    };
+    uint32_t totalPolls = 0, totalEvents = 0, readErrs = 0, wakeEvents = 8u, noiseLogged = 0u;
     __atomic_store_n(&gTouchWorkerReady, 1u, __ATOMIC_RELEASE);
     for (;;) {
         if (__atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE) != 0u) {
-            if (prevCount > 0u) {
-                publishFingers(fingers, 0u, rotMode, flipMask, nullptr, nullptr);
-                prevCount = 0u;
-            }
-            lastPubCnt = 0u;
-            lastPubUs = 0ULL;
+            releaseContacts();
+            health = {};
             iceland_tnoise_reset(&tnoise);
             __atomic_store_n(&gTouchPaused, 1u, __ATOMIC_RELEASE);
             while (__atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE) != 0u) {
@@ -414,7 +408,6 @@ void touchWorker(void *arg, wait_result_t) {
                 IOSleep(150);
             }
             iceland_tnoise_reset(&tnoise);
-            consecErrs = 0u;
             wakeEvents = 0u;
             continue;
         }
@@ -423,8 +416,16 @@ void touchWorker(void *arg, wait_result_t) {
         // falling-edge pulse that level-sampling can miss. A 65-byte SPI read takes ~130 us.
         unsigned cnt = 0;
         int rrc = nvt_read_coords_nt36536(&s->chip, fingers, &cnt, raw);
-        if (rrc == 0) {
-            consecErrs = 0u;
+        // A duplicate ID is not a lift, nor a reason to reset the SPI bus.
+        // Bound the lifetime of a held contact even if bad packets and I/O
+        // errors alternate. Release before any potentially slow recovery.
+        const bool malformed = rrc == 0 && cnt && !iceland_touch::contactMask(fingers, cnt);
+        if (health.shouldRelease(rrc != 0, malformed)) {
+            releaseContacts();
+            iceland_tnoise_reset(&tnoise);
+        }
+        if (rrc || malformed) cnt = 0u;
+        if (rrc == 0 && !malformed) {
             enum iceland_tnoise_action noiseAct = ICELAND_TNOISE_PASS;
             if (noiseFilterOn != 0u) {
                 struct iceland_tnoise_pt pts[NVT_MAX_FINGERS];
@@ -443,74 +444,27 @@ void touchWorker(void *arg, wait_result_t) {
                     iceland_power_log("iceland-touch: nf %u c=%u (%u/%u/%u)\n",
                                       (unsigned)noiseAct, cnt, tnoise.drops_flood, tnoise.drops_cool, tnoise.drops_jump);
                 }
-                if (noiseAct == ICELAND_TNOISE_LIFT && prevCount > 0u) {
-                    publishFingers(fingers, 0u, rotMode, flipMask, nullptr, nullptr);
-                    prevCount = 0u;
-                    lastPubCnt = 0u;
-                    lastPubUs = 0ULL;
-                }
+                if (noiseAct == ICELAND_TNOISE_LIFT) releaseContacts();
                 cnt = 0u;
-            } else if (cnt > 0u || prevCount > 0u) {
-                const uint64_t nowUs = touchNowUs();
-                // Always emit down / up / finger-count transitions immediately (0 ms delay).
-                // For continuous MOVE frames, deduplicate identical sub-pixel coordinates (<= 0.2 px)
-                // and only renew boost on accepted motion. A stationary finger
-                // must not keep the CPU and GPU elevated indefinitely.
-                bool shouldPub = (cnt != prevCount);
-                if (!shouldPub && cnt > 0u) {
-                    const unsigned ncmp = (cnt <= NVT_MAX_FINGERS) ? cnt : NVT_MAX_FINGERS;
-                    bool moved = (ncmp != lastPubCnt);
-                    for (unsigned i = 0u; !moved && i < ncmp; ++i) {
-                        const uint32_t dx = (fingers[i].x >= lastPubX[i])
-                            ? (uint32_t)(fingers[i].x - lastPubX[i])
-                            : (uint32_t)(lastPubX[i] - fingers[i].x);
-                        const uint32_t dy = (fingers[i].y >= lastPubY[i])
-                            ? (uint32_t)(fingers[i].y - lastPubY[i])
-                            : (uint32_t)(lastPubY[i] - fingers[i].y);
-                        if (fingers[i].id != lastPubId[i] || dx > 2u || dy > 2u) {
-                            moved = true;
-                        }
-                    }
-                    if (moved && (moveMinUs == 0ULL || (nowUs - lastPubUs) >= moveMinUs)) {
-                        shouldPub = true;
-                    }
+            } else if ((cnt || published.mask) &&
+                       published.accept(fingers, cnt, touchNowUs(), moveMinUs)) {
+                if (cnt && &iceland_input_boost) iceland_input_boost(450u);
+                publishFingers(fingers, cnt, rotMode, flipMask);
+                if (wakeEvents < 6u && cnt) {
+                    const int hidRc = (&native_hid_input_results) ? native_hid_input_results[6] : -999;
+                    iceland_power_log("iceland-touch: wake-event #%u fingers=%u rep=%u hid_rc=%d\n",
+                                      ++wakeEvents, cnt, native_touch_hid_reports, hidRc);
+                } else if (totalEvents < 12u) {
+                    iceland_power_log("iceland-touch: event #%u fingers=%u\n", ++totalEvents, cnt);
                 }
-                if (shouldPub) {
-                    if (cnt > 0u && &iceland_input_boost) iceland_input_boost(450u);
-                    uint32_t hx = 0, hy = 0;
-                    publishFingers(fingers, cnt, rotMode, flipMask, &hx, &hy);
-                    lastPubUs = nowUs;
-                    lastPubCnt = (cnt <= NVT_MAX_FINGERS) ? cnt : NVT_MAX_FINGERS;
-                    for (unsigned i = 0u; i < lastPubCnt; ++i) {
-                        lastPubId[i] = fingers[i].id;
-                        lastPubX[i] = fingers[i].x;
-                        lastPubY[i] = fingers[i].y;
-                    }
-                    if (cnt != prevCount || (totalEvents < 12u && cnt > 0u) || (wakeEvents < 6u && cnt > 0u)) {
-                        const int hidRc = (&native_hid_input_results) ? native_hid_input_results[6] : -999;
-                        if (wakeEvents < 6u && cnt > 0u) {
-                            ++wakeEvents;
-                            iceland_power_log("iceland-touch: wake-event #%u fingers=%u raw=(%u,%u) hid=(%u,%u) rep=%u hid_rc=%d\n",
-                                              wakeEvents, cnt,
-                                              fingers[0].x, fingers[0].y, hx, hy,
-                                              native_touch_hid_reports, hidRc);
-                        } else if (totalEvents < 12u) {
-                            iceland_power_log("iceland-touch: event #%u fingers=%u raw=(%u,%u) hid=(%u,%u)\n",
-                                              ++totalEvents, cnt,
-                                              cnt ? fingers[0].x : 0u, cnt ? fingers[0].y : 0u, hx, hy);
-                        }
-                    }
-                }
-                prevCount = cnt;
             }
-        } else {
+        } else if (rrc != 0) {
             // If QUP4 GCC vote or GENI SPI state was disturbed, re-vote and recover automatically.
-            consecErrs++;
             if (++readErrs <= 5u || (readErrs % 100u) == 0u) {
                 wr32(s->gccVote.va, voteOff, rd32(s->gccVote.va, voteOff) | TB_VOTE_ALL);
                 iceland_power_log("iceland-touch: read_coords err=%d (#%u, revoted QUP4)\n", rrc, readErrs);
             }
-            if (consecErrs == 5u || (consecErrs % 250u) == 0u) {
+            if (health.needsRecovery()) {
                 (void)recoverTouch("err-recovery", false);
             }
         }
@@ -518,8 +472,7 @@ void touchWorker(void *arg, wait_result_t) {
             iceland_power_log("iceland-touch: READY scanning (irq_pin158=%u, PID=0x%04x, ver=0x%02x, rot=%u, flip=%u, move_ms=%u)\n",
                               irqLevel, info.pid, info.fw_ver, rotMode, flipMask, moveMinMs);
         }
-        static uint32_t idlePolls = 0u;
-        if (cnt > 0u || prevCount > 0u || irqLevel == 0u) {
+        if (cnt > 0u || published.mask || irqLevel == 0u) {
             idlePolls = 0u;
         } else if (idlePolls < 450u) {
             ++idlePolls;

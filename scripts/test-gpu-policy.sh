@@ -11,6 +11,9 @@ cleanup_policy_tests() {
 }
 trap cleanup_policy_tests EXIT
 
+# These regressions are constexpr, so the checks need no executable.
+"${CXX:-c++}" -std=c++17 -fsyntax-only -Wall -Wextra -Werror -pedantic tests/TouchDisplayPolicyTest.cpp
+
 for suite in CpuPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
         "tests/$suite.cpp" -o "$tempdir/$suite"

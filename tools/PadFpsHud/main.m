@@ -530,6 +530,7 @@ static void setLabel(NSTextField *field, NSString *text) {
     double _nextLegacyCheck;
     unsigned _lastSource;
     NSTimer *_uiTimer;
+    BOOL _screensAsleep;
     double _nextDetails;
     int _ringCount;
     double _lastNewSwapTime;
@@ -554,15 +555,38 @@ static void setLabel(NSTextField *field, NSString *text) {
     [self resetPosition];
     [self.panel orderFrontRegardless];
 
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    [workspace addObserver:self selector:@selector(screenPowerChanged:) name:NSWorkspaceScreensDidSleepNotification object:nil];
+    [workspace addObserver:self selector:@selector(screenPowerChanged:) name:NSWorkspaceScreensDidWakeNotification object:nil];
     [self startUiTimer];
 }
 
 - (void)startUiTimer {
     [_uiTimer invalidate];
+    _uiTimer = nil;
+    if (_screensAsleep) return;
     _uiTimer = [NSTimer scheduledTimerWithTimeInterval:self.panel.isVisible ? 0.50 : 1.0
                                               target:self selector:@selector(refreshUiTick:) userInfo:nil repeats:YES];
     _uiTimer.tolerance = 0.08;
     [_uiTimer fire];
+}
+
+- (void)releaseTelemetryServices {
+    if (_iomfbSvc) { IOObjectRelease(_iomfbSvc); _iomfbSvc = 0; }
+    if (_pwrSvc) { IOObjectRelease(_pwrSvc); _pwrSvc = 0; }
+}
+
+- (void)screenPowerChanged:(NSNotification *)note {
+    _screensAsleep = [note.name isEqualToString:NSWorkspaceScreensDidSleepNotification];
+    // mach_absolute_time excludes sleep. Never average a pre-sleep counter
+    // with a post-wake one, even when their timestamps appear adjacent.
+    [self releaseTelemetryServices];
+    _panelRate = (HudPanelRate){0};
+    _hasSwap = NO;
+    _ringCount = 0;
+    _misses = 0;
+    _displayFps = _nextDetails = _nextLegacyCheck = _lastResCheckTime = 0;
+    [self startUiTimer];
 }
 
 - (void)sampleLegacySwap:(double)now {
@@ -599,9 +623,9 @@ static void setLabel(NSTextField *field, NSString *text) {
 
 - (void)applicationWillTerminate:(NSNotification *)note {
     (void)note;
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_uiTimer invalidate];
-    if (_iomfbSvc) { IOObjectRelease(_iomfbSvc); _iomfbSvc = 0; }
-    if (_pwrSvc) { IOObjectRelease(_pwrSvc); _pwrSvc = 0; }
+    [self releaseTelemetryServices];
 }
 
 - (void)buildStatusBar {
@@ -767,15 +791,21 @@ static void setLabel(NSTextField *field, NSString *text) {
     SocTelemetry soc = readSocTelemetry(_pwrSvc, details);
     double now = monoNowSec();
     unsigned source = useLiveAppFps ? 1 : 0;
-    if (details && !soc.valid && _pwrSvc) {
-        IOObjectRelease(_pwrSvc);
-        _pwrSvc = 0;
-    }
+    const BOOL hadPanel = _panelRate.primed;
     if (soc.hasPanel) {
         BOOL valid = hudReadPanelRate(&_panelRate, soc.panelSample, (uint32_t)(uint64_t)(now * 1000.0));
         if (!useLiveAppFps && valid) { fps = _panelRate.fps; source = 2; }
         if (_panelRate.primed) _hasSwap = NO;
         else soc.hasPanel = NO; // stale kernel sample
+    }
+    // Compact and menu-bar-only polls never request details. A disappearing
+    // or stale counter must drop the cached service in those modes too.
+    if (!soc.hasPanel) {
+        _panelRate = (HudPanelRate){0};
+        if (_pwrSvc && (hadPanel || (details && !soc.valid))) {
+            IOObjectRelease(_pwrSvc);
+            _pwrSvc = 0;
+        }
     }
     if (!soc.hasPanel && !useLiveAppFps) {
         [self sampleLegacySwap:now];
