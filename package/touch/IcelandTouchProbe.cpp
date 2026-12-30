@@ -19,6 +19,7 @@ extern "C" {
 
 void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void iceland_input_boost(uint32_t ms) __attribute__((weak_import));
+void iceland_dpu_idle_refresh_input(void) __attribute__((weak_import));
 void iceland_touch_sleep(bool asleep);
 extern volatile int native_hid_input_results[8] __attribute__((weak_import));
 extern const uint8_t iceland_touch_fw[];
@@ -449,6 +450,7 @@ void touchWorker(void *arg, wait_result_t) {
             } else if ((cnt || published.mask) &&
                        published.accept(fingers, cnt, touchNowUs(), moveMinUs)) {
                 if (cnt && &iceland_input_boost) iceland_input_boost(300u);
+                if (cnt && &iceland_dpu_idle_refresh_input) iceland_dpu_idle_refresh_input();
                 publishFingers(fingers, cnt, rotMode, flipMask);
                 if (wakeEvents < 6u && cnt) {
                     const int hidRc = (&native_hid_input_results) ? native_hid_input_results[6] : -999;

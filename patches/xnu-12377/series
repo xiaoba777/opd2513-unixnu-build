@@ -18,3 +18,5 @@ iceland-shutdown-watchdog.patch
 # iceland-armv8-crypto-ext.patch
 # iceland-edge-prefer-p-cluster.patch
 iceland-vm16k.patch
+iceland-work-interval-tg-release.patch
+iceland-psci-cpuidle.patch

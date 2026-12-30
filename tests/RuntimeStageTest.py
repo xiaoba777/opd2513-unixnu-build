@@ -144,3 +144,50 @@ assert 'iceland-vm16k.patch' in series
 assert '-DICELAND_VM16K=1' in Path('configs/iceland_macos_defconfig').read_text()
 assert "a840_dir / 'IcelandAdrenoCpu.cpp'" in Path('package/build-iceland-adreno840.py').read_text()
 print('Runtime stage script syntax, metal-boot snapshot, VM16K wiring, and critical invariants passed')
+
+# Validate scripts/opd2513-release-check.sh syntax and scripts/opd2513-release-diff.py behavior.
+import tempfile
+subprocess.check_call(['bash', '-n', 'scripts/opd2513-release-check.sh'])
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    base = td_path / 'base.txt'
+    good = td_path / 'good.txt'
+    bad = td_path / 'bad.txt'
+    malformed = td_path / 'malformed.txt'
+    base.write_text(
+        '== opd2513-release-check before, build 26C5035r\n'
+        'ok    bootargs         vsync=120 cpufreq=2\n'
+        'ok    battery          [soc=80 temp=3200cC]\n'
+        'FAIL  video            ready=1 [frames=0 errs=1]\n'
+        'ok    windowserver     [0xE00002C7=0]\n'
+        '== done: 3 ok, 1 FAIL, 0 note\n'
+    )
+    good.write_text(
+        '== opd2513-release-check after, build 26C5035r\n'
+        'ok    bootargs         vsync=120 cpufreq=2\n'
+        'ok    battery          [soc=79 temp=3100cC]\n'
+        'note  video            ready=1 [frames=120 errs=0]\n'
+        'ok    windowserver     [0xE00002C7=0]\n'
+        '== done: 3 ok, 0 FAIL, 1 note\n'
+    )
+    bad.write_text(
+        '== opd2513-release-check after, build 26C5035r\n'
+        'ok    bootargs         vsync=120 cpufreq=2\n'
+        'ok    battery          [soc=79 temp=3100cC]\n'
+        'note  video            ready=1 [frames=120 errs=0]\n'
+        'FAIL  windowserver     [0xE00002C7=3]\n'
+        '== done: 2 ok, 1 FAIL, 1 note\n'
+    )
+    malformed.write_text('not a release check output\n')
+    res_good = subprocess.run(['python3', 'scripts/opd2513-release-diff.py', str(base), str(good)],
+                              capture_output=True, text=True)
+    assert res_good.returncode == 0, res_good.stdout + res_good.stderr
+    assert 'better' in res_good.stdout
+    res_bad = subprocess.run(['python3', 'scripts/opd2513-release-diff.py', str(base), str(bad)],
+                             capture_output=True, text=True)
+    assert res_bad.returncode == 1, res_bad.stdout + res_bad.stderr
+    assert 'worse' in res_bad.stdout
+    res_mal = subprocess.run(['python3', 'scripts/opd2513-release-diff.py', str(malformed), str(good)],
+                             capture_output=True, text=True)
+    assert res_mal.returncode == 2, res_mal.stdout + res_mal.stderr
+print('Release check syntax and release diff tests passed')

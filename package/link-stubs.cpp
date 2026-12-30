@@ -54,22 +54,10 @@ void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_
     (void)result;
 }
 
-/* ArmCpu PSCI idle/sleep telemetry counters and USB host idle-hold hook
- * (marked weak_import in IcelandBatteryProbe.cpp and IcelandDwc3.cpp;
- * static arm64e.kernel ld64 requires concrete definitions). */
-volatile uint64_t armcpu_psci_idle_entries[8] = {};
-volatile uint32_t armcpu_psci_idle_fails[8] = {};
+/* ArmCpu PSCI sleep telemetry counters (marked weak_import in IcelandBatteryProbe.cpp).
+ * armcpu_psci_idle_entries, armcpu_psci_idle_fails, and armcpu_psci_idle_hold are now
+ * defined concretely in XNU (osfmk/arm64/iceland_cpuidle.c via iceland-psci-cpuidle.patch). */
 volatile uint32_t armcpu_sleep_psci_entries = 0;
 volatile uint32_t armcpu_sleep_psci_depth = 0;
-static volatile uint32_t gIcelandPsciIdleHoldMask = 0;
-
-void armcpu_psci_idle_hold(uint32_t bit, bool hold)
-{
-    if (hold) {
-        __atomic_fetch_or(&gIcelandPsciIdleHoldMask, bit, __ATOMIC_SEQ_CST);
-    } else {
-        __atomic_fetch_and(&gIcelandPsciIdleHoldMask, ~bit, __ATOMIC_SEQ_CST);
-    }
-}
 
 } // extern "C"

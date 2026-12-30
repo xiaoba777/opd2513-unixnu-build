@@ -34,6 +34,7 @@ void iceland_sleep_probe(void);
 void iceland_bootb_probe(void);
 void iceland_syscfg_probe(void);
 void iceland_thermal_level_probe(void);
+void iceland_llcc_probe(void);
 void iceland_power_probe(void);
 }
 
@@ -240,4 +241,5 @@ extern "C" void iceland_power_probe(void) {
     iceland_bootb_probe();
     iceland_syscfg_probe();
     iceland_thermal_level_probe();
+    iceland_llcc_probe();
 }

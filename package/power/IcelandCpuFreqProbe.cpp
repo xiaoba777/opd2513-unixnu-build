@@ -38,6 +38,7 @@ int32_t iceland_soc_max_temp_deci(void);
 int32_t iceland_cpu_temp_deci(unsigned domain);
 uint32_t iceland_cpu_temp_checks(void);
 int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
+bool iceland_backlight_is_dark(void) __attribute__((weak_import));
 extern volatile uint32_t iceland_pm_lpm __attribute__((weak_import));
 void iceland_thermal_update_iopm(uint32_t warn, uint32_t cpuSpeedPct) __attribute__((weak_import));
 void sched_perfcontrol_inherit_recommendation_from_tg(perfcontrol_class_t, boolean_t) __attribute__((weak_import));
@@ -53,6 +54,7 @@ using iceland_cpu_gov::ThreadLoad;
 using iceland_cpu_gov::Tracker;
 
 volatile uint64_t gBootBoostUntilAbs = 0;
+volatile uint32_t gCpuDarkEnabled = 0u;
 volatile uint64_t gBootCapUntilAbs   = 0;
 volatile uint64_t gGpuLightUntilAbs  = 0;
 volatile uint64_t gGpuHeavyUntilAbs  = 0;
@@ -672,12 +674,37 @@ void cpufreqWorker(void *arg, wait_result_t) {
             iceland_power_log("[cpufreq] fcLock alloc failed; running thermal monitor only\n");
         }
 
+        uint32_t idleMsArg = iceland_cpu_gov::CpuMonitorIdleBackoff::kDefaultLongMs;
+        (void)PE_parse_boot_argn("iceland-cpu-idle-ms", &idleMsArg, sizeof idleMsArg);
+        iceland_cpu_gov::CpuMonitorIdleBackoff idleBackoff;
+        idleBackoff.longMs = iceland_cpu_gov::CpuMonitorIdleBackoff::clamp(idleMsArg);
+
+        uint32_t cpuDarkArg = 0u;
+        (void)PE_parse_boot_argn("iceland-cpu-dark", &cpuDarkArg, sizeof cpuDarkArg);
+        const bool cpuDarkEnabled = (cpuDarkArg == 1u);
+        __atomic_store_n(&gCpuDarkEnabled, cpuDarkEnabled ? 1u : 0u, __ATOMIC_RELEASE);
+        iceland_cpu_gov::CpuDarkCapPolicy darkCap;
+        uint32_t darkCapIdx[2] = { bootCapIdx[0], bootCapIdx[1] };
+        for (unsigned d = 0; d < scanDomains; ++d) {
+            const auto &dom = gSched.domains[d];
+            if (!dom.count) continue;
+            const uint32_t idx = iceland_cpu_gov::fastestAtMost(
+                dom, d ? iceland_cpu_gov::CpuDarkCapPolicy::kDarkDom1Khz
+                       : iceland_cpu_gov::CpuDarkCapPolicy::kDarkDom0Khz);
+            darkCapIdx[d] = idx < bootCapIdx[d] ? idx : bootCapIdx[d];
+        }
+        iceland_power_log("[cpufreq] monitor idle_ms=%u dark_cap=%u\n",
+                          idleBackoff.longMs ? idleBackoff.longMs : iceland_cpu_gov::CpuMonitorIdleBackoff::kNormalMs,
+                          cpuDarkEnabled ? 1u : 0u);
+
         bool throttled[2] = {};
         uint64_t lastThermalUpNs = 0;
         uint64_t lastLogNs = 0;
+        uint64_t lastLoopNs = nowNs();
+        uint32_t pollMs = iceland_cpu_gov::CpuMonitorIdleBackoff::kNormalMs;
         __atomic_store_n(&gCpuWorkerReady, 1u, __ATOMIC_RELEASE);
 
-        // 200 ms thermal guard, ceiling enforcement, and telemetry loop (csw handles scaling).
+        // Adaptive 200 ms..idle_ms thermal guard, ceiling enforcement, and telemetry loop (csw handles scaling).
         for (;;) {
             if (__atomic_load_n(&gCpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
                 for (unsigned d = 0; d < scanDomains; ++d) {
@@ -697,7 +724,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
             }
 
             uint64_t deadline = 0;
-            clock_interval_to_deadline(200, NSEC_PER_MSEC, &deadline);
+            clock_interval_to_deadline(pollMs, NSEC_PER_MSEC, &deadline);
             (void)assert_wait_deadline(event_t(&gBoostWait), THREAD_UNINT, deadline);
             thread_block(THREAD_CONTINUE_NULL);
 
@@ -705,10 +732,14 @@ void cpufreqWorker(void *arg, wait_result_t) {
 
             const uint64_t nowAbs = mach_absolute_time();
             const uint64_t tNs = nowNs();
+            const uint64_t rawDtMs = tNs > lastLoopNs ? (tNs - lastLoopNs) / 1000000ULL : 0ULL;
+            const uint32_t dtMs = rawDtMs > 10000ULL ? 10000u : static_cast<uint32_t>(rawDtMs);
+            lastLoopNs = tNs;
             const bool allowClimb = (lastThermalUpNs == 0 || (tNs - lastThermalUpNs) >= 500000000ULL);
             if (allowClimb) lastThermalUpNs = tNs;
 
             // Update domain utilization telemetry from PELT tracker snapshots
+            uint32_t peakUtilPct = 0u;
             for (unsigned d = 0; d < scanDomains; ++d) {
                 uint32_t peakSlot = 0u;
                 for (uint64_t m = gSched.domainMask[d]; m; m &= m - 1) {
@@ -718,6 +749,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
                 }
                 uint32_t pct = (peakSlot * 100u) / iceland_cpu_gov::kSlotOne;
                 if (pct > 100u) pct = 100u;
+                if (pct > peakUtilPct) peakUtilPct = pct;
                 __atomic_store_n(&gCpuLiveUtilPct[d], pct, __ATOMIC_RELEASE);
             }
 
@@ -735,6 +767,10 @@ void cpufreqWorker(void *arg, wait_result_t) {
             const bool bootCap   = (nowAbs < __atomic_load_n(&gBootCapUntilAbs, __ATOMIC_ACQUIRE));
             const bool wakeQuiet = (nowAbs < __atomic_load_n(&gWakeCapUntilAbs, __ATOMIC_ACQUIRE));
             const bool gpuHeavy  = (nowAbs < __atomic_load_n(&gGpuHeavyUntilAbs, __ATOMIC_ACQUIRE));
+            const bool gpuLight  = (nowAbs < __atomic_load_n(&gGpuLightUntilAbs, __ATOMIC_ACQUIRE));
+            const bool inputActive = (nowAbs < __atomic_load_n(&gTracker.inputBoostUntilAbs, __ATOMIC_ACQUIRE));
+            const bool isDark = (&iceland_backlight_is_dark && iceland_backlight_is_dark());
+            const bool darkCapHeld = cpuDarkEnabled && !inputActive && darkCap.hold(isDark, peakUtilPct, dtMs);
             const auto limits = iceland_cpu_gov::cpuLimits(pMode, thUnlock);
 
             for (unsigned d = 0; d < scanDomains; ++d) {
@@ -753,8 +789,9 @@ void cpufreqWorker(void *arg, wait_result_t) {
                                       d, temp[d], battT, dom.levels[cap].perfVal, dom.levels[cap].khz / 1000u);
                 }
 
-                const uint32_t effCap = caps[d].effective(cap, pMode, bootCap,
-                                                          wakeQuiet && !bootBoost && !gpuHeavy);
+                uint32_t effCap = caps[d].effective(cap, pMode, bootCap,
+                                                    wakeQuiet && !bootBoost && !gpuHeavy);
+                if (darkCapHeld && darkCapIdx[d] < effCap) effCap = darkCapIdx[d];
                 __atomic_store_n(&gSched.sched[d].maxLevel, effCap, __ATOMIC_RELEASE);
                 if (gSched.fcLock[d] && __atomic_load_n(&gSched.sched[d].nextLevel, __ATOMIC_RELAXED) > effCap) {
                     FcGuard guard(gSched.fcLock[d]);
@@ -779,6 +816,16 @@ void cpufreqWorker(void *arg, wait_result_t) {
                 }
                 iceland_thermal_update_iopm(warn, minPct);
             }
+
+            bool allAtFloor = true;
+            bool anyThrottled = false;
+            for (unsigned d = 0; d < scanDomains; ++d) {
+                if (!gSched.domains[d].count) continue;
+                if (__atomic_load_n(&gSched.sched[d].nextLevel, __ATOMIC_RELAXED) != 0u) allAtFloor = false;
+                if (throttled[d]) anyThrottled = true;
+            }
+            const bool boostActive = bootBoost || gpuHeavy || gpuLight || inputActive;
+            pollMs = idleBackoff.next(allAtFloor, peakUtilPct, anyThrottled, boostActive, maxT, battT, dtMs);
 
             if ((tNs - lastLogNs) >= 30000000000ULL) {
                 lastLogNs = tNs;
@@ -869,6 +916,10 @@ extern "C" void iceland_input_boost(uint32_t ms) {
             gTracker.boostInput(nowAbs, absFromMs(clampedMs));
             __atomic_fetch_add(&gSched.inputBoosts, 1u, __ATOMIC_RELAXED);
             raiseToBoost(nowAbs);
+            if (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
+                &iceland_backlight_is_dark && iceland_backlight_is_dark()) {
+                thread_wakeup(event_t(&gBoostWait));
+            }
         }
     }
     if (&iceland_gpu_input_boost) {

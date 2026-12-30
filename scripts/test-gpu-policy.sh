@@ -5,7 +5,9 @@ cd "$(dirname "$0")/.."
 tempdir="$(mktemp -d "${TMPDIR:-/tmp}/opd2513-policy.XXXXXXXX")"
 cleanup_policy_tests() {
     rm -f "$tempdir/DcvsLoopTest" "$tempdir/dcvs-loop.inc" "$tempdir/IcelandHfi.o" \
-        "$tempdir/CpuPolicyTest" "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
+        "$tempdir/CpuPolicyTest" "$tempdir/CpuIdlePolicyTest" "$tempdir/BatteryIdlePolicyTest" \
+        "$tempdir/IdleRefreshPolicyTest" "$tempdir/LlccPolicyTest" "$tempdir/WifiWaitPolicyTest" \
+        "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
         "$tempdir/OskPolicyTest" "$tempdir/PadMonitor" "$tempdir/PadFpsHud"
     rmdir "$tempdir"
 }
@@ -14,7 +16,7 @@ trap cleanup_policy_tests EXIT
 # These regressions are constexpr, so the checks need no executable.
 "${CXX:-c++}" -std=c++17 -fsyntax-only -Wall -Wextra -Werror -pedantic tests/TouchDisplayPolicyTest.cpp
 
-for suite in CpuPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest; do
+for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
         "tests/$suite.cpp" -o "$tempdir/$suite"
     "$tempdir/$suite"

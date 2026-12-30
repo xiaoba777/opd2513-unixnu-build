@@ -27,6 +27,7 @@
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomSmem.h"
+#include "IcelandBatteryIdlePolicy.h"
 extern kmod_info_t g_kernel_kmod_info;
 void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void iceland_battery_static_init(void) __asm__("__GLOBAL__sub_I_IcelandBatteryProbe.cpp");
@@ -51,6 +52,7 @@ int iceland_battmgr_get_live_state(int *out_soc, int *out_vbat_mv, int *out_ibat
                                    int *out_temp_c, int *out_usb_type, int *out_vbus_mv);
 int iceland_battmgr_is_pd_svooc(void);
 int32_t iceland_battery_temp_deci(void);
+bool iceland_backlight_is_dark(void) __attribute__((weak_import));
 void iceland_battmgr_prepare_sleep_fastcharge(void);
 void iceland_cpu_telemetry(uint32_t out[8]) __attribute__((weak_import));
 uint64_t iceland_gpu_panel_sample(void) __attribute__((weak_import));
@@ -288,6 +290,23 @@ volatile int32_t gCablePartnerDfp   = 0;
 volatile int32_t gOtgState          = 0; // 0=idle/off, 1=SOCCP 0x50 sourcing
 volatile int32_t gOtgBoostState     = 0; // 0=OFF, 1=5V boost ON
 volatile uint32_t gExtOemPending    = 0; // 1=queued, 2=in_flight, 0=idle
+volatile uint32_t gBattWait         = 0;
+
+void wakeBattWorker() {
+    __atomic_store_n(&gBattWait, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(event_t(&gBattWait));
+}
+
+void waitBattWorker(uint32_t ms) {
+    if (__atomic_exchange_n(&gBattWait, 0u, __ATOMIC_ACQ_REL) != 0u) return;
+    assert_wait_timeout(event_t(&gBattWait), THREAD_UNINT, ms, NSEC_PER_MSEC);
+    if (__atomic_exchange_n(&gBattWait, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+        return;
+    }
+    thread_block(THREAD_CONTINUE_NULL);
+    __atomic_store_n(&gBattWait, 0u, __ATOMIC_RELEASE);
+}
 volatile uint32_t gExtOemProp       = 0;
 volatile uint32_t gExtOemVal        = 0;
 volatile int32_t  gExtOemRc         = -11;
@@ -1567,13 +1586,27 @@ void batteryWorker(void *arg, wait_result_t) {
         }
     }
 
+    uint32_t darkPollArg = iceland_battery::kDefaultDarkPollMs;
+    (void)PE_parse_boot_argn("iceland-batt-dark-ms", &darkPollArg, sizeof darkPollArg);
+    const uint32_t darkPollMs = iceland_battery::clampDarkPollMs(darkPollArg);
+    iceland_power_log("[battery] idle dark_poll_ms=%u\n", darkPollMs);
+
     uint32_t lastPublishedResp = 0;
     const uint64_t startMs = nowMs();
     uint64_t lastHwTelemMs = 0;
     bool fallbackPublished = false;
     for (;;) {
         const uint64_t now = nowMs();
-        if (c->svc && (c->livePublished || fallbackPublished) && (now - lastHwTelemMs) >= 500ULL) {
+        const bool isDark = (&iceland_backlight_is_dark && iceland_backlight_is_dark());
+        const bool cableNoChgNow =
+            (((__atomic_load_n(&gCableConnected, __ATOMIC_ACQUIRE) != 0) ||
+              (((c->bm.valid >> BmOplusCid) & 1u) && c->bm.value[BmOplusCid] != 0)) &&
+             !(((c->bm.valid >> BmUsbOnline) & 1u) && c->bm.value[BmUsbOnline] != 0));
+        const int32_t battTempNow = iceland_battery_temp_deci();
+        const auto preIntervals = iceland_battery::computeBatteryIntervals(
+            false, isDark, cableNoChgNow || (c->bm.otg_boost_on != 0u), battTempNow, darkPollMs);
+        if (c->svc && (c->livePublished || fallbackPublished) &&
+            (now - lastHwTelemMs) >= preIntervals.telemMs) {
             lastHwTelemMs = now;
             c->svc->updateHwTelemetry();
         }
@@ -1660,8 +1693,9 @@ void batteryWorker(void *arg, wait_result_t) {
                             (((__atomic_load_n(&gCableConnected, __ATOMIC_ACQUIRE) != 0) ||
                               (((c->bm.valid >> BmOplusCid) & 1u) && c->bm.value[BmOplusCid] != 0)) &&
                              !(((c->bm.valid >> BmUsbOnline) & 1u) && c->bm.value[BmUsbOnline] != 0));
-                        const uint64_t pollMs = (cableNoChg || c->bm.otg_boost_on) ? 2000ULL : 15000ULL;
-                        if ((now - c->lastRefreshMs) >= pollMs) {
+                        const auto pollIntervals = iceland_battery::computeBatteryIntervals(
+                            false, isDark, cableNoChg || (c->bm.otg_boost_on != 0u), battTempNow, darkPollMs);
+                        if ((now - c->lastRefreshMs) >= pollIntervals.glinkPollMs) {
                             bmRefresh(&c->bm, 0);
                             c->lastRefreshMs = now;
                         }
@@ -1713,13 +1747,16 @@ void batteryWorker(void *arg, wait_result_t) {
                           (&qcom_ucsi_polling && qcom_ucsi_polling()) ||
                           (&qcom_ucsi_dr_swap_pending && qcom_ucsi_dr_swap_pending()) ||
                           (mode >= 2u && !c->livePublished && !fallbackPublished);
-        IOSleep(busy ? 10 : 250);
+        const auto sleepIntervals = iceland_battery::computeBatteryIntervals(
+            busy, isDark, cableNoChgNow || (c->bm.otg_boost_on != 0u), battTempNow, darkPollMs);
+        waitBattWorker(sleepIntervals.sleepMs);
     }
 }
 }  // namespace
 
 extern "C" void iceland_battmgr_release_otg(void) {
     __atomic_store_n(&gOtgReleasePending, 1, __ATOMIC_RELEASE);
+    wakeBattWorker();
 }
 
 extern "C" void iceland_battmgr_notify_cable(bool connected, bool host_source, bool partner_dfp) {
@@ -1727,6 +1764,7 @@ extern "C" void iceland_battmgr_notify_cable(bool connected, bool host_source, b
     __atomic_store_n(&gCableHostSource, host_source ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&gCablePartnerDfp, partner_dfp ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&gCableEventPending, 1, __ATOMIC_RELEASE);
+    wakeBattWorker();
 }
 
 extern "C" int iceland_battmgr_otg_status(void) {
@@ -1749,6 +1787,7 @@ extern "C" int iceland_battmgr_oem_set_sync(uint32_t prop, uint32_t val, int32_t
     __atomic_store_n(&gExtOemProp, prop, __ATOMIC_RELEASE);
     __atomic_store_n(&gExtOemVal, val, __ATOMIC_RELEASE);
     __atomic_store_n(&gExtOemPending, 1u, __ATOMIC_RELEASE);
+    wakeBattWorker();
     for (unsigned t = 0; t < 70u; ++t) {
         if (__atomic_load_n(&gExtOemDoneSeq, __ATOMIC_ACQUIRE) != seqBefore) {
             const int32_t rc = __atomic_load_n(&gExtOemRc, __ATOMIC_ACQUIRE);

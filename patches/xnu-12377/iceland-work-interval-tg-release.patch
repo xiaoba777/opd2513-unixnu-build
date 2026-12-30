@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: APSL-2.0
+# Adapted from bobsixsixsix-boop/legion-y700-macos (commit a4b00eb7)
+# work_interval-release-the-interval-s-thread-group-at-disposa.patch.
+# Release the thread group reference held by work_interval->wi_group on disposal
+# so AppKit CA_CLIENT and grouped work intervals do not leak thread groups.
+
+diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -349,6 +349,11 @@ work_interval_deallocate(struct work_interval *work_interval)
+ 	if (work_interval_telemetry_data_enabled(work_interval)) {
+ 		recount_work_interval_deinit(&work_interval->wi_recount);
+ 	}
++#if CONFIG_THREAD_GROUPS
++	if (work_interval->wi_group != NULL) {
++		thread_group_release(work_interval->wi_group);
++	}
++#endif
+ 	kfree_type(struct work_interval, work_interval);
+ }
+ 

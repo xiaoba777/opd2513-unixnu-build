@@ -142,4 +142,68 @@ private:
     }
 };
 
+
+// Monitor polling backoff when both domains sit quietly at their floor OPP and stay cool.
+// Adapted conceptually from bobsixsixsix-boop/legion-y700-macos (BaldurCpuIdle.h).
+struct CpuMonitorIdleBackoff {
+    static constexpr uint32_t kNormalMs = 200u;
+    static constexpr uint32_t kDefaultLongMs = 1000u;
+    static constexpr uint32_t kMaxMs = 5000u;
+    static constexpr uint32_t kSettleMs = 2000u;
+    static constexpr uint32_t kQuietUtilPct = 5u;
+    static constexpr int32_t kCoolDieDeci = 650;
+    static constexpr int32_t kCoolBattDeci = 380;
+
+    uint32_t longMs = kDefaultLongMs; // 0 disables backoff (always kNormalMs)
+    uint32_t quietMs = 0u;
+
+    static constexpr uint32_t clamp(uint32_t ms) {
+        return ms <= kNormalMs ? 0u : (ms > kMaxMs ? kMaxMs : ms);
+    }
+
+    uint32_t next(bool atFloor, uint32_t peakUtilPct, bool throttled, bool boostActive,
+                  int32_t maxDieDeci, int32_t battDeci, uint32_t dtMs) {
+        if (!longMs || !atFloor || peakUtilPct > kQuietUtilPct || throttled || boostActive ||
+            maxDieDeci >= kCoolDieDeci || battDeci >= kCoolBattDeci) {
+            quietMs = 0u;
+            return kNormalMs;
+        }
+        if (quietMs < kSettleMs) {
+            const uint32_t remain = kSettleMs - quietMs;
+            quietMs += dtMs < remain ? dtMs : remain;
+        }
+        return quietMs >= kSettleMs ? longMs : kNormalMs;
+    }
+};
+
+// Opt-in dark-screen CPU ceiling (iceland-cpu-dark=1, default OFF).
+// Caps background wakeups while display is dark unless sustained work lasts >= kSustainedMs.
+// Adapted conceptually from bobsixsixsix-boop/legion-y700-macos (BaldurCpuDark.h).
+struct CpuDarkCapPolicy {
+    static constexpr uint32_t kDarkDom0Khz = 1785000u;
+    static constexpr uint32_t kDarkDom1Khz = 1862000u;
+    static constexpr uint32_t kWorkUtilPct = 50u;
+    static constexpr uint32_t kSustainedMs = 10000u;
+    static constexpr uint32_t kGoneMs = 3000u;
+
+    uint32_t workMs = 0u;
+    uint32_t goneMs = 0u;
+
+    bool hold(bool dark, uint32_t peakUtilPct, uint32_t dtMs) {
+        if (peakUtilPct >= kWorkUtilPct) {
+            goneMs = 0u;
+            const uint32_t remain = kSustainedMs - workMs;
+            workMs += dtMs < remain ? dtMs : remain;
+        } else {
+            if (workMs < kSustainedMs) {
+                workMs -= dtMs < workMs ? dtMs : workMs;
+            }
+            const uint32_t gRemain = kGoneMs - goneMs;
+            goneMs += dtMs < gRemain ? dtMs : gRemain;
+            if (goneMs == kGoneMs) workMs = 0u;
+        }
+        return dark && workMs < kSustainedMs;
+    }
+};
+
 } // namespace iceland_cpu_gov

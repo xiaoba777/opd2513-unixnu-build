@@ -26,6 +26,7 @@
 #include "../common/IcelandSmmuBypass.h"
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
+#include "IcelandWifiWaitPolicy.h"
 
 extern "C" {
 int iceland_wcn_power_get(unsigned radio) __attribute__((weak_import));
@@ -37,6 +38,7 @@ void sheng_fw_close(void *handle) __attribute__((weak_import));
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void opd2513_ufs_heartbeat_flush(const char *tag) __attribute__((weak_import));
+bool iceland_backlight_is_dark(void) __attribute__((weak_import));
 void sheng_wifi_net_start(const uint8_t mac[6]);
 extern volatile int native_gpu_addon_stage;
 
@@ -442,11 +444,15 @@ void wifiWorker(void *arg, wait_result_t) {
     board.map_phys = nullptr;
     board.diagnostics = 0;
 
-    const int msiRc = wifiMsiAttach();
+    uint32_t msiBootArg = 1u;
+    (void)PE_parse_boot_argn("wifi-msi", &msiBootArg, sizeof msiBootArg);
+    const int msiRc = msiBootArg ? wifiMsiAttach() : -99;
     nw_wifi_irq_mode(0);
     const int startRc = nw_wifi_start(&plat, &board);
     nw_wifi_irq_mode(gMsiAttached ? 1 : 0);
     if (gMsiAttached) nw_wifi_irq_pending(0xffffu);
+    iceland_wifi::WaitPolicy waitPolicy;
+    waitPolicy.init(gMsiAttached, static_cast<uint32_t>(gMsiCount));
     iceland_power_log("iceland-wifi: Phase 2 nw_wifi_start rc=%d msiRc=%d(spi=%u) stage=%u lastErr=%d msi=%u\n",
                       startRc, msiRc, kMsiSpi, nw_wifi_stats.stage, nw_wifi_stats.last_err,
                       static_cast<unsigned>(gMsiCount));
@@ -467,7 +473,12 @@ void wifiWorker(void *arg, wait_result_t) {
     uint64_t sliceStarted = pNowNs();
 
     for (;;) {
+        if (waitPolicy.needsIrqModeDisable(gMsiAttached)) {
+            nw_wifi_irq_mode(0);
+            iceland_power_log("iceland-wifi: MSI disabled by storm guard -> polling fallback\n");
+        }
         const int busy = nw_wifi_step();
+        waitPolicy.onStep(busy != 0, static_cast<uint32_t>(gMsiCount));
         if (!radioUp && nw_wifi_stats.stage >= 4u) {
             radioUp = true;
             __atomic_store_n(&native_wifi_stats[0], 20u, __ATOMIC_RELEASE);
@@ -525,11 +536,12 @@ void wifiWorker(void *arg, wait_result_t) {
             nw_wifi_control_stats_get(&cs);
             struct nw_wifi_status st = {};
             nw_wifi_status_get(&st);
-            iceland_power_log("iceland-wifi: status t=%llus stage=%u scans=%u bss=%d sta=(st=%u res=%d f=%u rssi=%d) rx=%u err=%d msi=%u ctl=%llu\n",
+            iceland_power_log("iceland-wifi: status t=%llus stage=%u scans=%u bss=%d sta=(st=%u res=%d f=%u rssi=%d) rx=%u err=%d msi=%u lost=%u ctl=%llu\n",
                               static_cast<unsigned long long>(now / 1000ULL),
                               nw_wifi_stats.stage, nw_wifi_stats.scans, nw_wifi_bss_count(),
                               st.state, st.result, st.freq_mhz, static_cast<int>(st.signal_dbm),
                               nw_wifi_stats.frames, nw_wifi_stats.last_err, static_cast<unsigned>(gMsiCount),
+                              waitPolicy.irqLostTotal,
                               static_cast<unsigned long long>(cs.active_session));
             if (st.state == NW_STA_UP && now >= nextLinkLogMs) {
                 nextLinkLogMs = now + 30000ULL;
@@ -557,22 +569,18 @@ void wifiWorker(void *arg, wait_result_t) {
             rxWdPassMs = now;
         }
 
-        static unsigned noMsiIdlePolls = 0u;
         if (!busy) {
+            const bool isDark = (&iceland_backlight_is_dark && iceland_backlight_is_dark());
+            const unsigned maxPoll = waitPolicy.nextWaitCapMs(gMsiAttached, isDark);
+            const unsigned wait = nw_wifi_wait_ms(maxPoll);
             if (gMsiAttached) {
-                noMsiIdlePolls = 0u;
-                const unsigned wait = nw_wifi_wait_ms(200u);
-                if (wait) wifiMsiWait(wait);
+                if (wait) wifiMsiWait(wait < maxPoll ? wait : maxPoll);
             } else {
-                ++noMsiIdlePolls;
-                const unsigned maxPoll = (noMsiIdlePolls <= 16u) ? 1u : ((noMsiIdlePolls <= 64u) ? 4u : 10u);
-                const unsigned wait = nw_wifi_wait_ms(maxPoll);
                 const unsigned ms = (wait && wait < maxPoll) ? wait : maxPoll;
                 wifiMsiWait(ms);
             }
             sliceStarted = pNowNs();
         } else {
-            noMsiIdlePolls = 0u;
             if (pNowNs() - sliceStarted >= 4000000ULL) {
                 thread_yield_to_preemption();
                 sliceStarted = pNowNs();

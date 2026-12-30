@@ -1,0 +1,565 @@
+# SPDX-License-Identifier: APSL-2.0
+# OPD2513 (SM8850P) opt-in PSCI core retention (iceland-cpuidle=0|1|2, default 0).
+# Core retention ONLY (param 0x04 from OPD2513 live.dts); NO cluster/subsystem idle.
+# Conceptually adapted from lenzhang/UniXNU-xiaomipad8pro (k27 0061) and
+# bobsixsixsix-boop/legion-y700-macos (a4b00eb7).
+
+diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -126,6 +126,50 @@ SYSCTL_PROC(_machdep, OID_AUTO, timebase_traps,
+     0, 0, sysctl_timebase_traps, "Q",
+     "User timebase traps since boot");
+ 
++#if defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY)
++/* iceland: opt-in PSCI core retention counters and runtime mode (0..boot max) */
++extern size_t iceland_cpuidle_format(char *buf, size_t len);
++extern int iceland_cpuidle_get_mode(void);
++extern int iceland_cpuidle_set_mode(int mode);
++
++static int
++sysctl_iceland_cpuidle SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2, oidp)
++	const size_t len = 2048;
++	char *buf = kalloc_data(len, Z_WAITOK | Z_ZERO);
++	if (buf == NULL) {
++		return ENOMEM;
++	}
++	size_t n = iceland_cpuidle_format(buf, len);
++	int error = SYSCTL_OUT(req, buf, n + 1);
++	kfree_data(buf, len);
++	return error;
++}
++
++SYSCTL_PROC(_machdep, OID_AUTO, iceland_cpuidle,
++    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_iceland_cpuidle, "A",
++    "OPD2513 PSCI core retention counters per CPU");
++
++static int
++sysctl_iceland_cpuidle_mode SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2, oidp)
++	int new_value = 0, changed = 0;
++	int error = sysctl_io_number(req, iceland_cpuidle_get_mode(), sizeof(int), &new_value, &changed);
++	if (error == 0 && changed) {
++		error = iceland_cpuidle_set_mode(new_value);
++	}
++	return error;
++}
++
++SYSCTL_PROC(_machdep, OID_AUTO, iceland_cpuidle_mode,
++    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_iceland_cpuidle_mode, "I",
++    "OPD2513 PSCI core retention mode (0 WFI, 1 secondary, 2 all)");
++#endif /* defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY) */
++
+ #if defined(HAS_IPI)
+ static int
+ cpu_signal_deferred_timer(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -49,6 +49,9 @@
+ #include <arm/machine_cpu.h>
+ #include <arm/rtclock.h>
+ #include <arm64/proc_reg.h>
++#if defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY)
++#include <arm64/iceland_cpuidle.h>
++#endif
+ #include <mach/processor_info.h>
+ #include <vm/pmap.h>
+ #include <vm/vm_kern_xnu.h>
+@@ -629,6 +632,11 @@ cpu_idle(void)
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
+ #else
++#if defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY)
++		if (iceland_cpuidle_on) {
++			iceland_cpuidle_enter(cpu_data_ptr);
++		} else
++#endif
+ 		__builtin_arm_wfi();
+ #endif
+ 
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -69,6 +69,7 @@ osfmk/arm/machine_cpuid.c	standard
+ osfmk/arm/machine_routines_common.c		standard
+ osfmk/arm64/lock_ticket_pv.c		optional config_pv_ticket
+ osfmk/arm64/machine_routines.c		standard
++osfmk/arm64/iceland_cpuidle.c		standard
+ osfmk/arm64/machine_routines_asm.s	optional nos_arm_asm
+ osfmk/arm64/machine_task.c		standard
+ osfmk/arm/machine_routines_apple.c	optional nos_arm_asm
+diff --git a/osfmk/arm64/iceland_cpuidle_policy.h b/osfmk/arm64/iceland_cpuidle_policy.h
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/osfmk/arm64/iceland_cpuidle_policy.h
+@@ -0,0 +1,107 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/*
++ * OPD2513 (SM8850P) opt-in PSCI core retention policy.
++ * Hardware values verified from OPD2513 factory live.dts (idle-states):
++ *   - MEDIUM_OFF_C4 (cores 0-5): "ret", param 0x04, entry 93 us, exit 129 us, min-residency 560 us
++ *   - LARGE_OFF_C4  (cores 6-7): "ret", param 0x04, entry 172 us, exit 130 us, min-residency 686 us
++ * Core retention ONLY (StateType bit 30 clear, returns inline with context/GIC/timer intact).
++ * Cluster (cl5) and subsystem (ss3) states are intentionally excluded.
++ *
++ * Adapted conceptually from lenzhang/UniXNU-xiaomipad8pro (k27 0061) and
++ * bobsixsixsix-boop/legion-y700-macos (arm64-keep-a-cpuidle-level-through-pending-wakeups).
++ * Zero kernel headers; compiled identically by XNU (iceland_cpuidle_policy.h) and host tests.
++ */
++#ifndef ICELAND_CPUIDLE_POLICY_H
++#define ICELAND_CPUIDLE_POLICY_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define ICELAND_CPUIDLE_MODE_OFF       0u
++#define ICELAND_CPUIDLE_MODE_SECONDARY 1u
++#define ICELAND_CPUIDLE_MODE_ALL       2u
++#define ICELAND_CPUIDLE_MODE_MAX       2u
++
++#define ICELAND_CPUIDLE_PARAM_RET      0x00000004u
++#define ICELAND_CPUIDLE_E_ENTRY_US     93u
++#define ICELAND_CPUIDLE_E_EXIT_US      129u
++#define ICELAND_CPUIDLE_E_RESIDENCY_US 560u
++#define ICELAND_CPUIDLE_P_ENTRY_US     172u
++#define ICELAND_CPUIDLE_P_EXIT_US      130u
++#define ICELAND_CPUIDLE_P_RESIDENCY_US 686u
++
++/* PSCI DEN0022 5.4.2 error codes (SMC32 returns sign-extended int32). */
++#define ICELAND_PSCI_SUCCESS            0
++#define ICELAND_PSCI_NOT_SUPPORTED     (-1)
++#define ICELAND_PSCI_INVALID_PARAMETERS (-2)
++#define ICELAND_PSCI_DENIED            (-3)
++
++static inline bool
++iceland_cpuidle_psci_supported(int32_t version, int32_t suspend_features)
++{
++	/* Require PSCI >= 1.0 (major >= 1) and PSCI_FEATURES(CPU_SUSPEND64) >= 0. */
++	return version >= 0x00010000 && suspend_features >= 0;
++}
++
++static inline uint32_t
++iceland_cpuidle_residency_us(bool is_p_cluster)
++{
++	return is_p_cluster ? ICELAND_CPUIDLE_P_RESIDENCY_US : ICELAND_CPUIDLE_E_RESIDENCY_US;
++}
++
++static inline bool
++iceland_cpuidle_cpu_allowed(uint32_t mode, uint32_t cpu_mask, uint32_t cpu_num, bool is_boot_cpu)
++{
++	if (mode == ICELAND_CPUIDLE_MODE_OFF) {
++		return false;
++	}
++	if (mode == ICELAND_CPUIDLE_MODE_SECONDARY && (is_boot_cpu || cpu_num == 0u)) {
++		return false;
++	}
++	if (cpu_mask != 0u) {
++		if (cpu_num >= 32u || (cpu_mask & (1u << cpu_num)) == 0u) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static inline bool
++iceland_cpuidle_fits(uint64_t now_abs, uint64_t deadline_abs, uint64_t min_residency_abs)
++{
++	return deadline_abs > now_abs && (deadline_abs - now_abs) >= min_residency_abs;
++}
++
++static inline bool
++iceland_cpuidle_should_enter(
++    uint32_t mode,
++    uint32_t cpu_mask,
++    uint32_t cpu_num,
++    bool is_boot_cpu,
++    bool disabled,
++    bool debugger_sync,
++    bool quiescing,
++    uint64_t now_abs,
++    uint64_t deadline_abs,
++    uint64_t min_residency_abs)
++{
++	if (disabled || debugger_sync || quiescing) {
++		return false;
++	}
++	if (!iceland_cpuidle_cpu_allowed(mode, cpu_mask, cpu_num, is_boot_cpu)) {
++		return false;
++	}
++	return iceland_cpuidle_fits(now_abs, deadline_abs, min_residency_abs);
++}
++
++/*
++ * Only INVALID_PARAMETERS turns retention off for a CPU: power_state is a DT constant so
++ * firmware gives the same answer every time. DENIED and quick wakeup returns keep the level.
++ */
++static inline bool
++iceland_cpuidle_disable_on_err(int64_t psci_rc)
++{
++	return psci_rc == ICELAND_PSCI_INVALID_PARAMETERS;
++}
++
++#endif /* ICELAND_CPUIDLE_POLICY_H */
+diff --git a/osfmk/arm64/iceland_cpuidle.h b/osfmk/arm64/iceland_cpuidle.h
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/osfmk/arm64/iceland_cpuidle.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: APSL-2.0 */
++/*
++ * OPD2513 (SM8850P) opt-in PSCI core retention (iceland-cpuidle=0|1|2, default 0).
++ * Adapted conceptually from lenzhang/UniXNU-xiaomipad8pro (k27 0061) and
++ * bobsixsixsix-boop/legion-y700-macos (a4b00eb7).
++ */
++#ifndef _ARM64_ICELAND_CPUIDLE_H_
++#define _ARM64_ICELAND_CPUIDLE_H_
++
++#include <sys/cdefs.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stddef.h>
++
++#ifdef MACH_KERNEL_PRIVATE
++#include <arm/cpu_data_internal.h>
++
++extern bool iceland_cpuidle_on;
++void iceland_cpuidle_enter(cpu_data_t *cdp);
++#endif /* MACH_KERNEL_PRIVATE */
++
++__BEGIN_DECLS
++size_t iceland_cpuidle_format(char *buf, size_t len);
++int iceland_cpuidle_get_mode(void);
++int iceland_cpuidle_set_mode(int mode);
++extern volatile uint64_t armcpu_psci_idle_entries[8];
++extern volatile uint32_t armcpu_psci_idle_fails[8];
++void armcpu_psci_idle_hold(uint32_t bit, bool hold);
++__END_DECLS
++
++#endif /* _ARM64_ICELAND_CPUIDLE_H_ */
+diff --git a/osfmk/arm64/iceland_cpuidle.c b/osfmk/arm64/iceland_cpuidle.c
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/osfmk/arm64/iceland_cpuidle.c
+@@ -0,0 +1,313 @@
++/* SPDX-License-Identifier: APSL-2.0 */
++/*
++ * OPD2513 (SM8850P) opt-in PSCI core retention idle loop hook.
++ * Core retention ONLY (StateID 0x04, StateType 0; verified from OPD2513 live.dts).
++ * Strictly NO cluster (cl5) or subsystem (ss3) idle states.
++ *
++ * Adapted conceptually from lenzhang/UniXNU-xiaomipad8pro (k27 0061) and
++ * bobsixsixsix-boop/legion-y700-macos (arm64-keep-a-cpuidle-level-through-pending-wakeups).
++ */
++#include <stdbool.h>
++#include <stdint.h>
++#include <kern/clock.h>
++#include <kern/cpu_number.h>
++#include <kern/misc_protos.h>
++#include <kern/startup.h>
++#include <kern/thread_call.h>
++#include <arm/cpu_data_internal.h>
++#include <arm/cpu_topology.h>
++#include <arm/machine_routines.h>
++#include <arm64/proc_reg.h>
++#include <machine/atomic.h>
++#include <pexpert/device_tree.h>
++#include <pexpert/pexpert.h>
++#include <sys/errno.h>
++#include <string.h>
++#include <arm64/iceland_cpuidle.h>
++#include <arm64/iceland_cpuidle_policy.h>
++
++#if defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY)
++
++#define PSCI_VERSION        0x84000000ULL
++#define PSCI_CPU_SUSPEND64  0xC4000001ULL
++#define PSCI_FEATURES       0x8400000AULL
++
++/* Real PSCI idle telemetry consumed by IcelandBatteryProbe.cpp / PadMonitor. */
++volatile uint64_t armcpu_psci_idle_entries[8] = {};
++volatile uint32_t armcpu_psci_idle_fails[8] = {};
++static volatile uint32_t iceland_cpuidle_hold_mask = 0;
++
++void
++armcpu_psci_idle_hold(uint32_t bit, bool hold)
++{
++	if (hold) {
++		os_atomic_or(&iceland_cpuidle_hold_mask, bit, seq_cst);
++	} else {
++		os_atomic_andnot(&iceland_cpuidle_hold_mask, bit, seq_cst);
++	}
++}
++
++extern _Atomic unsigned int mp_kdp_trap;
++extern cpu_data_t BootCpuData;
++
++static uint64_t
++iceland_psci_smc(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
++{
++	register uint64_t x0 __asm__("x0") = fn;
++	register uint64_t x1 __asm__("x1") = a1;
++	register uint64_t x2 __asm__("x2") = a2;
++	register uint64_t x3 __asm__("x3") = a3;
++	__asm__ volatile ("smc #0"
++	    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
++	    :
++	    : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
++	      "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++	return x0;
++}
++
++static inline uint64_t
++iceland_cntvct(void)
++{
++	__builtin_arm_isb(ISB_SY);
++	return __builtin_arm_rsr64("CNTVCT_EL0");
++}
++
++struct iceland_cpuidle_cpu {
++	uint64_t residency_abs;
++	uint64_t ret_entries;
++	uint64_t ret_ticks;
++	uint64_t ret_fails;
++	uint64_t wfi_entries;
++	uint64_t wfi_ticks;
++	int64_t  last_err;
++	uint64_t seen_ret_entries;
++	uint64_t seen_ret_ticks;
++	uint64_t seen_wfi_entries;
++	uint64_t seen_wfi_ticks;
++	uint64_t seen_at;
++	bool     is_p_cluster;
++	bool     disabled;
++	bool     ready;
++} __attribute__((aligned(128)));
++
++static struct iceland_cpuidle_cpu iceland_idle_cpus[MAX_CPUS];
++
++bool iceland_cpuidle_on = false;
++static uint32_t iceland_cpuidle_max = 0;
++static _Atomic uint32_t iceland_cpuidle_cur = 0;
++static uint32_t iceland_cpuidle_mask = 0;
++static uint32_t iceland_cpuidle_period = 0;
++static int32_t iceland_psci_ver = -1;
++static int32_t iceland_psci_susp_feat = -1;
++static thread_call_t iceland_cpuidle_call = NULL;
++
++static bool
++iceland_dt_psci_is_smc(void)
++{
++	DTEntry entry = NULL;
++	const void *prop = NULL;
++	unsigned int size = 0;
++	if (SecureDTLookupEntry(NULL, "/psci", &entry) != kSuccess) {
++		return false;
++	}
++	if (SecureDTGetProperty(entry, "method", &prop, &size) != kSuccess || prop == NULL || size < 4) {
++		return false;
++	}
++	return memcmp(prop, "smc", 4) == 0;
++}
++
++static void
++iceland_cpuidle_cpu_init(cpu_data_t *cdp, struct iceland_cpuidle_cpu *pc)
++{
++	bool is_p = (cdp->cpu_cluster_type == CLUSTER_TYPE_P);
++	uint32_t res_us = iceland_cpuidle_residency_us(is_p);
++	pc->is_p_cluster = is_p;
++	nanoseconds_to_absolutetime((uint64_t)res_us * NSEC_PER_USEC, &pc->residency_abs);
++	pc->seen_at = iceland_cntvct();
++	pc->ready = true;
++}
++
++void
++iceland_cpuidle_enter(cpu_data_t *cdp)
++{
++	const unsigned int cpu = (unsigned int)cdp->cpu_number;
++	if (__improbable(cpu >= MAX_CPUS)) {
++		__builtin_arm_dsb(DSB_SY);
++		__builtin_arm_wfi();
++		return;
++	}
++	struct iceland_cpuidle_cpu *pc = &iceland_idle_cpus[cpu];
++	if (__improbable(!pc->ready)) {
++		iceland_cpuidle_cpu_init(cdp, pc);
++	}
++	const uint64_t t0 = iceland_cntvct();
++	const uint32_t mode = os_atomic_load(&iceland_cpuidle_cur, relaxed);
++	const bool dbg = (os_atomic_load(&mp_kdp_trap, relaxed) != 0);
++	const bool enter_ret = iceland_cpuidle_should_enter(
++	    mode,
++	    iceland_cpuidle_mask,
++	    cpu,
++	    cdp == &BootCpuData,
++	    pc->disabled,
++	    dbg,
++	    ml_is_quiescing(),
++	    mach_absolute_time(),
++	    cdp->rtcPop,
++	    pc->residency_abs);
++	if (enter_ret) {
++		int64_t r = (int64_t)(int32_t)iceland_psci_smc(
++		    PSCI_CPU_SUSPEND64, ICELAND_CPUIDLE_PARAM_RET, 0ULL, 0ULL);
++		const uint64_t dt = iceland_cntvct() - t0;
++		if (r == ICELAND_PSCI_SUCCESS) {
++			pc->ret_entries++;
++			pc->ret_ticks += dt;
++			if (cpu < 8u) {
++				armcpu_psci_idle_entries[cpu]++;
++			}
++			return;
++		}
++		pc->ret_fails++;
++		pc->last_err = r;
++		if (cpu < 8u) {
++			armcpu_psci_idle_fails[cpu]++;
++		}
++		if (iceland_cpuidle_disable_on_err(r)) {
++			pc->disabled = true;
++		}
++	}
++	__builtin_arm_dsb(DSB_SY);
++	__builtin_arm_wfi();
++	pc->wfi_entries++;
++	pc->wfi_ticks += iceland_cntvct() - t0;
++}
++
++static size_t
++iceland_cpuidle_line(char *buf, size_t len, unsigned int cpu, bool since_last)
++{
++	struct iceland_cpuidle_cpu *pc = &iceland_idle_cpus[cpu];
++	uint64_t now = iceland_cntvct();
++	uint64_t span = since_last ? (now - pc->seen_at) : now;
++	if (!pc->ready || span == 0) {
++		return (size_t)snprintf(buf, len, "cpu%u not idle yet", cpu);
++	}
++	uint64_t re = pc->ret_entries - (since_last ? pc->seen_ret_entries : 0);
++	uint64_t rt = pc->ret_ticks - (since_last ? pc->seen_ret_ticks : 0);
++	uint64_t we = pc->wfi_entries - (since_last ? pc->seen_wfi_entries : 0);
++	uint64_t wt = pc->wfi_ticks - (since_last ? pc->seen_wfi_ticks : 0);
++	uint64_t rp = (rt * 1000ULL) / span;
++	uint64_t wp = (wt * 1000ULL) / span;
++	if (since_last) {
++		pc->seen_ret_entries = pc->ret_entries;
++		pc->seen_ret_ticks = pc->ret_ticks;
++		pc->seen_wfi_entries = pc->wfi_entries;
++		pc->seen_wfi_ticks = pc->wfi_ticks;
++		pc->seen_at = now;
++	}
++	return (size_t)snprintf(buf, len,
++	    "cpu%u(%s) ret %llu (%llu.%llu%%) wfi %llu (%llu.%llu%%) fail %llu err %lld%s",
++	    cpu, pc->is_p_cluster ? "P" : "E",
++	    re, rp / 10ULL, rp % 10ULL,
++	    we, wp / 10ULL, wp % 10ULL,
++	    pc->ret_fails, pc->last_err,
++	    pc->disabled ? " [disabled]" : "");
++}
++
++static void
++iceland_cpuidle_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
++{
++	char line[256];
++	unsigned int max_cpu = (unsigned int)ml_get_max_cpu_number();
++	for (unsigned int cpu = 0; cpu <= max_cpu && cpu < MAX_CPUS; cpu++) {
++		iceland_cpuidle_line(line, sizeof(line), cpu, true);
++		printf("iceland-cpuidle: %s\n", line);
++	}
++	if (iceland_cpuidle_period != 0) {
++		uint64_t deadline = 0;
++		clock_interval_to_deadline(iceland_cpuidle_period, NSEC_PER_SEC, &deadline);
++		thread_call_enter_delayed(iceland_cpuidle_call, deadline);
++	}
++}
++
++size_t
++iceland_cpuidle_format(char *buf, size_t len)
++{
++	if (len == 0) {
++		return 0;
++	}
++	size_t n = (size_t)snprintf(buf, len,
++	    "mode %u of %u mask %#x hold %#x active %u psci_ver %#x susp_feat %d\n",
++	    os_atomic_load(&iceland_cpuidle_cur, relaxed),
++	    iceland_cpuidle_max,
++	    iceland_cpuidle_mask,
++	    os_atomic_load(&iceland_cpuidle_hold_mask, relaxed),
++	    iceland_cpuidle_on ? 1u : 0u,
++	    (unsigned int)iceland_psci_ver,
++	    iceland_psci_susp_feat);
++	unsigned int max_cpu = (unsigned int)ml_get_max_cpu_number();
++	for (unsigned int cpu = 0; cpu <= max_cpu && cpu < MAX_CPUS && n + 1 < len; cpu++) {
++		n += iceland_cpuidle_line(buf + n, len - n, cpu, false);
++		n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "\n");
++	}
++	return n < len ? n : len - 1;
++}
++
++int
++iceland_cpuidle_get_mode(void)
++{
++	return (int)os_atomic_load(&iceland_cpuidle_cur, relaxed);
++}
++
++int
++iceland_cpuidle_set_mode(int mode)
++{
++	if (!iceland_cpuidle_on || mode < 0 || (uint32_t)mode > iceland_cpuidle_max) {
++		return EINVAL;
++	}
++	os_atomic_store(&iceland_cpuidle_cur, (uint32_t)mode, relaxed);
++	printf("iceland-cpuidle: mode %d (sysctl)\n", mode);
++	return 0;
++}
++
++static void
++iceland_cpuidle_init(void)
++{
++	uint32_t mode = 0;
++	PE_parse_boot_argn("iceland-cpuidle", &mode, sizeof(mode));
++	if (mode == 0u) {
++		return;
++	}
++	if (mode > ICELAND_CPUIDLE_MODE_MAX) {
++		mode = ICELAND_CPUIDLE_MODE_MAX;
++	}
++	if (!iceland_dt_psci_is_smc()) {
++		printf("iceland-cpuidle: DT /psci method is not smc; staying on WFI\n");
++		return;
++	}
++	iceland_psci_ver = (int32_t)iceland_psci_smc(PSCI_VERSION, 0, 0, 0);
++	iceland_psci_susp_feat = (int32_t)iceland_psci_smc(PSCI_FEATURES, PSCI_CPU_SUSPEND64, 0, 0);
++	if (!iceland_cpuidle_psci_supported(iceland_psci_ver, iceland_psci_susp_feat)) {
++		printf("iceland-cpuidle: PSCI unsupported (ver=%#x feat=%d); staying on WFI\n",
++		    (unsigned int)iceland_psci_ver, iceland_psci_susp_feat);
++		return;
++	}
++	PE_parse_boot_argn("iceland-cpuidle-mask", &iceland_cpuidle_mask, sizeof(iceland_cpuidle_mask));
++	PE_parse_boot_argn("iceland-cpuidle-period", &iceland_cpuidle_period, sizeof(iceland_cpuidle_period));
++	iceland_cpuidle_max = mode;
++	os_atomic_store(&iceland_cpuidle_cur, mode, relaxed);
++	__builtin_arm_dmb(DMB_ISH);
++	iceland_cpuidle_on = true;
++	printf("iceland-cpuidle: enabled mode=%u mask=%#x period=%us ret_param=%#x (E=%uus P=%uus, ver=%#x feat=%d)\n",
++	    mode, iceland_cpuidle_mask, iceland_cpuidle_period, ICELAND_CPUIDLE_PARAM_RET,
++	    ICELAND_CPUIDLE_E_RESIDENCY_US, ICELAND_CPUIDLE_P_RESIDENCY_US,
++	    (unsigned int)iceland_psci_ver, iceland_psci_susp_feat);
++	if (iceland_cpuidle_period != 0u) {
++		iceland_cpuidle_call = thread_call_allocate_with_options(
++		    iceland_cpuidle_tick, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
++		uint64_t deadline = 0;
++		clock_interval_to_deadline(iceland_cpuidle_period, NSEC_PER_SEC, &deadline);
++		thread_call_enter_delayed(iceland_cpuidle_call, deadline);
++	}
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, iceland_cpuidle_init);
++
++#endif /* defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY) */

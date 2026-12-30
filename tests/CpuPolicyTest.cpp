@@ -140,7 +140,46 @@ static void policyTests() {
     std::printf("CPU thermal sweeps: %u combinations passed\n", checks);
 }
 
+
+static void idleBackoffTests() {
+    using namespace iceland_cpu_gov;
+    CpuMonitorIdleBackoff b;
+    assert(b.longMs == 1000u);
+    assert(CpuMonitorIdleBackoff::clamp(0u) == 0u);
+    assert(CpuMonitorIdleBackoff::clamp(200u) == 0u);
+    assert(CpuMonitorIdleBackoff::clamp(1000u) == 1000u);
+    assert(CpuMonitorIdleBackoff::clamp(9999u) == 5000u);
+
+    // Needs 2000 ms of quiet floor before stepping up from 200 ms -> 1000 ms.
+    for (int i = 0; i < 9; ++i)
+        assert(b.next(true, 2u, false, false, 450, 320, 200u) == 200u);
+    assert(b.next(true, 2u, false, false, 450, 320, 200u) == 1000u);
+
+    // Any spike (util, boost, throttle, hot die, hot battery) drops immediately back to 200 ms.
+    assert(b.next(true, 6u, false, false, 450, 320, 1000u) == 200u);
+    assert(b.next(true, 2u, false, false, 450, 320, 2000u) == 1000u);
+    assert(b.next(false, 2u, false, false, 450, 320, 1000u) == 200u);
+    assert(b.next(true, 2u, false, false, 450, 320, 2000u) == 1000u);
+    assert(b.next(true, 2u, false, true, 450, 320, 1000u) == 200u);
+    assert(b.next(true, 2u, false, false, 450, 320, 2000u) == 1000u);
+    assert(b.next(true, 2u, false, false, 650, 320, 1000u) == 200u);
+    assert(b.next(true, 2u, false, false, 450, 320, 2000u) == 1000u);
+    assert(b.next(true, 2u, false, false, 450, 380, 1000u) == 200u);
+
+    CpuDarkCapPolicy d;
+    assert(!d.hold(false, 10u, 1000u));
+    assert(d.hold(true, 10u, 1000u));
+    // Sustained >= 50% work releases cap at 10 s.
+    assert(d.hold(true, 60u, 9000u));
+    assert(!d.hold(true, 60u, 1000u));
+    // After 3 s quiet, dark cap re-engages.
+    assert(!d.hold(true, 10u, 2000u));
+    assert(d.hold(true, 10u, 1000u));
+    std::puts("CPU idle backoff & dark cap tests passed");
+}
+
 int main() {
     firmwareTests();
     policyTests();
+    idleBackoffTests();
 }
