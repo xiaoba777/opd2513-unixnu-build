@@ -13,8 +13,8 @@ iceland-dynamic-unixnu-gpt.patch
 iceland-bootb-switch.patch
 iceland-pm-lowpowermode.patch
 iceland-shutdown-watchdog.patch
-# Omitted for first bring-up on 484b8a6c (ccidx/crypto covered by core series; edge-prefer/vm16k deferred):
+# Omitted for first bring-up on 484b8a6c (ccidx/crypto covered by core series; edge-prefer deferred):
 # iceland-ccidx-cache-info.patch
 # iceland-armv8-crypto-ext.patch
 # iceland-edge-prefer-p-cluster.patch
-# iceland-vm16k.patch
+iceland-vm16k.patch

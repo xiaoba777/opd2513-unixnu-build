@@ -26,7 +26,7 @@
 
 #define PAD_AUDIO_PROP_STATUS ((uint32_t)'PAST')
 
-enum {kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kInStream = 4, kVolume = 5};
+enum {kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kInStream = 4, kVolume = 5, kMute = 6};
 #define kPlugInBundleID "org.unixnu.sheng.audio"
 #define kDeviceUID "ShengAudioDevice"
 #define kModelUID "ShengAudioModel"
@@ -47,7 +47,8 @@ static io_connect_t gConnect;
 static ShengAudioControl *gControl;
 static int16_t *gOut, *gIn;
 static UInt32 gIoUsers;
-static Float32 gVolume = 1.0f;   // the volume control's scalar (slider position)
+static _Atomic Float32 gVolume = 1.0f;   // the volume control's scalar (slider position)
+static atomic_uint gMute = 0;             // output mute control (0 = unmuted, 1 = muted)
 static Float64 gHostTicksPerFrame;
 static void setHostClock(void);
 static void initBassDsp(void);
@@ -175,7 +176,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     if (gControl) {
         ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
         diag->loads += 1;
-        diag->volume_milli = (UInt32)(gVolume * 1000.0f);
+        diag->volume_milli = atomic_load(&gMute) ? 0u : (UInt32)(atomic_load(&gVolume) * 1000.0f);
     }
     return 0;
 }
@@ -205,6 +206,7 @@ static void trace(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 k
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out) {
     (void)d; (void)pid;
     *out = (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+           (o == kMute && a->mSelector == kAudioBooleanControlPropertyValue) ||
            ((o == kOutStream || o == kInStream) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
                                                      a->mSelector == kAudioStreamPropertyIsActive)) ||
            (o == kDevice && (a->mSelector == kAudioDevicePropertyNominalSampleRate || a->mSelector == PAD_AUDIO_PROP_EQ));
@@ -217,7 +219,11 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
 static const Float32 kMinDb = -36.0f;
 static Float32 toDb(Float32 scalar) {const Float32 r = 1.0f - (scalar < 0 ? 0 : scalar > 1 ? 1 : scalar); return kMinDb * r * r;}
 static Float32 toScalar(Float32 db) {return db <= kMinDb ? 0.0f : db >= 0 ? 1.0f : 1.0f - sqrtf(db / kMinDb);}
-static Float32 gain(void) {return gVolume <= 0.0f ? 0.0f : powf(10.0f, toDb(gVolume) / 20.0f);}
+static Float32 gain(void) {
+    if (atomic_load_explicit(&gMute, memory_order_relaxed)) return 0.0f;
+    const Float32 v = atomic_load_explicit(&gVolume, memory_order_relaxed);
+    return v <= 0.0f ? 0.0f : powf(10.0f, toDb(v) / 20.0f);
+}
 
 // ---- Real-Time 7-Band Parametric EQ + HPF + M/S Width + Soft Limiter + Anti-Buzz Silence Gate ----
 typedef struct {
@@ -468,15 +474,28 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a
         Float32 v = *(const Float32 *)data;
         if (a->mSelector == kAudioLevelControlPropertyDecibelValue) v = toScalar(v);
         else if (a->mSelector != kAudioLevelControlPropertyScalarValue) return kAudioHardwareUnknownPropertyError;
-        gVolume = v < 0 ? 0 : v > 1 ? 1 : v;
+        v = v < 0 ? 0 : v > 1 ? 1 : v;
+        atomic_store_explicit(&gVolume, v, memory_order_relaxed);
         if (gControl) {
             ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
-            diag->volume_milli = (UInt32)(gVolume * 1000.0f);
+            diag->volume_milli = atomic_load_explicit(&gMute, memory_order_relaxed) ? 0u : (UInt32)(v * 1000.0f);
             diag->volume_sets += 1;
         }
         AudioObjectPropertyAddress changed[2] = {{kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
                                                  {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}};
         gHost->PropertiesChanged(gHost, kVolume, 2, changed);
+        return 0;
+    }
+    if (o == kMute && size >= sizeof(UInt32) && a->mSelector == kAudioBooleanControlPropertyValue) {
+        const UInt32 m = (*(const UInt32 *)data) ? 1u : 0u;
+        atomic_store_explicit(&gMute, m, memory_order_relaxed);
+        if (gControl) {
+            ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET);
+            diag->volume_milli = m ? 0u : (UInt32)(atomic_load_explicit(&gVolume, memory_order_relaxed) * 1000.0f);
+            diag->volume_sets += 1;
+        }
+        AudioObjectPropertyAddress changed[1] = {{kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}};
+        gHost->PropertiesChanged(gHost, kMute, 1, changed);
         return 0;
     }
     if ((o == kOutStream || o == kInStream) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
@@ -535,7 +554,10 @@ static UInt32 objects(AudioObjectID o, AudioObjectPropertyScope scope, AudioObje
     else if (o == kDevice) {
         if (scope != kAudioObjectPropertyScopeInput) list[n++] = kOutStream;
         if (scope != kAudioObjectPropertyScopeOutput) list[n++] = kInStream;
-        if (scope != kAudioObjectPropertyScopeInput) list[n++] = kVolume;
+        if (scope != kAudioObjectPropertyScopeInput) {
+            list[n++] = kVolume;
+            list[n++] = kMute;
+        }
     }
     return n;
 }
@@ -558,7 +580,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         *outDataSize = (UInt32)sizeof(kCustomProps);
         return 0;
     }
-    if (o <= kVolume && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
+    if (o <= kMute && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
         s == kAudioPlugInPropertyClockDeviceList) && o == kPlugIn) || ((s == 'taps') && (o == kOutStream || o == kInStream)))) {
         *outDataSize = 0;
         return 0;
@@ -676,11 +698,11 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams:
         case kAudioObjectPropertyControlList: {
-            AudioObjectID list[3];
+            AudioObjectID list[4];
             UInt32 n = objects(kDevice, a->mScope, list), out = 0;
             for (UInt32 i = 0; i < n; ++i) {
-                if (s == kAudioDevicePropertyStreams && list[i] == kVolume) continue;
-                if (s == kAudioObjectPropertyControlList && list[i] != kVolume) continue;
+                if (s == kAudioDevicePropertyStreams && list[i] >= kVolume) continue;
+                if (s == kAudioObjectPropertyControlList && list[i] < kVolume) continue;
                 if ((out + 1) * sizeof(AudioObjectID) > inDataSize) break;
                 ((AudioObjectID *)outData)[out++] = list[i];
             }
@@ -720,8 +742,8 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioObjectPropertyOwnedObjects: *outDataSize = 0; return 0;
         case kAudioControlPropertyScope: REPLY(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
         case kAudioControlPropertyElement: REPLY(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
-        case kAudioLevelControlPropertyScalarValue: REPLY(Float32, gVolume);
-        case kAudioLevelControlPropertyDecibelValue: REPLY(Float32, toDb(gVolume));
+        case kAudioLevelControlPropertyScalarValue: REPLY(Float32, atomic_load_explicit(&gVolume, memory_order_relaxed));
+        case kAudioLevelControlPropertyDecibelValue: REPLY(Float32, toDb(atomic_load_explicit(&gVolume, memory_order_relaxed)));
         case kAudioLevelControlPropertyDecibelRange: REPLY(AudioValueRange, ((AudioValueRange){kMinDb, 0.0}));
         case kAudioLevelControlPropertyConvertScalarToDecibels:
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
@@ -729,6 +751,17 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioLevelControlPropertyConvertDecibelsToScalar:
             if (inDataSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
             *(Float32 *)outData = toScalar(*(Float32 *)outData); *outDataSize = sizeof(Float32); return 0;
+        default: return kAudioHardwareUnknownPropertyError;
+        }
+    case kMute:
+        switch (s) {
+        case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioBooleanControlClassID);
+        case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioMuteControlClassID);
+        case kAudioObjectPropertyOwner: REPLY(AudioObjectID, kDevice);
+        case kAudioObjectPropertyOwnedObjects: *outDataSize = 0; return 0;
+        case kAudioControlPropertyScope: REPLY(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement: REPLY(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
+        case kAudioBooleanControlPropertyValue: REPLY(UInt32, atomic_load_explicit(&gMute, memory_order_relaxed));
         default: return kAudioHardwareUnknownPropertyError;
         }
     default:

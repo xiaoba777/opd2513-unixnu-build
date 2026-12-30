@@ -6,7 +6,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  	switch (options & PMAP_MAP_BD_MASK) {
  	case PMAP_MAP_BD_WCOMB:
 -		if (is_dram_addr(start)) {
-+		if (is_dram_addr(start) || (start >= 0xb0000000ULL && start < 0xb8000000ULL)) {
++		if (is_dram_addr(start) || (start >= 0x82900000ULL && start < 0x82920000ULL) || (start >= 0xb0000000ULL && start < 0xb8000000ULL)) {
  			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS
@@ -15,7 +15,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  		break;
  	case VM_WIMG_WCOMB:
 -		if (is_dram_addr(pa)) {
-+		if (is_dram_addr(pa) || (pa >= 0xb0000000ULL && pa < 0xb8000000ULL)) {
++		if (is_dram_addr(pa) || (pa >= 0x82900000ULL && pa < 0x82920000ULL) || (pa >= 0xb0000000ULL && pa < 0xb8000000ULL)) {
  			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS

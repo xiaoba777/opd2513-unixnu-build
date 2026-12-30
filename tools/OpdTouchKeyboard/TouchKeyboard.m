@@ -4,6 +4,7 @@
 // On a desktop it is an input method of the palette kind as well, which works beside the user's own and hears whenever the focus
 // enters or leaves a client. Whether there is a real keyboard, or a locked screen, is opd2513-osk's business: it sets the mode.
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <InputMethodKit/InputMethodKit.h>
 #import <IOKit/hid/IOHIDKeys.h>
@@ -18,8 +19,85 @@
 
 // From one field to the next the focus leaves and enters, up to 0.26 s apart on this tablet: the keyboard waits that long to lower.
 static const NSTimeInterval kNextField = 0.3;
+// Debounce focus-enter rise so transient activate->deactivate flashes from button clicks never pop the keyboard.
+static const NSTimeInterval kRiseDebounce = 0.12;
 // The system ignores a caps lock shorter than 75 ms (IOHIDFamily IOHIDKeyboardFilter.mm, kCapsLockDelayMS).
 static const NSTimeInterval kCapsLockHold = 0.1;
+
+static AXUIElementRef copyFocusedAxElement(void) {
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return NULL;
+    CFTypeRef focused = NULL;
+    const AXError err = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute, &focused);
+    CFRelease(sys);
+    if (err != kAXErrorSuccess || !focused) return NULL;
+    if (CFGetTypeID(focused) != AXUIElementGetTypeID()) {
+        CFRelease(focused);
+        return NULL;
+    }
+    return (AXUIElementRef)focused;
+}
+
+static BOOL focusedElementBlocksOsk(void) {
+    AXUIElementRef el = copyFocusedAxElement();
+    if (!el) return NO; // fail-open when AX cannot tell
+    CFTypeRef roleObj = NULL;
+    BOOL blocks = NO;
+    if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleObj) == kAXErrorSuccess && roleObj) {
+        if (CFGetTypeID(roleObj) == CFStringGetTypeID()) {
+            NSString *role = (__bridge NSString *)roleObj;
+            static NSSet<NSString *> *kBlockedRoles;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                kBlockedRoles = [NSSet setWithArray:@[
+                    @"AXButton", @"AXCheckBox", @"AXRadioButton", @"AXPopUpButton",
+                    @"AXMenuButton", @"AXMenuItem", @"AXDisclosureTriangle", @"AXSlider",
+                    @"AXIncrementor", @"AXTabGroup", @"AXToolbar", @"AXScrollBar",
+                    @"AXLink", @"AXImage"
+                ]];
+            });
+            blocks = [kBlockedRoles containsObject:role];
+        }
+        CFRelease(roleObj);
+    }
+    CFRelease(el);
+    return blocks;
+}
+
+static BOOL focusedElementIsTextInput(void) {
+    AXUIElementRef el = copyFocusedAxElement();
+    if (!el) return NO;
+    BOOL isText = NO;
+    CFTypeRef roleObj = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleObj) == kAXErrorSuccess && roleObj) {
+        if (CFGetTypeID(roleObj) == CFStringGetTypeID()) {
+            NSString *role = (__bridge NSString *)roleObj;
+            isText = [role isEqualToString:@"AXTextField"] ||
+                     [role isEqualToString:@"AXTextArea"] ||
+                     [role isEqualToString:@"AXComboBox"] ||
+                     [role isEqualToString:@"AXSearchField"];
+        }
+        CFRelease(roleObj);
+    }
+    if (!isText) {
+        CFTypeRef editableObj = NULL;
+        if (AXUIElementCopyAttributeValue(el, CFSTR("AXEditable"), &editableObj) == kAXErrorSuccess && editableObj) {
+            if (CFGetTypeID(editableObj) == CFBooleanGetTypeID()) {
+                isText = CFBooleanGetValue((CFBooleanRef)editableObj);
+            }
+            CFRelease(editableObj);
+        }
+    }
+    if (!isText) {
+        CFTypeRef rangeObj = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute, &rangeObj) == kAXErrorSuccess && rangeObj) {
+            isText = YES;
+            CFRelease(rangeObj);
+        }
+    }
+    CFRelease(el);
+    return isText;
+}
 
 @interface NSEvent (OpdTouchKeyboard)
 // Tells when a finger comes down in another process.
@@ -251,6 +329,7 @@ static Keyboard *keyboard;
     __weak id focus;  // the controller of the client that has it
     NSRect caret;     // where, empty when the client does not tell
     unsigned looks;   // still to come after a finger
+    NSUInteger enterSeq;  // cancels pending rise debounce on leave/re-enter
 }
 
 - (instancetype)init {
@@ -453,29 +532,51 @@ static Keyboard *keyboard;
             [nothing sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendNeverInteract timeout:0 error:nil];
             if (!asks || self->rise.up || self->focus != controller) return;
             const NSRange now = controller.client.selectedRange;
-            erhai_osk_looked(&self->rise, now.length, !NSEqualRanges(now, before), !controller.client.length);
-            if (self->rise.up) [self settleAfter:0];
+            const BOOL blankText = !controller.client.length && focusedElementIsTextInput();
+            erhai_osk_looked(&self->rise, now.length, !NSEqualRanges(now, before), blankText);
+            if (self->rise.up && !focusedElementBlocksOsk()) [self settleAfter:0];
+            else if (focusedElementBlocksOsk()) self->rise.up = false;
         });
     }
 }
 
 - (void)enter:(id)controller client:(id<IMKTextInput>)client {
     focus = controller;
+    const NSUInteger seq = ++enterSeq;
     // The client is still busy with the focus change it reports.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->focus != controller) return;
+        if (self->focus != controller || self->enterSeq != seq) return;
         self->caret = NSZeroRect;
         [client attributesForCharacterIndex:0 lineHeightRectangle:&self->caret];
         // Without a field in the focus the length is INT_MAX. The Finder's icons take text too, to select a file by its name.
-        erhai_osk_focused(&self->rise, client.length != INT_MAX &&
-                          ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"]);
-        [self settleAfter:self->rise.up ? 0 : kNextField];
+        const BOOL isText = client.length != INT_MAX &&
+                            ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"];
+        if (isText && focusedElementBlocksOsk()) {
+            erhai_osk_focused(&self->rise, false);
+            [self settleAfter:kNextField];
+            return;
+        }
+        erhai_osk_focused(&self->rise, isText);
+        if (self->rise.up && !self->shown) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRiseDebounce * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (self->enterSeq != seq || self->focus != controller || !self->rise.up) return;
+                if (focusedElementBlocksOsk()) {
+                    self->rise.up = false;
+                    return;
+                }
+                [self settleAfter:0];
+            });
+        } else {
+            [self settleAfter:self->rise.up ? 0 : kNextField];
+        }
     });
 }
 
 - (void)leave:(id)controller {
     // The next client may enter before this one leaves.
     if (focus != controller) return;
+    ++enterSeq;
     focus = nil;
     caret = NSZeroRect;
     erhai_osk_focused(&rise, false);
