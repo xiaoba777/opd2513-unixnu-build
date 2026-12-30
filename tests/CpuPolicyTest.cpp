@@ -45,7 +45,7 @@ static void policyTests() {
     assert(effectiveMode(1, true) == 0 && effectiveMode(2, true) == 2);
     assert(cpuLimits(3, false).hot == cpuLimits(2, false).hot);
     assert(cpuLimits(3, false).hot < cpuLimits(3, true).hot);
-    assert(boostTargetKhz(0, 1) == 1950000 && boostTargetKhz(1, 1) == 2050000);
+    assert(boostTargetKhz(0, 1) == 2250000 && boostTargetKhz(1, 1) == 2500000);
     SchedutilDomain sched = {};
     sched.rateLimitAbs = kRateLimitMs;
     sched.lastUpdate = 1;
@@ -58,7 +58,7 @@ static void policyTests() {
         CpuCaps caps = {};
         caps.init(dom, d, 39);
         assert(caps.effective(39, 0, false, false) == (d ? 21u : 19u));
-        assert(caps.effective(39, 1, false, false) == (d ? 29u : 25u));
+        assert(caps.effective(39, 1, false, false) == (d ? 36u : 30u));
         assert(caps.effective(39, 1, true, false) == 21u);
         assert(caps.effective(39, 1, false, true) == 20u);
         assert(caps.effective(39, 0, false, true) == 15u);

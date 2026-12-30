@@ -22,7 +22,7 @@ inline uint32_t refreshRate(uint32_t live, uint32_t boot) {
 // At most one panel interval while actively presenting. Preserve the longer
 // idle timers and wake-on-submit/interaction paths when the display is quiet.
 inline uint32_t pollMs(uint32_t mode, bool idle, uint32_t hz, bool presenting) {
-    if (idle) return mode == 0 ? 60u : (mode == 1 ? 44u : 24u);
+    if (idle) return mode == 0 ? 60u : (mode == 1 ? 16u : 24u);
     const uint32_t normal = mode == 0 ? 16u : (mode == 1 ? 10u : 8u);
     const uint32_t period = 1000u / refreshRate(hz, 0);
     return presenting && period < normal ? period : normal;
@@ -56,15 +56,16 @@ public:
     ThermalCap(uint32_t lo, uint32_t hi) : low_(lo), high_(hi), current_(hi) {}
     uint32_t level() const { return current_; }
     uint32_t profile(uint32_t mode) const {
-        return clampLevel(mode == 0 ? 10u : (mode == 1 ? 14u : high_), low_, high_);
+        return clampLevel(mode == 0 ? 10u : (mode == 1 ? 16u : high_), low_, high_);
     }
     uint32_t effective(uint32_t mode) const {
         return clampLevel(current_, low_, profile(mode));
     }
     CapReason reason(uint32_t mode) const {
         if (current_ < profile(mode)) return source_;
-        if (profile(mode) == high_) return Unrestricted;
-        return mode == 0 ? PowerSave : Balanced;
+        if (mode == 0) return PowerSave;
+        if (mode == 1) return Balanced;
+        return profile(mode) == high_ ? Unrestricted : Balanced;
     }
 
     // Input units are tenths of a degree C. One call per 500 ms.

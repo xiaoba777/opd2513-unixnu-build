@@ -23,8 +23,8 @@ struct IcelandGpuDisplayFeedback {
 // Submission intervals include idle time and are never charged as render time.
 class IcelandGpuGovernor {
 public:
-    enum : uint32_t { BusyTarget = 750, BusyAlone = 450, BusyFull = 900,
-                      Windows = 6, ResumeKhz = 539000 };
+    enum : uint32_t { BusyTarget = 600, BusyAlone = 450, BusyFull = 900,
+                      Windows = 6, ResumeKhz = 680000 };
     static constexpr uint64_t AloneUs = 70000;
 
     void reset(uint64_t sample, uint32_t hz) {

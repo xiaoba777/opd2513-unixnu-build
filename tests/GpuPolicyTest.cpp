@@ -23,7 +23,7 @@ static void thermalTests() {
     const auto perf = limitsFor(2, false);
     const auto saving = limitsFor(0, false);
     const int temperatures[] = {404, 405, 424, 425, 445};
-    const uint32_t expected[][5] = {{10, 9, 9, 8, 6}, {14, 12, 12, 10, 6},
+    const uint32_t expected[][5] = {{10, 9, 9, 8, 6}, {16, 12, 12, 10, 6},
                                     {16, 15, 15, 14, 11}, {16, 15, 15, 14, 11}};
     for (unsigned mode = 0; mode < 4; ++mode) {
         for (unsigned i = 0; i < 5; ++i) {
@@ -85,9 +85,9 @@ static void thermalTests() {
     for (int i = 0; i < 10; ++i) step(390);
     assert(cap.level() == 16);
     cap.sample(760, 600, 250, balanced);
-    assert(cap.reason(1) == GpuHeat && cap.effective(1) == 13);
+    assert(cap.reason(1) == GpuHeat && cap.effective(1) == 15);
     cap.sample(600, 920, 250, balanced);
-    assert(cap.reason(1) == CpuHeat && cap.level() == 11);
+    assert(cap.reason(1) == CpuHeat && cap.level() == 13);
     cap.sample(600, 600, 425, saving);
     assert(cap.reason(0) == BatteryHeat && cap.level() == 9);
     cap.sample(600, 600, 405, perf);
@@ -98,7 +98,7 @@ static void thermalTests() {
 
 static void displayTests() {
     assert(refreshRate(0, 90) == 90 && refreshRate(75, 0) == 120);
-    assert(pollMs(1, true, 144, true) == 44);
+    assert(pollMs(1, true, 144, true) == 16);
     assert(pollMs(1, false, 144, false) == 10);
     assert(pollMs(0, false, 60, true) == 16);
     assert(pollMs(0, false, 90, true) == 11);
@@ -122,9 +122,9 @@ static void displayTests() {
         assert(gov.interactive());
         frame(2, 0);
         assert(!gov.interactive());
-        assert(gov.window(now, 600000, 300) == 240000);
+        assert(gov.window(now, 600000, 300) == 300000);
         frame(1, 5000); // exceeds half a frame only for 120/144 Hz
-        assert(gov.window(now, 600000, 300) == (hz >= 120 ? 750000u : 240000u));
+        assert(gov.window(now, 600000, 300) == (hz >= 120 ? 750000u : 300000u));
         frame(1, 99000);
         assert((feedback.read() & 65535u) == 65535u);
         gov.reset(feedback.read(), hz);

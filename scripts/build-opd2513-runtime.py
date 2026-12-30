@@ -91,13 +91,16 @@ if ! /usr/bin/plutil -extract hostSettings.preventHighPerformanceConnections raw
     /usr/bin/defaults write "$sharing" hostSettings -dict-add preventHighPerformanceConnections -bool true || true
 fi
 
-# Disable noisy SEP/ANE-less launchd jobs idempotently.
-for job in com.apple.prngseedd com.apple.mobileactivationd com.apple.modelcatalogd; do
+# Disable noisy SEP/ANE-less and diagnostic launchd jobs idempotently.
+for job in com.apple.prngseedd com.apple.mobileactivationd com.apple.modelcatalogd com.apple.SubmitDiagInfo; do
     /bin/launchctl disable "system/$job" 2>/dev/null || true
+    /bin/launchctl bootout "system/$job" 2>/dev/null || true
 done
-for job in com.apple.ModelCatalogAgent com.apple.SoftwareUpdateNotificationManager; do
+for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent com.apple.SoftwareUpdateNotificationManager; do
     /bin/launchctl disable "gui/501/$job" 2>/dev/null || true
+    /bin/launchctl bootout "gui/501/$job" 2>/dev/null || true
 done
+/usr/bin/defaults write /Library/Preferences/com.apple.CrashReporter DialogType -string "none" || true
 
 /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow showInputMenu -bool true || true
 if [ -s /private/etc/kcpassword ]; then
@@ -107,6 +110,7 @@ fi
 if /usr/bin/id unixnu >/dev/null 2>&1; then
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults write com.apple.screensaver askForPassword -int 0 || true
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0 || true
+    /usr/bin/sudo -H -u unixnu /usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" || true
 fi
 
 /bin/ls -la /Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Contents/MacOS/ShengAudio 2>&1 || true
@@ -387,6 +391,23 @@ def main():
                 '[ -x "/Applications/一加平板3Pro控制台.app/Contents/MacOS/PadMonitor" ] && '
                 'exec "/Applications/一加平板3Pro控制台.app/Contents/MacOS/PadMonitor"; '
                 'exec "/private/var/ngpu/apps/PadMonitor.app/Contents/MacOS/PadMonitor"',
+            ],
+        }))
+        (agents_dir / 'org.unixnu.opd2513-user-cleanup.plist').write_bytes(plistlib.dumps({
+            'Label': 'org.unixnu.opd2513-user-cleanup',
+            'LimitLoadToSessionType': 'Aqua',
+            'RunAtLoad': True,
+            'KeepAlive': False,
+            'ProgramArguments': [
+                '/bin/sh', '-c',
+                'uid=$(/usr/bin/id -u); '
+                'for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent '
+                'com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent '
+                'com.apple.SoftwareUpdateNotificationManager; do '
+                '/bin/launchctl disable "gui/$uid/$job" 2>/dev/null || true; '
+                '/bin/launchctl bootout "gui/$uid/$job" 2>/dev/null || true; '
+                'done; '
+                '/usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" 2>/dev/null || true',
             ],
         }))
 

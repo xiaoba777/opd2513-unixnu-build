@@ -55,20 +55,20 @@ constexpr uint32_t kInteractiveMax = 1024u;
 constexpr uint32_t kHandoffBoost = 384u;
 constexpr uint32_t kRapidWakeBoost = 256u;
 
-// Input boost window (200 ms, renewed on each touch frame) and mode-aware perf/W floors.
+// Input boost window (300 ms, renewed on each touch frame) and mode-aware perf/W floors.
 constexpr uint32_t kInputBoostFloorLpmDom0Khz  = 1480000u;
 constexpr uint32_t kInputBoostFloorLpmDom1Khz  = 1480000u;
-constexpr uint32_t kInputBoostFloorBalDom0Khz  = 1950000u;
-constexpr uint32_t kInputBoostFloorBalDom1Khz  = 2050000u;
+constexpr uint32_t kInputBoostFloorBalDom0Khz  = 2250000u;
+constexpr uint32_t kInputBoostFloorBalDom1Khz  = 2500000u;
 constexpr uint32_t kInputBoostFloorPerfDom0Khz = 2600000u;
 constexpr uint32_t kInputBoostFloorPerfDom1Khz = 2800000u;
-constexpr uint32_t kInputBoostDurationMs = 200u;
+constexpr uint32_t kInputBoostDurationMs = 300u;
 
 // Mode ceilings for passively cooled tablet efficiency.
 constexpr uint32_t kLowPowerCapDom0Khz = 2000000u;
 constexpr uint32_t kLowPowerCapDom1Khz = 2200000u;
-constexpr uint32_t kBalancedCapDom0Khz = 2650000u;
-constexpr uint32_t kBalancedCapDom1Khz = 3050000u;
+constexpr uint32_t kBalancedCapDom0Khz = 3100000u;
+constexpr uint32_t kBalancedCapDom1Khz = 3700000u;
 
 constexpr uint32_t boostTargetKhz(unsigned domain, uint32_t perfMode, uint32_t maxKhz = 0u) {
   if (perfMode == 0u) {
