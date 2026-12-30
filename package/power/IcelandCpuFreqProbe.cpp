@@ -40,6 +40,7 @@ uint32_t iceland_cpu_temp_checks(void);
 int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern volatile uint32_t iceland_pm_lpm __attribute__((weak_import));
 void iceland_thermal_update_iopm(uint32_t warn, uint32_t cpuSpeedPct) __attribute__((weak_import));
+void sched_perfcontrol_inherit_recommendation_from_tg(perfcontrol_class_t, boolean_t) __attribute__((weak_import));
 void iceland_cpu_telemetry(uint32_t out[8]);
 }
 
@@ -277,13 +278,13 @@ inline uint32_t computeExtraFloorKhz(unsigned d, uint64_t nowAbs, uint32_t perfM
     if (gpuHeavy) {
         uint32_t gf = 0u;
         if (perfMode >= 2u) gf = d ? 3400000u : 3000000u;
-        else if (!lpmActive) gf = d ? 2500000u : 2400000u;
+        else if (!lpmActive) gf = d ? 2200000u : 2100000u;
         if (gf > floor) floor = gf;
     } else if (gpuLight) {
         uint32_t lf = 0u;
         if (lpmActive) lf = d ? 800000u : 1200000u;
         else if (perfMode >= 2u) lf = d ? 1500000u : 2000000u;
-        else lf = d ? 1100000u : 1550000u;
+        else lf = d ? 1000000u : 1200000u;
         if (lf > floor) floor = lf;
     }
     return floor > capKhz ? capKhz : floor;
@@ -643,7 +644,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
             if (!gSched.fcLock[d]) gSched.fcLock[d] = IOSimpleLockAlloc();
             const auto &dom = gSched.domains[d];
             if (!dom.count) continue;
-            gSched.sched[d].rateLimitAbs = absFromMs(1ULL);
+            gSched.sched[d].rateLimitAbs = absFromMs(4ULL);
             __atomic_store_n(&gSched.sched[d].nextLevel, domCurIdx[d], __ATOMIC_RELEASE);
             __atomic_store_n(&gSched.sched[d].maxLevel, bootCapIdx[d], __ATOMIC_RELEASE);
             __atomic_store_n(&gSched.curKhz[d], dom.levels[domCurIdx[d]].khz, __ATOMIC_RELEASE);
@@ -668,6 +669,11 @@ void cpufreqWorker(void *arg, wait_result_t) {
 
         if (gSched.fcLock[0] && gSched.fcLock[1]) {
             registerPerfcontrol();
+            if (&sched_perfcontrol_inherit_recommendation_from_tg) {
+                // Keep Utility and Background thread groups on Cluster 0 (6x Oryon M).
+                sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_UTILITY, FALSE);
+                sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_BACKGROUND, FALSE);
+            }
             __atomic_store_n(&gSched.fastSwitchReady, 1u, __ATOMIC_RELEASE);
             iceland_power_log("[cpufreq] PELT/schedutil active (halfLife=32ms d0_hwmax=%uMHz d1_hwmax=%uMHz d0_cap=%uMHz d1_cap=%uMHz)\n",
                               gSched.maxKhz[0] / 1000u, gSched.maxKhz[1] / 1000u,
@@ -678,10 +684,13 @@ void cpufreqWorker(void *arg, wait_result_t) {
         }
 
         uint32_t thermalCapIdx[2] = { bootCapIdx[0], bootCapIdx[1] };
-        uint32_t floorIdx[2] = {};
-        uint32_t severeFloorIdx[2] = {};
+        uint32_t balFloorIdx[2] = {};
+        uint32_t perfFloorIdx[2] = {};
+        uint32_t balSevereFloorIdx[2] = {};
+        uint32_t perfSevereFloorIdx[2] = {};
         uint32_t emergMinIdx[2] = {};
         uint32_t battEmergMinIdx[2] = {};
+        uint32_t balCapIdx[2] = {};
         uint32_t lpmCapIdx[2] = {};
         uint32_t boot60sCapIdx[2] = {};
         uint32_t wakeCapBalIdx[2] = {};
@@ -694,14 +703,17 @@ void cpufreqWorker(void *arg, wait_result_t) {
                 uint32_t idx = iceland_cpu_gov::fastestAtMost(dom, khz);
                 return idx > bootCapIdx[d] ? bootCapIdx[d] : idx;
             };
-            floorIdx[d]        = clampBoot(d ? 3700000u : 3050000u);
-            severeFloorIdx[d]  = clampBoot(d ? 3250000u : 2680000u);
-            emergMinIdx[d]     = clampBoot(d ? 2100000u : 1900000u);
-            battEmergMinIdx[d] = clampBoot(1500000u);
-            lpmCapIdx[d]       = clampBoot(iceland_cpu_gov::kLowPowerCapKhz);
-            boot60sCapIdx[d]   = clampBoot(2400000u);
-            wakeCapBalIdx[d]   = clampBoot(2100000u);
-            wakeCapLpmIdx[d]   = clampBoot(1600000u);
+            balFloorIdx[d]        = clampBoot(d ? 2200000u : 1950000u);
+            perfFloorIdx[d]       = clampBoot(d ? 2800000u : 2400000u);
+            balSevereFloorIdx[d]  = clampBoot(d ? 1650000u : 1500000u);
+            perfSevereFloorIdx[d] = clampBoot(d ? 2200000u : 1950000u);
+            emergMinIdx[d]        = clampBoot(d ? 1200000u : 1100000u);
+            battEmergMinIdx[d]    = clampBoot(1200000u);
+            balCapIdx[d]          = clampBoot(d ? iceland_cpu_gov::kBalancedCapDom1Khz : iceland_cpu_gov::kBalancedCapDom0Khz);
+            lpmCapIdx[d]          = clampBoot(d ? iceland_cpu_gov::kLowPowerCapDom1Khz : iceland_cpu_gov::kLowPowerCapKhz);
+            boot60sCapIdx[d]      = clampBoot(2200000u);
+            wakeCapBalIdx[d]      = clampBoot(2100000u);
+            wakeCapLpmIdx[d]      = clampBoot(1600000u);
         }
 
         bool throttled[2] = { false, false };
@@ -774,28 +786,28 @@ void cpufreqWorker(void *arg, wait_result_t) {
             const bool perfHigh  = (pMode == 2u);
             const bool perfMax   = (pMode >= 3u);
 
-            int32_t effEmerg  = kEmergDeci;
-            int32_t effTooHot = kTooHotDeci;
-            int32_t effHot    = kHotDeci;
-            int32_t effCool   = kCoolDeci;
+            int32_t effEmerg  = 900;
+            int32_t effTooHot = 830;
+            int32_t effHot    = 760;
+            int32_t effCool   = 700;
+            const bool usePerfFloors = (thUnlock || pMode >= 2u);
             if (thUnlock || pMode >= 3u) {
-                effEmerg = 1045; effTooHot = 1040; effHot = 1035; effCool = 1010;
+                effEmerg = 1040; effTooHot = 1010; effHot = 960; effCool = 910;
             } else if (pMode == 2u) {
-                effEmerg = 1040; effTooHot = 1010; effHot = 980; effCool = 930;
+                effEmerg = 990; effTooHot = 930; effHot = 860; effCool = 800;
             } else if (pMode == 0u) {
-                effEmerg = 1020; effTooHot = 920; effHot = 860; effCool = 800;
-            } else {
-                effEmerg = 1040; effTooHot = 980; effHot = 940; effCool = 880;
+                effEmerg = 860; effTooHot = 780; effHot = 700; effCool = 640;
             }
 
             for (unsigned d = 0; d < scanDomains; ++d) {
                 const auto &dom = gSched.domains[d];
                 if (!dom.count) continue;
+                const uint32_t modeFloor       = usePerfFloors ? perfFloorIdx[d]       : balFloorIdx[d];
+                const uint32_t modeSevereFloor = usePerfFloors ? perfSevereFloorIdx[d] : balSevereFloorIdx[d];
                 if (temp[d] > -1000) {
                     uint32_t cap = thermalCapIdx[d];
-                    const uint32_t severeFloor = severeFloorIdx[d];
                     const bool holdActive = (tNs < hotHoldUntilNs[d]);
-                    if (battT >= 445) {
+                    if (battT >= 435) {
                         hotHoldUntilNs[d] = tNs + 4000000000ULL;
                         if (cap > battEmergMinIdx[d]) cap = battEmergMinIdx[d];
                     } else if (temp[d] >= effEmerg) {
@@ -804,29 +816,29 @@ void cpufreqWorker(void *arg, wait_result_t) {
                             const uint32_t stepDown = (thUnlock || pMode >= 3u) ? 2u : 4u;
                             cap = (cap > emergMinIdx[d] + stepDown) ? (cap - stepDown) : emergMinIdx[d];
                         }
-                    } else if (temp[d] >= effTooHot || battT >= 425) {
+                    } else if (temp[d] >= effTooHot || battT >= 415) {
                         hotHoldUntilNs[d] = tNs + ((thUnlock || pMode >= 3u) ? 500000000ULL : 1000000000ULL);
-                        if (cap > severeFloor) {
+                        if (cap > modeSevereFloor) {
                             const uint32_t stepDown = (thUnlock || pMode >= 3u) ? 1u : 2u;
-                            cap = (cap > severeFloor + stepDown) ? (cap - stepDown) : severeFloor;
-                        } else if (allowClimb && cap < severeFloor) {
-                            cap = (cap + 1u <= severeFloor) ? (cap + 1u) : severeFloor;
+                            cap = (cap > modeSevereFloor + stepDown) ? (cap - stepDown) : modeSevereFloor;
+                        } else if (allowClimb && cap < modeSevereFloor) {
+                            cap = (cap + 1u <= modeSevereFloor) ? (cap + 1u) : modeSevereFloor;
                         }
-                    } else if (temp[d] >= effHot || battT >= 405) {
-                        if (cap > floorIdx[d]) {
-                            cap = (cap > floorIdx[d] + 1u) ? (cap - 1u) : floorIdx[d];
-                        } else if (allowClimb && cap < floorIdx[d]) {
-                            cap = (cap + 1u <= floorIdx[d]) ? (cap + 1u) : floorIdx[d];
+                    } else if (temp[d] >= effHot || battT >= 395) {
+                        if (cap > modeFloor) {
+                            cap = (cap > modeFloor + 1u) ? (cap - 1u) : modeFloor;
+                        } else if (allowClimb && cap < modeFloor) {
+                            cap = (cap + 1u <= modeFloor) ? (cap + 1u) : modeFloor;
                         }
-                    } else if (allowClimb && temp[d] <= effCool && battT < 405 && cap < bootCapIdx[d]) {
-                        const uint32_t maxRecov = holdActive ? floorIdx[d] : bootCapIdx[d];
+                    } else if (allowClimb && temp[d] <= effCool && battT < 390 && cap < bootCapIdx[d]) {
+                        const uint32_t maxRecov = holdActive ? modeFloor : bootCapIdx[d];
                         const uint32_t climbStep = (thUnlock || pMode >= 3u) ? 4u : 2u;
                         if (cap < maxRecov) {
                             cap = (cap + climbStep <= maxRecov) ? (cap + climbStep) : maxRecov;
                         }
-                    } else if (allowClimb && cap < floorIdx[d] && battT < 425) {
+                    } else if (allowClimb && cap < modeFloor && battT < 415) {
                         const uint32_t climbStep = (thUnlock || pMode >= 3u) ? 4u : 2u;
-                        cap = (cap + climbStep <= floorIdx[d]) ? (cap + climbStep) : floorIdx[d];
+                        cap = (cap + climbStep <= modeFloor) ? (cap + climbStep) : modeFloor;
                     }
                     if (cap != thermalCapIdx[d]) {
                         thermalCapIdx[d] = cap;
@@ -842,6 +854,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
 
                 uint32_t effCap = thermalCapIdx[d];
                 if (lpmActive && lpmCapIdx[d] < effCap) effCap = lpmCapIdx[d];
+                if (!thUnlock && !lpmActive && !perfHigh && !perfMax && balCapIdx[d] < effCap) effCap = balCapIdx[d];
                 if (wakeQuiet && !bootBoost && !gpuHeavy && !perfHigh && !perfMax) {
                     const uint32_t wCap = lpmActive ? wakeCapLpmIdx[d] : wakeCapBalIdx[d];
                     if (wCap < effCap) effCap = wCap;

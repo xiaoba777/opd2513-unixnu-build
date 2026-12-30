@@ -72,6 +72,23 @@ stage_app "PadFpsHud.app" "帧率浮窗.app" "PadFpsHud"
 /usr/bin/defaults delete /Library/Preferences/com.apple.universalaccess.loginwindow virtualKeyboardOnOff 2>/dev/null || true
 /usr/bin/defaults delete /var/root/Library/Preferences/com.apple.universalaccess virtualKeyboardOnOff 2>/dev/null || true
 
+# Avoid CPU-heavy HEVC 4:4:4 software encoding in Screen Sharing (Standard mode instead).
+/usr/bin/defaults write /Library/Preferences/com.apple.ScreenSharingServer hostSettings -dict-add preventHighPerformanceConnections -bool true || true
+
+# One-time cleanup of stale user Assistive Control flag so it does not flash on black-screen boot.
+if [ ! -f /private/var/db/opd2513-osk-v2-clean ] && /usr/bin/id unixnu >/dev/null 2>&1; then
+    /usr/bin/sudo -H -u unixnu /usr/bin/defaults delete com.apple.universalaccess virtualKeyboardOnOff 2>/dev/null || true
+    /usr/bin/touch /private/var/db/opd2513-osk-v2-clean || true
+fi
+
+# Disable noisy SEP/ANE-less launchd jobs idempotently.
+for job in com.apple.prngseedd com.apple.mobileactivationd com.apple.modelcatalogd; do
+    /bin/launchctl disable "system/$job" 2>/dev/null || true
+done
+for job in com.apple.ModelCatalogAgent com.apple.SoftwareUpdateNotificationManager; do
+    /bin/launchctl disable "gui/501/$job" 2>/dev/null || true
+done
+
 /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow showInputMenu -bool true || true
 if [ -s /private/etc/kcpassword ]; then
     /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser -string unixnu || true
@@ -276,6 +293,11 @@ def build_osk(board: Path, work: Path, sdk: str, pagesize: str) -> list[str]:
     tk_ent.write_bytes(plistlib.dumps({
         'com.apple.developer.hid.virtual.device': True,
         'com.apple.private.SkyLight.accessibility.ui': True,
+        'com.apple.private.tcc.allow': [
+            'kTCCServicePostEvent',
+            'kTCCServiceListenEvent',
+            'kTCCServiceAccessibility',
+        ],
     }))
     subprocess.run([
         'codesign', '--force', '--sign', '-', '--pagesize', pagesize,
