@@ -522,18 +522,30 @@ void cpufreqWorker(void *arg, wait_result_t) {
             if (stride == 0u) break;
             for (uint32_t k = 0; k < numRet; ++k) {
                 const uint32_t base = 1u + k * stride;
-                const uint32_t pVal = descRx[base + 0u];
+                const uint32_t rawPerf = descRx[base + 0u];
                 const uint32_t latUs = descRx[base + 2u] & 0xffffu;
                 const uint32_t indFreq = (stride >= 5u) ? descRx[base + 3u] : 0u;
-                if (pVal == 0u || (domSustainedPerf && pVal > (domSustainedPerf + 24u))) continue;
-
+                const uint32_t lvlIdx = (stride >= 5u) ? descRx[base + 4u] : 0u;
+                uint32_t pVal = rawPerf;
                 uint64_t fKHz = 0;
-                if (indFreq > 0u) {
-                    fKHz = domMult ? ((uint64_t)indFreq * domMult) / 1000ULL : (uint64_t)indFreq;
-                } else if (domSustainedPerf && domSustainedKHz) {
-                    fKHz = ((uint64_t)pVal * domSustainedKHz) / domSustainedPerf;
+                if (stride >= 5u && domSustainedPerf && rawPerf > (domSustainedPerf + 24u) &&
+                    lvlIdx <= (domSustainedPerf + 24u)) {
+                    // SM8850P PDP-SCMI v4.0 puts kHz in word 0/3 and level_index (0..max) in word 4.
+                    pVal = lvlIdx;
+                    if (indFreq > 0u) {
+                        fKHz = domMult ? ((uint64_t)indFreq * domMult) / 1000ULL : (uint64_t)indFreq;
+                    } else {
+                        fKHz = rawPerf;
+                    }
                 } else {
-                    fKHz = pVal > 10000u ? (uint64_t)pVal : ((uint64_t)pVal * 1000ULL);
+                    if (pVal == 0u || (domSustainedPerf && pVal > (domSustainedPerf + 24u))) continue;
+                    if (indFreq > 0u) {
+                        fKHz = domMult ? ((uint64_t)indFreq * domMult) / 1000ULL : (uint64_t)indFreq;
+                    } else if (domSustainedPerf && domSustainedKHz) {
+                        fKHz = ((uint64_t)pVal * domSustainedKHz) / domSustainedPerf;
+                    } else {
+                        fKHz = pVal > 10000u ? (uint64_t)pVal : ((uint64_t)pVal * 1000ULL);
+                    }
                 }
                 if (pVal > maxOppPerf) maxOppPerf = pVal;
                 if (fKHz > maxOppKHz) maxOppKHz = static_cast<uint32_t>(fKHz);

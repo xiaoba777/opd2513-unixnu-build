@@ -240,8 +240,8 @@ index fea9411..22ea59c 100644
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +extern void ml_spin_debug_clear_self(void);
 +
-+/* Weak-symbol hooks referenced by ArmCpu and macOS exit-trace */
-+const unsigned int unixnu_kernel_stack_shift = 14;
++/* Weak-symbol hooks referenced by ArmCpu and macOS exit-trace (31 avoids AMFI OSEntitlements.cpp:863 false stack-boundary trap on 4K-page 0x5000 stacks) */
++const unsigned int unixnu_kernel_stack_shift = 31;
 +#if !defined(XNU_OWNER_ROOT_AUDIT) || !XNU_OWNER_ROOT_AUDIT
 +__attribute__((weak)) volatile int native_owner_root_accepted = 0;
 +__attribute__((weak)) int native_owner_root_mount_device = -1;
