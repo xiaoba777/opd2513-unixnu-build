@@ -6,7 +6,7 @@
  *
  * Safety invariants:
  *   1. Root-only (UID 0) open; never registered as a BSD block disk (invisible to diskarbitrationd).
- *   2. open() verifies LUN 4 GPT "boot_b" exact LBA bounds before allowing any I/O.
+ *   2. open() verifies LUN 4 GPT "boot_a" exact LBA bounds before allowing any I/O.
  *   3. write() requires 4096-byte aligned offset & length, strictly within 96 MiB.
  *   4. write() at offset 0 MUST carry a valid Android boot image header ("ANDROID!" + header_version == 4);
  *      writes at offset > 0 are rejected unless a valid header was written at offset 0 in this open session.
@@ -86,7 +86,7 @@ bootb_open(dev_t dev, int flags __unused, int devtype __unused, struct proc *p _
     bootb_ufs_unlock();
     if (rc != 0 || blocks == 0) {
         lck_mtx_unlock(&g_bootb_lock);
-        printf("[bootb] open rejected: LUN4 boot_b GPT verification failed (rc=%d)\n", rc);
+        printf("[bootb] open rejected: LUN4 boot_a GPT verification failed (rc=%d)\n", rc);
         return ENXIO;
     }
     g_bootb_first_lba = first;
@@ -110,7 +110,7 @@ bootb_close(dev_t dev, int flags __unused, int devtype __unused, struct proc *p 
         bootb_ufs_lock();
         int src = opd_ufs_bootb_sync();
         bootb_ufs_unlock();
-        printf("[bootb] wrote %llu bytes to LUN4 boot_b (first=%llu) sync_rc=%d\n",
+        printf("[bootb] wrote %llu bytes to LUN4 boot_a (first=%llu) sync_rc=%d\n",
                (unsigned long long)g_bootb_written_bytes,
                (unsigned long long)g_bootb_first_lba, src);
     }

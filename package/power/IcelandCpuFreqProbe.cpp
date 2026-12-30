@@ -289,7 +289,7 @@ inline uint32_t computeExtraFloorKhz(unsigned d, uint64_t nowAbs, uint32_t perfM
         uint32_t lf = 0u;
         if (lpmActive) lf = d ? 800000u : 1200000u;
         else if (perfMode >= 2u) lf = d ? 1500000u : 2000000u;
-        else lf = d ? 2100000u : 1950000u;
+        else lf = d ? 1500000u : 1480000u;
         if (lf > floor) floor = lf;
     }
     return floor > capKhz ? capKhz : floor;
@@ -872,8 +872,10 @@ extern "C" void iceland_input_boost(uint32_t ms) {
         }
     }
     if (&iceland_gpu_input_boost) {
-        const uint32_t gpuMs = (currentMode() == 0u) ? (ms > 200u ? 200u : ms)
-                                                     : (ms < 500u ? 500u : (ms > 600u ? 600u : ms));
+        const uint32_t mode = currentMode();
+        const uint32_t gpuMs = (mode == 0u) ? (ms > 200u ? 200u : ms)
+                             : (mode == 1u) ? (ms < 300u ? 300u : (ms > 450u ? 450u : ms))
+                                            : (ms < 500u ? 500u : (ms > 600u ? 600u : ms));
         iceland_gpu_input_boost(gpuMs);
     }
 }

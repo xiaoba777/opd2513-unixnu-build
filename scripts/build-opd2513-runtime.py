@@ -148,17 +148,21 @@ if /usr/bin/id unixnu >/dev/null 2>&1; then
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults write com.apple.screensaver askForPassword -int 0 || true
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0 || true
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" || true
-    /usr/bin/sudo -H -u unixnu /bin/sh -c '
+    /usr/bin/sudo -H -u unixnu /bin/sh -s <<'MENUBAR_EOF' || true
         plist="$HOME/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
         /bin/mkdir -p "$(/usr/bin/dirname "$plist")" 2>/dev/null || exit 0
         pb=/usr/libexec/PlistBuddy
-        "$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" >/dev/null 2>&1 ||             "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs array" "$plist" >/dev/null 2>&1 || exit 0
-        existing=$("$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" 2>/dev/null | /usr/bin/tr -d "" | /usr/bin/sed "s/^[[:space:]]*//")
-        for bid in com.apple.MediaRemoteUIService com.apple.mediaremoteagent com.apple.screensharing.ScreenSharingLiveActivityAgent com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension; do
-            printf "%s
-" "$existing" | /usr/bin/grep -Fqx "$bid" ||                 "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs: string $bid" "$plist" >/dev/null 2>&1 || true
-        done
-    ' || true
+        existing=$("$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" 2>/dev/null | /usr/bin/sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | /usr/bin/awk 'NF && $0 != "Array {" && $0 != "}"')
+        req=$(printf '%s\n' com.apple.MediaRemoteUIService com.apple.mediaremoteagent com.apple.screensharing.ScreenSharingLiveActivityAgent com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension)
+        dedup=$(printf '%s\n%s\n' "$existing" "$req" | /usr/bin/awk 'NF && !seen[$0]++')
+        if [ "$existing" != "$dedup" ]; then
+            "$pb" -c "Delete :MenuBarDeniedLiveActivityBundleIDs" "$plist" >/dev/null 2>&1 || true
+            "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs array" "$plist" >/dev/null 2>&1 || exit 0
+            printf '%s\n' "$dedup" | while IFS= read -r bid; do
+                [ -n "$bid" ] && "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs: string $bid" "$plist" >/dev/null 2>&1 || true
+            done
+        fi
+MENUBAR_EOF
 fi
 
 /bin/ls -la /Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Contents/MacOS/ShengAudio 2>&1 || true
@@ -483,26 +487,25 @@ def main():
             'KeepAlive': False,
             'ProgramArguments': [
                 '/bin/sh', '-c',
-                'uid=$(/usr/bin/id -u); '
-                'for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent '
-                'com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent '
-                'com.apple.SoftwareUpdateNotificationManager com.apple.screensharing.liveactivityextra; do '
-                '/bin/launchctl disable "gui/$uid/$job" 2>/dev/null || true; '
-                '/bin/launchctl bootout "gui/$uid/$job" 2>/dev/null || true; '
-                'done; '
-                '/usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" 2>/dev/null || true; '
-                'plist="$HOME/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"; '
-                '/bin/mkdir -p "$(/usr/bin/dirname "$plist")" 2>/dev/null || true; '
-                'pb=/usr/libexec/PlistBuddy; '
-                '"$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" >/dev/null 2>&1 || '
-                '"$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs array" "$plist" >/dev/null 2>&1 || true; '
-                'existing=$("$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" 2>/dev/null | /usr/bin/tr -d "\r" | /usr/bin/sed "s/^[[:space:]]*//"); '
-                'for bid in com.apple.MediaRemoteUIService com.apple.mediaremoteagent '
-                'com.apple.screensharing.ScreenSharingLiveActivityAgent '
-                'com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension; do '
-                'printf "%s\n" "$existing" | /usr/bin/grep -Fqx "$bid" || '
-                '"$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs: string $bid" "$plist" >/dev/null 2>&1 || true; '
-                'done',
+                r'''uid=$(/usr/bin/id -u)
+for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent com.apple.SoftwareUpdateNotificationManager com.apple.screensharing.liveactivityextra; do
+    /bin/launchctl disable "gui/$uid/$job" 2>/dev/null || true
+    /bin/launchctl bootout "gui/$uid/$job" 2>/dev/null || true
+done
+/usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" 2>/dev/null || true
+plist="$HOME/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
+/bin/mkdir -p "$(/usr/bin/dirname "$plist")" 2>/dev/null || true
+pb=/usr/libexec/PlistBuddy
+existing=$("$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" 2>/dev/null | /usr/bin/sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | /usr/bin/awk 'NF && $0 != "Array {" && $0 != "}"')
+req=$(printf '%s\n' com.apple.MediaRemoteUIService com.apple.mediaremoteagent com.apple.screensharing.ScreenSharingLiveActivityAgent com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension)
+dedup=$(printf '%s\n%s\n' "$existing" "$req" | /usr/bin/awk 'NF && !seen[$0]++')
+if [ "$existing" != "$dedup" ]; then
+    "$pb" -c "Delete :MenuBarDeniedLiveActivityBundleIDs" "$plist" >/dev/null 2>&1 || true
+    "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs array" "$plist" >/dev/null 2>&1 || true
+    printf '%s\n' "$dedup" | while IFS= read -r bid; do
+        [ -n "$bid" ] && "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs: string $bid" "$plist" >/dev/null 2>&1 || true
+    done
+fi''',
             ],
         }))
 

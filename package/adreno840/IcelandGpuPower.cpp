@@ -950,7 +950,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         return iceland_gpu::clampLevel(wanted, minLevel, topMax);
     };
     const uint32_t standbyLvl = level(5), uiLpmFloorLvl = level(6);
-    const uint32_t uiFloorLvl = level(12), uiBalFloorLvl = level(12);
+    const uint32_t uiFloorLvl = level(12), uiBalFloorLvl = level(10);
     const uint32_t uiPerfFloorLvl = level(16), uiDragFloorLvl = level(18);
     unsigned bootHz = 0;
     PE_parse_boot_argn("vsync", &bootHz, sizeof bootHz);
@@ -978,7 +978,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
     uint64_t gentleWakeTicks = 0, uiBurstTicks = 0;
     nanoseconds_to_absolutetime(48ull * NSEC_PER_MSEC, &gentleWakeTicks);
     nanoseconds_to_absolutetime(750ull * NSEC_PER_MSEC, &uiBurstTicks);
-    uint64_t lastBusy = gpuDcvsBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT;
+    uint64_t lastBusy = gpuDcvsBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT, lastActiveT = lastT;
     uint64_t runNs = 0, wakeUntil = 0, uiBurstUntil = 0;
     uint32_t down = 0, hold = 0, busySmoothQ4 = 0;
     uint64_t lastThermalT = lastT, lastLogT = lastT;
@@ -1055,7 +1055,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
             }
             lastBusy = gpuDcvsBusyTicks();
             lastT = mach_absolute_time();
-            idleSince = lastThermalT = lastT;
+            idleSince = lastActiveT = lastThermalT = lastT;
             wakeUntil = uiBurstUntil = perfHoldUntil = cpuBwHoldUntil = runNs = 0;
             down = hold = 0;
             thermal.resetCooling();
@@ -1104,29 +1104,41 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const bool active = (busyNs * 100ull >= ns * 2ull) || pending;
         const uint32_t busyPct = static_cast<uint32_t>((busyNs * 100ull) / ns);
         const uint32_t busyPermille = static_cast<uint32_t>((busyNs * 1000ull) / ns);
-        const uint32_t clampedBusy = busyPct > 100u ? 100u : busyPct;
+        const bool uiBurstActive = (t < uiBurstUntil);
+        const uint32_t perfMode = gpuEffectiveMode();
+        const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
+        uint32_t effPermille = busyPermille;
+        if (active && perfMode <= 1u && !inputActive && !uiBurstActive &&
+            !gov.interactive() && !pending && busyPermille < 900u && t > lastActiveT) {
+            uint64_t gapNs = 0;
+            absolutetime_to_nanoseconds(t - lastActiveT, &gapNs);
+            if (gapNs >= 25ull * NSEC_PER_MSEC) {
+                const uint32_t dutyPermille = static_cast<uint32_t>((busyNs * 1000ull) / gapNs);
+                if (dutyPermille < effPermille) effPermille = dutyPermille;
+            }
+        }
+        const uint32_t effBusyPct = (effPermille + 5u) / 10u;
+        const uint32_t clampedBusy = effBusyPct > 100u ? 100u : effBusyPct;
         // Smooth GPU busy % with fast EWMA (alpha=1/4) so 1s UI polling doesn't flicker between 0% and 100%
         busySmoothQ4 = (busySmoothQ4 * 3u + (clampedBusy << 4)) >> 2;
         const uint32_t smoothBusy = (busySmoothQ4 + 8u) >> 4;
         __atomic_store_n(&gGpuLiveBusyPct, smoothBusy, __ATOMIC_RELEASE);
-        const bool uiBurstActive = (t < uiBurstUntil);
-        const uint32_t perfMode = gpuEffectiveMode();
-        const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
-        const bool quiet = gov.balancedQuiet(nowUs, perfMode, inputActive, pending, busyPermille, smoothBusy);
+        const bool quiet = gov.balancedQuiet(nowUs, perfMode, inputActive, pending, effPermille, smoothBusy);
         uint32_t govKhz = 0;
         if (active) {
-            govKhz = gov.window(nowUs, ihf_gpu_levels[cur].khz, busyPermille);
+            govKhz = gov.window(nowUs, ihf_gpu_levels[cur].khz, effPermille);
             wasPaused = false;
         }
         // Keep CPU clusters boosted during genuine sustained GPU workloads or active UI bursts,
         // raising the gate in PowerSave/Balanced so light video/UI compositing does not wake CPU rails.
         if (&iceland_gpu_activity_notify) {
             const uint32_t notifyBusy = (perfMode == 0u) ? 45u : ((perfMode == 1u) ? 30u : 25u);
-            const uint32_t notifyUi   = (perfMode == 0u) ? 30u : ((perfMode == 1u) ? 6u : 10u);
+            const uint32_t notifyUi   = (perfMode == 0u) ? 30u : ((perfMode == 1u) ? 22u : 10u);
             if (active && smoothBusy >= notifyBusy) {
                 iceland_gpu_activity_notify(smoothBusy);
             } else if (!quiet && ((uiBurstActive && active && smoothBusy >= notifyUi) ||
-                       (perfMode >= 1u && presenting && gov.interactive() && active))) {
+                       (perfMode >= 1u && presenting && gov.interactive() && active &&
+                        smoothBusy >= (perfMode == 1u ? 18u : 10u)))) {
                 iceland_gpu_activity_notify(35u);
             }
         }
@@ -1192,7 +1204,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
         } else if (!perfHi && !perfMax) {
             // Balanced & PowerSave: driven by 3-state video/animation/compute governor (IcelandGpuGovernor).
             if (active) {
-                if (!lpmOn && (busyPermille >= 750u || smoothBusy >= 65u)) {
+                if (!lpmOn && (busyPermille >= 900u || smoothBusy >= 60u ||
+                               ((uiActive || presenting) && busyPermille >= 750u && smoothBusy >= 35u))) {
                     want = top;
                     down = 0;
                 } else {
@@ -1220,6 +1233,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
                     want = minLevel;
                 } else if (idleNs >= stbyMs * NSEC_PER_MSEC && cur > standbyLvl) {
                     want = standbyLvl;
+                } else if (quiet && !uiActive && cur > minLevel) {
+                    if (++down >= 3u + hold) want = cur - 1u;
                 }
             }
         } else if (smoothBusy >= topBusyThresh || runNs >= topRunMs * NSEC_PER_MSEC) {
@@ -1249,7 +1264,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 }
             }
         }
-        if (active) idleSince = t;
+        if (active) { idleSince = t; lastActiveT = t; }
         if (want < floor) want = floor;
         if (want > top) want = top;
         const bool bootBwExpired = !bootBwDone && (t >= __atomic_load_n(&gDcvsBootEndTicks, __ATOMIC_ACQUIRE));
@@ -1279,9 +1294,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
             } else {
                 // Balanced: full-sysmem 3392x2400 compositing needs sufficient LPDDR5X bandwidth during
                 // active frames to avoid frame-time spikes, while still returning to bw=2 at true idle.
-                if (smoothBusy >= 55u || cur >= 15u) minBw = 9u;
-                else if (uiActive || smoothBusy >= 25u || cur >= 12u) minBw = 7u;
-                else if (presenting && active) minBw = 5u;
+                if (smoothBusy >= 55u) minBw = 9u;
+                else if (uiActive || smoothBusy >= 25u) minBw = 7u;
+                else if (presenting && active && smoothBusy >= 12u) minBw = 5u;
             }
         }
         if (want != cur || bootBwExpired || minBw != prevMinBw) {

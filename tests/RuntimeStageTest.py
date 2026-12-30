@@ -91,6 +91,30 @@ for node in ast.walk(module):
 assert cleanup_snippet, 'Missing org.unixnu.opd2513-user-cleanup shell snippet'
 subprocess.run(['/bin/sh', '-n'], input=cleanup_snippet, text=True, check=True)
 
+if Path('/usr/libexec/PlistBuddy').is_file():
+    import tempfile
+    mb_part = cleanup_snippet[cleanup_snippet.index('plist="$HOME/Library/Group Containers/com.apple.MenuBar'):]
+    with tempfile.TemporaryDirectory() as td:
+        mb_plist = Path(td) / 'Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist'
+        mb_plist.parent.mkdir(parents=True, exist_ok=True)
+        mb_plist.write_bytes(plistlib.dumps({
+            'MenuBarDeniedLiveActivityBundleIDs': [
+                'com.apple.MediaRemoteUIService',
+                'com.apple.MediaRemoteUIService',
+                'mediaremoteagen',
+            ]
+        }))
+        env = {'HOME': td, 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'}
+        for _ in range(2):
+            subprocess.run(['/bin/sh', '-c', mb_part], env=env, check=True)
+        got = plistlib.loads(mb_plist.read_bytes())['MenuBarDeniedLiveActivityBundleIDs']
+        assert len(got) == 5 and len(set(got)) == 5, f'Expected 5 unique entries, got {got}'
+        for bid in ('com.apple.MediaRemoteUIService', 'mediaremoteagen', 'com.apple.mediaremoteagent',
+                    'com.apple.screensharing.ScreenSharingLiveActivityAgent',
+                    'com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension'):
+            assert bid in got, f'Missing {bid} in {got}'
+        print('MenuBarDeniedLiveActivityBundleIDs dedupe/idempotency check passed')
+
 stack_patch = Path('patches/xnu-12377/iceland-board-ufs-pac.patch')
 if stack_patch.is_file():
     patch_text = stack_patch.read_text(encoding='utf-8')

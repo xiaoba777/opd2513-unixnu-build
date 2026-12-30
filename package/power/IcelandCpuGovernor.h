@@ -51,7 +51,7 @@ inline uint32_t fastestAtMost(const OppTable &dom, uint32_t khz) {
 
 // Interactive burst activity floor (1.75 GHz), decaying with halfLife/4 back to idle minimum
 // and strictly subordinate to thermalCapKhz.
-constexpr uint32_t kInteractiveFloorKhz = 1750000u;
+constexpr uint32_t kInteractiveFloorKhz = 1480000u;
 constexpr uint32_t kInteractiveThreshold = 512u;
 constexpr uint32_t kInteractiveMax = 1024u;
 constexpr uint32_t kHandoffBoost = 256u;
@@ -60,11 +60,11 @@ constexpr uint32_t kRapidWakeBoost = 192u;
 // Input boost window (450 ms, renewed on each touch frame) and mode-aware perf/W floors.
 constexpr uint32_t kInputBoostFloorLpmDom0Khz  = 1480000u;
 constexpr uint32_t kInputBoostFloorLpmDom1Khz  = 1480000u;
-constexpr uint32_t kInputBoostFloorBalDom0Khz  = 2250000u;
-constexpr uint32_t kInputBoostFloorBalDom1Khz  = 2500000u;
+constexpr uint32_t kInputBoostFloorBalDom0Khz  = 1950000u;
+constexpr uint32_t kInputBoostFloorBalDom1Khz  = 2050000u;
 constexpr uint32_t kInputBoostFloorPerfDom0Khz = 2600000u;
 constexpr uint32_t kInputBoostFloorPerfDom1Khz = 2800000u;
-constexpr uint32_t kInputBoostDurationMs = 450u;
+constexpr uint32_t kInputBoostDurationMs = 300u;
 
 // Mode ceilings for passively cooled tablet efficiency.
 constexpr uint32_t kLowPowerCapDom0Khz = 2000000u;
@@ -154,8 +154,8 @@ struct CoreLoad {
   bool rqRunning;
 };
 
-constexpr unsigned kTargetPermille = 650u;
-constexpr unsigned kBoostPermille = 780u;
+constexpr unsigned kTargetPermille = 800u;
+constexpr unsigned kBoostPermille = 900u;
 constexpr uint32_t kMinScaleCurKhz = 1200000u;
 constexpr unsigned kMinScaleWallPermille = 250u;
 
@@ -255,8 +255,8 @@ class Tracker {
     if (on) {
       core.lastIdleStamp = 0;
       if (!on->stamp) {
-        on->util = kUtilOne / 2;
-        on->fiUtil = kUtilOne / 2;
+        on->util = kUtilOne / 4;
+        on->fiUtil = kUtilOne / 4;
       } else if (now > on->stamp) {
         if (now - on->stamp > onWait && on->fiEst > on->fiUtil) {
           const uint32_t diff = on->fiEst - on->fiUtil;

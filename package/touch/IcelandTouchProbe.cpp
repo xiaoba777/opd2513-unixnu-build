@@ -448,7 +448,7 @@ void touchWorker(void *arg, wait_result_t) {
                 cnt = 0u;
             } else if ((cnt || published.mask) &&
                        published.accept(fingers, cnt, touchNowUs(), moveMinUs)) {
-                if (cnt && &iceland_input_boost) iceland_input_boost(450u);
+                if (cnt && &iceland_input_boost) iceland_input_boost(300u);
                 publishFingers(fingers, cnt, rotMode, flipMask);
                 if (wakeEvents < 6u && cnt) {
                     const int hidRc = (&native_hid_input_results) ? native_hid_input_results[6] : -999;

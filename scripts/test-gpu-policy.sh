@@ -34,7 +34,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
     xcrun clang -O2 -c "$gpu/IcelandHfi.c" -o "$tempdir/IcelandHfi.o"
     xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
         -I"$gpu" -I"$tempdir" tests/DcvsLoopTest.cpp "$tempdir/IcelandHfi.o" -o "$tempdir/DcvsLoopTest"
-    for scenario in light sparse idle heavy touch; do
+    for scenario in light sparse sparse_burst idle heavy touch; do
         "$tempdir/DcvsLoopTest" "$scenario"
     done
 

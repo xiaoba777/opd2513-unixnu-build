@@ -51,7 +51,7 @@ on:
       nativemetal_ref:
         description: NativeMetal branch or commit
         required: false
-        default: "iceland/a840-main"
+        default: "5620c1960cfd2d2fb6588a87cbf409ea61e52134"
         type: string
       enable_native_metal:
         description: Build arm64e NativeAdrenoMetal.bundle for GPU acceleration
@@ -370,7 +370,9 @@ jobs:
             git -C "$CORE_DIR" submodule update --init -- drivers/Adreno740
             test -f "$CORE_DIR/drivers/Adreno740/NativeAdrenoABI.h"
 
-            git clone --no-tags --depth 1 --branch "$NM_REF" "https://github.com/${NM_REPO}.git" "$WORKSPACE_ROOT/NativeMetal"
+            git clone --no-tags "https://github.com/${NM_REPO}.git" "$WORKSPACE_ROOT/NativeMetal"
+            git -C "$WORKSPACE_ROOT/NativeMetal" checkout --detach "$NM_REF"
+            echo "Using NativeMetal @ $(git -C "$WORKSPACE_ROOT/NativeMetal" rev-parse HEAD) (requested: $NM_REF)"
             echo "NATIVE_METAL_DIR=$WORKSPACE_ROOT/NativeMetal" >> "$GITHUB_ENV"
             echo "UNIXNU_NATIVEMETAL_DIR=$WORKSPACE_ROOT/NativeMetal" >> "$GITHUB_ENV"
             if ! rustup component list --installed --toolchain 1.98.0 2>/dev/null | grep -q '^rust-src'; then

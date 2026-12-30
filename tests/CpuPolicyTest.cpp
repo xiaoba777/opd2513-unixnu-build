@@ -45,7 +45,7 @@ static void policyTests() {
     assert(effectiveMode(1, true) == 0 && effectiveMode(2, true) == 2);
     assert(cpuLimits(3, false).hot == cpuLimits(2, false).hot);
     assert(cpuLimits(3, false).hot < cpuLimits(3, true).hot);
-    assert(boostTargetKhz(0, 1) == 2250000 && boostTargetKhz(1, 1) == 2500000);
+    assert(boostTargetKhz(0, 1) == 1950000 && boostTargetKhz(1, 1) == 2050000);
     SchedutilDomain sched = {};
     sched.rateLimitAbs = 1;
     sched.downRateLimitAbs = 28;
@@ -61,6 +61,8 @@ static void policyTests() {
         ThreadLoad t = {};
         // Start running at 384 MHz (max 3628 MHz) and accumulate ~60% wall util (24 ms / 32 ms half-life -> ~41%..~60%).
         tr.contextSwitch(0, 100, nullptr, &t, 384000, 3628000, true, 0);
+        // Ephemeral newly spawned thread must not spike dom0 straight to 3 GHz.
+        assert(tr.liveKhz(0, 100, 384000, 3628000) < 1500000u);
         const uint32_t reqMid = tr.liveKhz(0, 128, 384000, 3628000);
         assert(reqMid > 1000000u);
         // High busy (>= 78%) requests maxKhz even while curKhz is 384 MHz.

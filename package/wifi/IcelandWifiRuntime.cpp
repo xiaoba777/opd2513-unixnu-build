@@ -557,17 +557,26 @@ void wifiWorker(void *arg, wait_result_t) {
             rxWdPassMs = now;
         }
 
+        static unsigned noMsiIdlePolls = 0u;
         if (!busy) {
             if (gMsiAttached) {
+                noMsiIdlePolls = 0u;
                 const unsigned wait = nw_wifi_wait_ms(200u);
                 if (wait) wifiMsiWait(wait);
             } else {
-                IOSleep(1);
+                ++noMsiIdlePolls;
+                const unsigned maxPoll = (noMsiIdlePolls <= 16u) ? 1u : ((noMsiIdlePolls <= 64u) ? 4u : 10u);
+                const unsigned wait = nw_wifi_wait_ms(maxPoll);
+                const unsigned ms = (wait && wait < maxPoll) ? wait : maxPoll;
+                wifiMsiWait(ms);
             }
             sliceStarted = pNowNs();
-        } else if (pNowNs() - sliceStarted >= 4000000ULL) {
-            thread_yield_to_preemption();
-            sliceStarted = pNowNs();
+        } else {
+            noMsiIdlePolls = 0u;
+            if (pNowNs() - sliceStarted >= 4000000ULL) {
+                thread_yield_to_preemption();
+                sliceStarted = pNowNs();
+            }
         }
     }
 }

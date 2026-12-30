@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// 一键切换安卓 — OPD2513 macOS -> Android 16 (LUN4 boot_b) 自动分区与 SHA-256 校验切换工具
+// 一键切换安卓 — OPD2513 macOS -> Android 16 (LUN4 boot_a / Slot _a) 自动分区与 SHA-256 校验切换工具
 #import <Cocoa/Cocoa.h>
 #include <math.h>
 
@@ -171,7 +171,7 @@
                                 font:[NSFont systemFontOfSize:20 weight:NSFontWeightBold]
                                color:[NSColor labelColor]
                                frame:NSMakeRect(88, wf.size.height - 64, 380, 26)]];
-    [root addSubview:[self makeLabel:@"OPD2513 · LUN4 boot_b 自动分区校验与 SHA-256 验证"
+    [root addSubview:[self makeLabel:@"OPD2513 · LUN4 boot_a (Slot _a) 自动分区校验与 SHA-256 验证"
                                 font:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium]
                                color:[NSColor secondaryLabelColor]
                                frame:NSMakeRect(88, wf.size.height - 86, 400, 18)]];
@@ -186,7 +186,7 @@
                                color:[NSColor secondaryLabelColor]
                                frame:NSMakeRect(16, 148, cw - 32, 16)]];
 
-    NSArray<NSString *> *keys = @[@"内核分区设备", @"Android 引导镜像", @"源镜像 SHA-256", @"当前 boot_b 分区"];
+    NSArray<NSString *> *keys = @[@"内核分区设备", @"Android 引导镜像", @"源镜像 SHA-256", @"当前 boot_a 分区 (Slot _a)"];
     NSMutableArray<NSTextField *> *vals = [NSMutableArray arrayWithCapacity:4];
     for (int i = 0; i < 4; ++i) {
         CGFloat y = 114.0 - i * 32.0;
@@ -351,8 +351,8 @@
                 self.switchBtn.dimmed = NO;
                 self.switchBtn.title = partIsAndroid ? @"一键重启进入 Android 16" : @"一键写回校验并切换 Android 16";
                 self.statusLine.stringValue = partIsAndroid
-                    ? @"全部校验通过：boot_b 已是原厂 Android 镜像，点击即可安全重启进入 Android。"
-                    : @"全部校验通过：点击后将自动写入 LUN4 boot_b、全分区回读校验 SHA-256 并重启。";
+                    ? @"全部校验通过：boot_a 已是原厂 Android 镜像，点击即可安全重启进入 Android。"
+                    : @"全部校验通过：点击后将自动写入 LUN4 boot_a、全分区回读校验 SHA-256 并重启。";
                 self.statusLine.textColor = [NSColor systemGreenColor];
             } else {
                 self.verifiedReady = NO;
@@ -375,8 +375,8 @@
     alert.alertStyle = NSAlertStyleInformational;
     alert.messageText = @"确认立即切换至 Android 16？";
     alert.informativeText = self.partAlreadyAndroid
-        ? @"LUN4 boot_b 分区 SHA-256 已与原厂 Android 16 完全一致，确认后将立即安全重启进入 Android。"
-        : @"即将自动校验源镜像 SHA-256 -> 写入 LUN4 boot_b -> 回读全分区校验 SHA-256 -> 自动重启进入 Android 16（若校验异常会自动中止且绝不重启）。";
+        ? @"LUN4 boot_a 分区 SHA-256 已与原厂 Android 16 完全一致，确认后将立即安全重启进入 Android。"
+        : @"即将自动校验源镜像 SHA-256 -> 写入 LUN4 boot_a -> 回读全分区校验 SHA-256 -> 自动重启进入 Android 16（若校验异常会自动中止且绝不重启）。";
     [alert addButtonWithTitle:@"立即切换并重启"];
     [alert addButtonWithTitle:@"取消"];
 
@@ -393,7 +393,7 @@
     self.switchBtn.title = @"正在执行校验与切换...";
     self.statusLine.stringValue = self.partAlreadyAndroid
         ? @"正在最终复核 SHA-256 并重启进入 Android 16..."
-        : @"正在写入 LUN4 boot_b 并执行回读 SHA-256 校验，请勿断电...";
+        : @"正在写入 LUN4 boot_a 并执行回读 SHA-256 校验，请勿断电...";
     self.statusLine.textColor = [NSColor systemOrangeColor];
     self.progressBar.progress = 0.65;
 

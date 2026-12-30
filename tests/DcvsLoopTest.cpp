@@ -41,8 +41,10 @@ int grd(void *, unsigned, uint32_t addr, uint32_t *out) {
     return 0;
 }
 int gwr(void *, unsigned, uint32_t, uint32_t) { return 0; }
+static uint32_t lastVoteBw = 0;
 bool exchange(unsigned, unsigned, uint32_t *vote, unsigned) {
     assert(vote[1] >= 1 && vote[1] <= 16 && vote[2] <= 11);
+    lastVoteBw = vote[2];
     return true;
 }
 bool PE_parse_boot_argn(const char *key, void *value, unsigned) {
@@ -62,35 +64,40 @@ int32_t iceland_soc_max_temp_deci() { return 600; }
 
 void thread_block(int) {
     static int drop = -1, lowest = -1, rise = -1;
+    static uint32_t minBwSeen = 99;
     const unsigned ms = unsigned((nowNs - NSEC_PER_SEC) / NSEC_PER_MSEC);
     unsigned demand = 95;
     assert(ms <= 2600 && stepNs && stepNs <= 16 * NSEC_PER_MSEC);
     if (ms >= 500 && ms < 2000) {
         const int elapsed = int(ms - 500);
-        if (elapsed == 0) assert(gGpuLiveMHz == 967);
+        if (elapsed == 0) { assert(gGpuLiveMHz == 967); __atomic_store_n(&gDcvsBootEndTicks, 1ull, __ATOMIC_RELEASE); }
         if (!std::strcmp(scenario, "light")) demand = 10;
         else if (!std::strcmp(scenario, "sparse")) demand = elapsed % 90 < 10 ? 10 : 0;
+        else if (!std::strcmp(scenario, "sparse_burst")) demand = elapsed % 90 < 10 ? 70 : 0;
         else if (!std::strcmp(scenario, "idle")) demand = 0;
         else if (!std::strcmp(scenario, "touch")) {
             demand = 10;
             gGpuInputBoostUntil = nowNs + 500 * NSEC_PER_MSEC;
-            assert(gGpuLiveMHz >= 646);
+            assert(gGpuLiveMHz >= 539);
         } else {
             assert(!std::strcmp(scenario, "heavy") && gGpuLiveMHz == 967);
         }
         if (gGpuLiveMHz != 967 && drop < 0) drop = elapsed;
         if (gGpuLiveMHz == 160 && lowest < 0) lowest = elapsed;
+        if (lastVoteBw < minBwSeen) minBwSeen = lastVoteBw;
     } else if (ms >= 2000) {
         static const unsigned restart = ms;
         if (gGpuLiveMHz == 967 && rise < 0) rise = int(ms - restart);
         if (ms >= 2500) {
-            std::printf("DCVS %s: leave 967 / reach 160 / return to 967 MHz = %d / %d / %d ms (-1 means never)\n",
-                        scenario, drop, lowest, rise);
+            std::printf("DCVS %s: leave 967 / reach 160 / return to 967 MHz = %d / %d / %d ms, minBw=%u (-1 means never)\n",
+                        scenario, drop, lowest, rise, minBwSeen);
             const bool idle = !std::strcmp(scenario, "idle");
             const bool sparse = !std::strcmp(scenario, "sparse");
-            if (idle || sparse || !std::strcmp(scenario, "light")) {
-                assert(drop >= 0 && drop <= 160);
-                assert(lowest >= 0 && lowest <= (idle ? 200 : (sparse ? 1300 : 650)));
+            const bool sparseBurst = !std::strcmp(scenario, "sparse_burst");
+            if (idle || sparse || sparseBurst || !std::strcmp(scenario, "light")) {
+                assert(drop >= 0 && drop <= (sparseBurst ? 250 : 160));
+                assert(lowest >= 0 && lowest <= (idle ? 200 : (sparseBurst ? 1400 : (sparse ? 1300 : 650))));
+                assert(minBwSeen == 2u);
             }
             assert(rise >= 0 && rise <= (idle ? 16 : 10));
             std::exit(0);
