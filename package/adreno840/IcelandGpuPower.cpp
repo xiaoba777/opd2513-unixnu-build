@@ -66,6 +66,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
 }
 
 #include "IcelandGpuGovernor.h"
+#include "IcelandMetalBoot.h"
 #include "IcelandA840HwInit.h"
 extern "C" uint32_t iceland_dpu_dfps_hz(void) __attribute__((weak_import));
 #include "NativeAdrenoGmuContext.h"
@@ -243,7 +244,7 @@ struct Mode10 {
     uint32_t mem_status, opened, closed, status, int0, cp_int, fsr, gfsr;
     unsigned input_bits, output_bits;
 };
-struct Metal { uint32_t stage, registered; int kext, status; };
+struct Metal { uint32_t stage, registered, waitMs; int kext, status; };
 
 Mode4 gM4;
 Mode5 gM5;
@@ -252,7 +253,7 @@ Mode7 gM7;
 Mode8 gM8;
 Mode9 gM9;
 Mode10 gM10;
-Metal gMetal = {0, 0, -99, 0};
+Metal gMetal = {};
 
 Window gSmmu = {IG_SMMU_BASE, kSmmuWindow, nullptr, 0};
 // CmdDb buffer allocated transiently in mode4() via IOMalloc(ICD_BYTES) and freed after mode6() ihf_build().
@@ -872,6 +873,7 @@ int clientRound(IOService *service) {
 
 static uint32_t gDcvsLevel, gDcvsChanges;
 static IcelandGpuDisplayFeedback gDisplayFeedback = {};
+static uint32_t gPanelFlips = 0;
 static uint32_t gGpuCapMHz = 0;
 static uint32_t gGpuPanelHz = 0;
 static uint64_t gGpuLimitStatus = 0;
@@ -1066,7 +1068,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
             continue;
         }
         const uint32_t pmPoll = gpuEffectiveMode();
-        const uint32_t dcvsMs = iceland_gpu::pollMs(pmPoll, isIdleFloor, hz, presenting);
+        uint64_t gapNs = 0;
+        if (isIdleFloor && pmPoll == 1u) absolutetime_to_nanoseconds(lastT - idleSince, &gapNs);
+        const uint32_t dcvsMs = iceland_gpu::pollMs(pmPoll, isIdleFloor, hz, presenting, gapNs / 1000);
         uint64_t deadline;
         clock_interval_to_deadline(dcvsMs, NSEC_PER_MSEC, &deadline);
         if (isIdleFloor) __atomic_store_n(&gDcvsIdleSleep, 1u, __ATOMIC_RELEASE);
@@ -1101,17 +1105,19 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const uint32_t busyPct = static_cast<uint32_t>((busyNs * 100ull) / ns);
         const uint32_t busyPermille = static_cast<uint32_t>((busyNs * 1000ull) / ns);
         const uint32_t clampedBusy = busyPct > 100u ? 100u : busyPct;
-        uint32_t govKhz = 0;
-        if (active) {
-            govKhz = gov.window(nowUs, ihf_gpu_levels[cur].khz, busyPermille);
-            wasPaused = false;
-        }
         // Smooth GPU busy % with fast EWMA (alpha=1/4) so 1s UI polling doesn't flicker between 0% and 100%
         busySmoothQ4 = (busySmoothQ4 * 3u + (clampedBusy << 4)) >> 2;
         const uint32_t smoothBusy = (busySmoothQ4 + 8u) >> 4;
         __atomic_store_n(&gGpuLiveBusyPct, smoothBusy, __ATOMIC_RELEASE);
         const bool uiBurstActive = (t < uiBurstUntil);
         const uint32_t perfMode = gpuEffectiveMode();
+        const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
+        const bool quiet = gov.balancedQuiet(nowUs, perfMode, inputActive, pending, busyPermille, smoothBusy);
+        uint32_t govKhz = 0;
+        if (active) {
+            govKhz = gov.window(nowUs, ihf_gpu_levels[cur].khz, busyPermille);
+            wasPaused = false;
+        }
         // Keep CPU clusters boosted during genuine sustained GPU workloads or active UI bursts,
         // raising the gate in PowerSave/Balanced so light video/UI compositing does not wake CPU rails.
         if (&iceland_gpu_activity_notify) {
@@ -1119,8 +1125,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
             const uint32_t notifyUi   = (perfMode == 0u) ? 30u : ((perfMode == 1u) ? 6u : 10u);
             if (active && smoothBusy >= notifyBusy) {
                 iceland_gpu_activity_notify(smoothBusy);
-            } else if ((uiBurstActive && active && smoothBusy >= notifyUi) ||
-                       (perfMode >= 1u && presenting && gov.interactive() && active)) {
+            } else if (!quiet && ((uiBurstActive && active && smoothBusy >= notifyUi) ||
+                       (perfMode >= 1u && presenting && gov.interactive() && active))) {
                 iceland_gpu_activity_notify(35u);
             }
         }
@@ -1155,11 +1161,10 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const uint64_t status = (uint64_t(seconds) << 32) | reason;
         __atomic_store_n(&gGpuLimitStatus, status, __ATOMIC_RELEASE);
         __atomic_store_n(&gGpuCapMHz, ihf_gpu_levels[top].khz / 1000u, __ATOMIC_RELEASE);
-        const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
-        const bool uiActive = inputActive || (uiBurstActive && smoothBusy >= (perfMode == 0u ? 18u : (perfMode == 1u ? 10u : 12u)));
+        const bool uiActive = inputActive || (!quiet && uiBurstActive && smoothBusy >= (perfMode == 0u ? 18u : (perfMode == 1u ? 10u : 12u)));
         if (!perfMax) perfHoldUntil = 0;
         if (perfMax && (smoothBusy >= 15u || (uiBurstActive && smoothBusy >= 12u))) {
-            perfHoldUntil = t + uiBurstTicks * 3; // 1.5 s hold at the allowed cap ONLY on real GPU work (>=12-15% EWMA), never 0-6% background UI redraws
+            perfHoldUntil = t + uiBurstTicks * 2; // Two 750 ms windows.
         }
         const bool perfMaxGpuActive = perfMax && (t < perfHoldUntil);
         uint32_t floor = minLevel;
@@ -1196,7 +1201,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                         want = govWant;
                         down = 0;
                     } else if (govWant < cur) {
-                        const uint32_t downTicks = lpmOn ? 3u : 8u;
+                        const uint32_t downTicks = (lpmOn || quiet) ? 3u : 8u;
                         if (++down >= downTicks + hold) want = (cur - 1u > govWant) ? (cur - 1u) : govWant;
                     } else {
                         down = 0;
@@ -1205,8 +1210,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
             } else {
                 uint64_t idleNs = 0;
                 absolutetime_to_nanoseconds(t - idleSince, &idleNs);
-                const uint64_t deepMs = lpmOn ? 50ull : 320ull;
-                const uint64_t stbyMs = lpmOn ? 28ull : 160ull;
+                const uint64_t deepMs = lpmOn ? 50ull : (quiet ? 160ull : 320ull);
+                const uint64_t stbyMs = lpmOn ? 28ull : (quiet ? 80ull : 160ull);
                 if (idleNs >= stbyMs * NSEC_PER_MSEC && !wasPaused) {
                     gov.pause();
                     wasPaused = true;
@@ -1281,7 +1286,11 @@ static void gpuDcvsThread(void *, wait_result_t) {
         }
         if (want != cur || bootBwExpired || minBw != prevMinBw) {
             if (gpuDcvsVote(want, minBw)) {
-                hold = want > cur ? 1 : 0;
+                // Bandwidth-only changes must not restart the downshift timer.
+                if (want != cur) {
+                    hold = want > cur ? 1 : 0;
+                    down = 0;
+                }
                 cur = want;
                 gDcvsLevel = cur;
                 gDcvsChanges++;
@@ -1289,8 +1298,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
                 prevMinBw = minBw;
                 if (bootBwExpired) bootBwDone = true;
+            } else {
+                down = 0;
             }
-            down = 0;
         }
         {
             uint64_t logNs = 0;
@@ -1547,18 +1557,19 @@ void publishMetal() {
     Metal &m = gMetal;
     m.stage = 1;
     const OSSymbol *name = OSSymbol::withCString("IOAccelerator");
-    const OSMetaClass *parent = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
-    if (!parent) {
-        m.kext = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
-        parent = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
-    } else {
-        m.kext = 0;
-    }
+    if (!name) { m.status = kIOReturnNoMemory; return; }
+    const OSMetaClass *parent = iceland_gpu::waitForAccelerator(
+        [name]() { return OSMetaClass::getMetaClassWithName(name); },
+        []() { return OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily"); },
+        [](uint32_t ms) { IOSleep(ms); }, m.kext, m.waitMs);
     OSSafeReleaseNULL(name);
-    if (!parent || parent->getClassSize() != 136) {
+    if (!parent) {
         m.status = m.kext ? m.kext : kIOReturnNotFound;
-        IOLog("iceland-gpu: publishMetal failed at stage 1 (kext=0x%x parent=%p size=%u)\n",
-              unsigned(m.kext), parent, parent ? unsigned(parent->getClassSize()) : 0u);
+        return;
+    }
+    if (parent->getClassSize() != 136) {
+        m.status = kIOReturnInvalid;
+        IOLog("iceland-gpu: incompatible IOAccelerator size=%u\n", unsigned(parent->getClassSize()));
         return;
     }
     m.stage = 2;
@@ -1575,8 +1586,12 @@ void publishMetal() {
     IOService *accelerator = native_adreno_accelerator_allocate();
     if (!accelerator) { m.status = kIOReturnNoMemory; return; }
     if (!accelerator->init()) { accelerator->release(); m.status = kIOReturnError; return; }
-    accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
-    accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    if (!accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal") ||
+        !accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice")) {
+        accelerator->release();
+        m.status = kIOReturnNoMemory;
+        return;
+    }
     static char sandboxClients[768] =
         "WindowServer,loginwindow,Dock,Finder,SystemUIServer,iconservicesagent,"
         "ControlCenter,NotificationCenter,CoreServicesUIAgent,Spotlight,MTLCompilerService,"
@@ -1603,6 +1618,25 @@ void publishMetal() {
     m.stage = 5;
     IOLog("iceland-gpu: AGXAccelerator published (IOAccelerator, MetalPluginName=NativeAdrenoMetal, chip_id=0x%08x)\n",
           gDeviceInfo.chip_id);
+}
+
+// Store the terminal result outside the accelerator so a missing service
+// is diagnosable even after the early kernel log has rolled over.
+void recordMetalBoot(uint64_t start) {
+    uint64_t elapsedNs = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsedNs);
+    char line[352];
+    snprintf(line, sizeof line,
+             "page=%u gmu=0x%x hfi=%u ctx=%u/0x%x run=%u pub=0x%x rounds=%d/%d test=0x%x "
+             "stage=%u load=0x%x waitMs=%u status=0x%x registered=%u elapsedMs=%llu",
+             unsigned(PAGE_SIZE), unsigned(gM5.ctx_status), gM6.step, gM8.step,
+             unsigned(gM8.ctx_status), gM10.step,
+             unsigned(gM10.publish), gM10.rounds[0], gM10.rounds[1], unsigned(gM10.round_err), gMetal.stage,
+             unsigned(gMetal.kext), gMetal.waitMs, unsigned(gMetal.status), gMetal.registered,
+             (unsigned long long)(elapsedNs / NSEC_PER_MSEC));
+    IOLog("[iceland-gpu] metal-boot %s\n", line);
+    if (auto *platform = IOService::getPlatform())
+        platform->setProperty("IcelandMetalBoot", line);
 }
 
 void logSummary(const ig_result &r, unsigned have) {
@@ -1636,6 +1670,7 @@ void logSummary(const ig_result &r, unsigned have) {
 }
 
 void gpuThread(void *argument, wait_result_t) {
+    const uint64_t start = mach_absolute_time();
     unsigned mode = static_cast<unsigned>(reinterpret_cast<uintptr_t>(argument)), delay = 0;
     if (PE_parse_boot_argn("iceland-gpu-delay", &delay, sizeof delay) && delay && delay <= 600) IOSleep(delay * 1000);
     unsigned have = mapWindows(gWindows, IG_WINDOWS);
@@ -1652,9 +1687,12 @@ void gpuThread(void *argument, wait_result_t) {
     logSummary(result, have);
     if (mode == 11) {
         unsigned metal = 0;
-        if (PE_parse_boot_argn("gpu-metal", &metal, sizeof metal) && metal == 1 && gM10.step >= 8) {
+        if (PE_parse_boot_argn("gpu-metal", &metal, sizeof metal) && metal == 1) {
+            if (gM10.step >= 8) publishMetal();
+            else gMetal.status = kIOReturnNotReady;
+            recordMetalBoot(start);
+            if (!gMetal.registered) return;
             auto opdPuts = [](const char *s) { while (*s) opd2513_log_putc(*s++); };
-            publishMetal();
             // Enable GMU AO GPU busy counter so we can report real GPU utilization % even when DCVS is off.
             gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_AO_GPU_CX_BUSY_MASK), 0xff000000u);
             {
@@ -1729,6 +1767,16 @@ extern "C" void iceland_gpu_display_latched(uint64_t latchAbs, uint32_t waitUs) 
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(latchAbs, &ns);
     gDisplayFeedback.publish(ns / 1000, waitUs);
+    __atomic_fetch_add(&gPanelFlips, 1u, __ATOMIC_RELAXED);
+}
+
+// One registry property holds count and sampling time together, updated by
+// the existing power poller. No registry work on the display work loop.
+extern "C" uint64_t iceland_gpu_panel_sample(void) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return (uint64_t(uint32_t(ns / NSEC_PER_MSEC)) << 32) |
+           __atomic_load_n(&gPanelFlips, __ATOMIC_RELAXED);
 }
 
 // Keep the v1 two-word policy ABI intact for older power components.
@@ -1805,6 +1853,12 @@ extern "C" void iceland_adreno840_probe(void) {
     if (mode < 1 || mode > 11) return;
     IOLog("iceland-gpu: starting Adreno 840 bring-up (mode=%u, gpu-metal=%u)\n", mode, hasMetal ? 1u : 0u);
     thread_t thread = nullptr;
-    if (kernel_thread_start(gpuThread, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &thread) == KERN_SUCCESS)
+    const uint64_t start = mach_absolute_time();
+    const kern_return_t rc = kernel_thread_start(gpuThread, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &thread);
+    if (rc == KERN_SUCCESS) {
         thread_deallocate(thread);
+    } else if (mode == 11 && hasMetal) {
+        gMetal.status = rc;
+        recordMetalBoot(start);
+    }
 }

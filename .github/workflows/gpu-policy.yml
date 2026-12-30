@@ -8,8 +8,16 @@ on:
       - 'package/dp/NativeLegacyDisplay.cpp'
       - 'package/power/**'
       - 'tools/PadMonitor/**'
+      - 'tools/PadFpsHud/**'
+      - 'tools/OpdTouchKeyboard/**'
+      - 'package/touch/IcelandTouchProbe.cpp'
+      - 'package/build-iceland-adreno840.py'
+      - 'configs/iceland_macos_defconfig'
+      - 'patches/xnu-12377/iceland-vm16k.patch'
+      - 'patches/xnu-12377/series'
       - 'tools/PadAudio/PadAudioConfig.h'
       - 'tests/*PolicyTest.cpp'
+      - 'tests/DcvsLoopTest.cpp'
       - 'tests/RuntimeStageTest.py'
       - 'scripts/build-opd2513-runtime.py'
       - 'scripts/test-gpu-policy.sh'
@@ -32,5 +40,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Exercise CPU and GPU policies and cross-compile PadMonitor on macOS
+      - name: Test CPU, GPU, OSK and Metal policies and build both monitors on macOS
         run: bash scripts/test-gpu-policy.sh

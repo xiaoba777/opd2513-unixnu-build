@@ -423,6 +423,7 @@ static Keyboard *keyboard;
     self = [super initWithFrame:frame];
     fingers = [NSMutableDictionary new];
     self.wantsLayer = YES;
+    self.clipsToBounds = YES;
     KeyTouches *touches = [[KeyTouches alloc] initWithTarget:nil action:nil];
     touches.allowedTouchTypes = NSTouchTypeMaskDirect;
     [self addGestureRecognizer:touches];
@@ -479,6 +480,8 @@ static Keyboard *keyboard;
 }
 
 - (void)drawRect:(NSRect)dirty {
+    dirty = NSIntersectionRect(dirty, self.bounds);
+    if (NSIsEmptyRect(dirty)) return;
     const float width = (float)self.bounds.size.width, height = (float)self.bounds.size.height;
     const CGFloat unit = height / kTouchRows;
     [NSColor.unemphasizedSelectedContentBackgroundColor setFill];
@@ -552,6 +555,7 @@ typedef struct {
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     self.wantsLayer = YES;
+    self.clipsToBounds = YES;
     BarTouches *touches = [[BarTouches alloc] initWithTarget:nil action:nil];
     touches.allowedTouchTypes = NSTouchTypeMaskDirect;
     [self addGestureRecognizer:touches];
@@ -733,6 +737,8 @@ typedef struct {
 }
 
 - (void)drawRect:(NSRect)dirty {
+    dirty = NSIntersectionRect(dirty, self.bounds);
+    if (NSIsEmptyRect(dirty)) return;
     [NSColor.windowBackgroundColor setFill];
     NSRectFill(dirty);
 
@@ -1537,10 +1543,12 @@ static int printLayout(void) {
     for (unsigned i = 0; i < found; ++i) {
         const TouchPart part = found == 1 ? kTouchWhole : at[i].origin.x < at[1 - i].origin.x ? kTouchLeftHalf : kTouchRightHalf;
         printf("keyboard %g %g %g %g\n", at[i].origin.x, at[i].origin.y, at[i].size.width, at[i].size.height);
+        const CGFloat keyH = at[i].size.height > kBarHeight ? (at[i].size.height - kBarHeight) : at[i].size.height;
+        const CGFloat keyTop = at[i].origin.y + (at[i].size.height > kBarHeight ? kBarHeight : 0.0);
         for (unsigned key = 0; key < kTouchKeyCount; ++key) {
-            const TouchRect r = touch_rect(key, part, (float)at[i].size.width, (float)at[i].size.height);
+            const TouchRect r = touch_rect(key, part, (float)at[i].size.width, (float)keyH);
             if (!r.w) continue;
-            printf("key %#x %.1f %.1f %s %s\n", kTouchKeys[key].usage, at[i].origin.x + r.x + r.w / 2, at[i].origin.y + r.y + r.h / 2,
+            printf("key %#x %.1f %.1f %s %s\n", kTouchKeys[key].usage, at[i].origin.x + r.x + r.w / 2, keyTop + r.y + r.h / 2,
                    [plain[key] UTF8String], [shifted[key] UTF8String]);
         }
     }

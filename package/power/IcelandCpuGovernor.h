@@ -17,7 +17,6 @@ constexpr uint32_t kUtilOne = 1u << 20;   // thread utilisation 1.0
 constexpr uint32_t kSlotOne = 1u << 10;   // per-core snapshot 1.0
 
 constexpr uint32_t kMaxOpps = 64u;
-constexpr uint32_t kRateLimitMs = 4u;
 constexpr uint32_t kUpRateLimitMs = 1u;
 constexpr uint32_t kDownRateLimitBalMs = 28u;
 constexpr uint32_t kDownRateLimitLpmMs = 12u;
@@ -379,7 +378,8 @@ struct SchedutilDomain {
 
   bool shouldUpdate(uint64_t now, bool rising = true) const {
     const uint64_t prev = __atomic_load_n(&lastUpdate, __ATOMIC_ACQUIRE);
-    const uint64_t limit = (!rising && downRateLimitAbs) ? downRateLimitAbs : rateLimitAbs;
+    const uint64_t downLimit = rising ? 0 : __atomic_load_n(&downRateLimitAbs, __ATOMIC_ACQUIRE);
+    const uint64_t limit = downLimit ? downLimit : rateLimitAbs;
     return !prev || (now >= prev && now - prev >= limit);
   }
 

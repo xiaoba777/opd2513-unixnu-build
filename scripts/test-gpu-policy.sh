@@ -3,9 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tempdir="$(mktemp -d "${TMPDIR:-/tmp}/opd2513-policy.XXXXXXXX")"
-trap 'rm -f "$tempdir/CpuPolicyTest" "$tempdir/GpuPolicyTest" "$tempdir/OskPolicyTest" "$tempdir/PadMonitor"; rmdir "$tempdir"' EXIT
+cleanup_policy_tests() {
+    rm -f "$tempdir/DcvsLoopTest" "$tempdir/dcvs-loop.inc" "$tempdir/IcelandHfi.o" \
+        "$tempdir/CpuPolicyTest" "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
+        "$tempdir/OskPolicyTest" "$tempdir/PadMonitor" "$tempdir/PadFpsHud"
+    rmdir "$tempdir"
+}
+trap cleanup_policy_tests EXIT
 
-for suite in CpuPolicyTest GpuPolicyTest OskPolicyTest; do
+for suite in CpuPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
         "tests/$suite.cpp" -o "$tempdir/$suite"
     "$tempdir/$suite"
@@ -14,9 +20,27 @@ done
 python3 tests/RuntimeStageTest.py
 
 if [[ "$(uname -s)" == Darwin ]]; then
+    # XNU uses Darwin weak_import symbols. Exercise the real vote loop here.
+    gpu=package/adreno840
+    sed -n '/^static uint32_t gDcvsLevel,/,/^static void gpuDcvsStart()/{
+        /^static void gpuDcvsStart()/!p
+    }
+    /^extern "C" void iceland_gpu_display_latched(/,/^extern "C" void iceland_gpu_sleep(/{
+        /^extern "C" void iceland_gpu_sleep(/!p
+    }' "$gpu/IcelandGpuPower.cpp" > "$tempdir/dcvs-loop.inc"
+    xcrun clang -O2 -c "$gpu/IcelandHfi.c" -o "$tempdir/IcelandHfi.o"
+    xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
+        -I"$gpu" -I"$tempdir" tests/DcvsLoopTest.cpp "$tempdir/IcelandHfi.o" -o "$tempdir/DcvsLoopTest"
+    for scenario in light sparse idle heavy touch; do
+        "$tempdir/DcvsLoopTest" "$scenario"
+    done
+
     xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Os -fobjc-arc \
         -Werror=format tools/PadMonitor/main.m -Itools/PadAudio \
         -framework Cocoa -framework IOKit -framework CoreGraphics -framework CoreAudio \
         -framework QuartzCore -o "$tempdir/PadMonitor"
-    echo 'PadMonitor arm64 build passed'
+    xcrun clang -arch arm64 -mmacosx-version-min=15.0 -Os -fobjc-arc \
+        -Werror=format tools/PadFpsHud/main.m -framework Cocoa -framework IOKit \
+        -framework QuartzCore -o "$tempdir/PadFpsHud"
+    echo 'PadMonitor and PadFpsHud arm64 builds passed'
 fi

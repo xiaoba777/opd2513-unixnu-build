@@ -21,8 +21,11 @@ inline uint32_t refreshRate(uint32_t live, uint32_t boot) {
 
 // At most one panel interval while actively presenting. Preserve the longer
 // idle timers and wake-on-submit/interaction paths when the display is quiet.
-inline uint32_t pollMs(uint32_t mode, bool idle, uint32_t hz, bool presenting) {
-    if (idle) return mode == 0 ? 60u : (mode == 1 ? 16u : 24u);
+inline uint32_t pollMs(uint32_t mode, bool idle, uint32_t hz, bool presenting,
+                       uint64_t idleUs = 160000) {
+    // Lowering the clock after sparse work need not slow the next sample.
+    if (idle && (mode != 1 || idleUs >= 160000))
+        return mode == 0 ? 60u : (mode == 1 ? 16u : 24u);
     const uint32_t normal = mode == 0 ? 16u : (mode == 1 ? 10u : 8u);
     const uint32_t period = 1000u / refreshRate(hz, 0);
     return presenting && period < normal ? period : normal;

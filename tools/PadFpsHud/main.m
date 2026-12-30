@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Zero-injection external floating FPS & SoC HUD for OnePlus Pad 3 Pro (macOS 27.3).
-// Reads real hardware display swaps from IOMobileFramebufferLegacy ("IOMFB Debug Info" -> "Swap Queue" -> "swapId")
+// Reads confirmed panel flips from IOPMPowerSource, with legacy IOMFB swapId fallback,
 // and live GPU/CPU/Power telemetry from IOPMPowerSource without injecting into any game process.
 #import <Cocoa/Cocoa.h>
 #import <IOKit/IOKitLib.h>
@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include "HudPolicy.h"
 
 // Read live uncapped render FPS from /tmp/mc_real_fps.log if updated within the last 2s.
 static BOOL readLiveAppFps(double *outFps, double *outFrameMs) {
@@ -37,7 +38,7 @@ static BOOL readLiveAppFps(double *outFps, double *outFrameMs) {
             const char *fpos = strstr(p, "fps=");
             if (fpos) {
                 double f = strtod(fpos + 4, NULL);
-                if (f > 0.0) {
+                if (isfinite(f) && f > 0.0 && f < 100000.0) {
                     if (outFps) *outFps = f;
                     if (outFrameMs) {
                         const char *mpos = strstr(p, "frame_ms=");
@@ -69,10 +70,14 @@ static int32_t dictS32(NSDictionary *d, NSString *k, int32_t def) {
 }
 
 // Read current IOMFB hardware swapId and physical swap resolution from the primary built-in display (width >= 2000).
-static BOOL readIomfbSwapInfo(io_service_t iomfbSvc, uint64_t *outSwapId, uint32_t *outDispW, uint32_t *outDispH) {
-    if (!iomfbSvc || !outSwapId) return NO;
-    CFTypeRef prop = IORegistryEntryCreateCFProperty(iomfbSvc, CFSTR("IOMFB Debug Info"), kCFAllocatorDefault, 0);
-    if (!prop) return NO;
+static BOOL readIomfbSwapInfo(io_service_t *iomfbSvc, uint64_t *outSwapId, uint32_t *outDispW, uint32_t *outDispH) {
+    if (!*iomfbSvc || !outSwapId) return NO;
+    CFTypeRef prop = IORegistryEntryCreateCFProperty(*iomfbSvc, CFSTR("IOMFB Debug Info"), kCFAllocatorDefault, 0);
+    if (!prop) {
+        IOObjectRelease(*iomfbSvc);
+        *iomfbSvc = 0;
+        return NO;
+    }
     BOOL ok = NO;
     if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
         NSDictionary *info = (__bridge NSDictionary *)prop;
@@ -338,16 +343,27 @@ typedef struct {
     double cpuTempC;
     double watts;
     BOOL valid;
+    BOOL hasPanel;
+    uint64_t panelSample;
 } SocTelemetry;
 
-static SocTelemetry readSocTelemetry(io_service_t pwrSvc) {
+static SocTelemetry readSocTelemetry(io_service_t pwrSvc, BOOL details) {
     SocTelemetry t = {0};
     if (!pwrSvc) return t;
+    if (!details) {
+        id sample = CFBridgingRelease(IORegistryEntryCreateCFProperty(
+            pwrSvc, CFSTR("GpuPanelFlipSample"), kCFAllocatorDefault, 0));
+        t.hasPanel = [sample isKindOfClass:[NSNumber class]];
+        if (t.hasPanel) t.panelSample = [sample unsignedLongLongValue];
+        return t;
+    }
     CFMutableDictionaryRef cfProps = NULL;
     if (IORegistryEntryCreateCFProperties(pwrSvc, &cfProps, kCFAllocatorDefault, 0) != KERN_SUCCESS || !cfProps) {
         return t;
     }
     NSDictionary *p = (__bridge_transfer NSDictionary *)cfProps;
+    t.hasPanel = [p[@"GpuPanelFlipSample"] isKindOfClass:[NSNumber class]];
+    if (t.hasPanel) t.panelSample = [p[@"GpuPanelFlipSample"] unsignedLongLongValue];
     t.gpuMHz = dictU32(p, @"GpuMHz", 0);
     t.gpuBusyPct = dictU32(p, @"GpuBusyPct", 0);
     int32_t gTemp = dictS32(p, @"GpuTempDeciC", -1000);
@@ -389,6 +405,7 @@ static NSColor *fpsColor(double fps) {
 }
 
 - (void)pushFps:(double)fps {
+    if (fps == 0.0 && _count && _samples[_count - 1] == 0.0) return;
     if (_count < 44) {
         _samples[_count++] = fps;
     } else {
@@ -485,6 +502,10 @@ typedef struct {
     uint64_t swapId;
 } SwapSample;
 
+static void setLabel(NSTextField *field, NSString *text) {
+    if (![field.stringValue isEqualToString:text]) field.stringValue = text;
+}
+
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @property (strong) FpsHudPanel *panel;
 @property (strong) FpsHudContentView *hudView;
@@ -504,6 +525,12 @@ typedef struct {
     io_service_t _iomfbSvc;
     io_service_t _pwrSvc;
     SwapSample _ring[32];
+    HudPanelRate _panelRate;
+    unsigned _misses;
+    double _nextLegacyCheck;
+    unsigned _lastSource;
+    NSTimer *_uiTimer;
+    double _nextDetails;
     int _ringCount;
     double _lastNewSwapTime;
     uint64_t _lastSwapId;
@@ -521,40 +548,37 @@ typedef struct {
     (void)note;
     _dispW = 3392;
     _dispH = 2400;
-    _iomfbSvc = findPrimaryIomfbService();
-    _pwrSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMPowerSource"));
-    if (!_pwrSvc) _pwrSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
 
     [self buildStatusBar];
     [self buildHudPanel];
     [self resetPosition];
     [self.panel orderFrontRegardless];
 
-    // Adaptive low-CPU IOKit swapId sampler (~3 Hz when active -> <2% CPU, retries once in 12ms on empty Swap Queue)
-    [self scheduleNextSwapSample:0.05];
-    // UI + SoC telemetry refresh (2 Hz -> negligible redraw overhead)
-    [NSTimer scheduledTimerWithTimeInterval:0.50 target:self selector:@selector(refreshUiTick:) userInfo:nil repeats:YES];
+    [self startUiTimer];
 }
 
-- (void)scheduleNextSwapSample:(double)delaySec {
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf sampleSwapAdaptive];
-    });
+- (void)startUiTimer {
+    [_uiTimer invalidate];
+    _uiTimer = [NSTimer scheduledTimerWithTimeInterval:self.panel.isVisible ? 0.50 : 1.0
+                                              target:self selector:@selector(refreshUiTick:) userInfo:nil repeats:YES];
+    _uiTimer.tolerance = 0.08;
+    [_uiTimer fire];
 }
 
-- (void)sampleSwapAdaptive {
+- (void)sampleLegacySwap:(double)now {
+    if (now < _nextLegacyCheck) return;
     if (!_iomfbSvc) _iomfbSvc = findPrimaryIomfbService();
     uint64_t sid = 0;
     uint32_t dw = _dispW, dh = _dispH;
-    BOOL got = readIomfbSwapInfo(_iomfbSvc, &sid, &dw, &dh);
+    BOOL got = readIomfbSwapInfo(&_iomfbSvc, &sid, &dw, &dh);
     if (dw > 0 && dh > 0) {
         _dispW = dw;
         _dispH = dh;
     }
-    double now = monoNowSec();
-    if (got) {
-        if (!_hasSwap || sid < _lastSwapId) {
+    const BOOL advanced = got && (!_hasSwap || sid != _lastSwapId);
+    _nextLegacyCheck = now + hudLegacyDelay(&_misses, advanced);
+    if (advanced) {
+        if (!_hasSwap || sid < _lastSwapId || now - _lastNewSwapTime > 1.6) {
             _hasSwap = YES;
             _lastSwapId = sid;
             _lastNewSwapTime = now;
@@ -570,22 +594,12 @@ typedef struct {
                 _ring[31] = (SwapSample){now, sid};
             }
         }
-        [self scheduleNextSwapSample:0.30];
-    } else {
-        // Short 3-try 8ms burst to catch an in-flight VSync swap even right after waking from idle; then sleep 0.35s.
-        static int missStreak = 0;
-        if (missStreak < 3) {
-            missStreak++;
-            [self scheduleNextSwapSample:0.008];
-        } else {
-            missStreak = 0;
-            [self scheduleNextSwapSample:0.35];
-        }
     }
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {
     (void)note;
+    [_uiTimer invalidate];
     if (_iomfbSvc) { IOObjectRelease(_iomfbSvc); _iomfbSvc = 0; }
     if (_pwrSvc) { IOObjectRelease(_pwrSvc); _pwrSvc = 0; }
 }
@@ -719,7 +733,9 @@ typedef struct {
     } else {
         [self.panel orderFrontRegardless];
         self.toggleHudItem.title = @"隐藏浮窗";
+        _lastResCheckTime = _nextDetails = 0;
     }
+    [self startUiTimer];
 }
 
 - (void)toggleClickThrough:(id)sender {
@@ -734,16 +750,38 @@ typedef struct {
     _compact = !_compact;
     self.compactItem.state = _compact ? NSControlStateValueOn : NSControlStateValueOff;
     [self applyLayout];
+    _nextDetails = 0;
+    [_uiTimer fire];
 }
 
 - (void)refreshUiTick:(NSTimer *)timer {
     (void)timer;
-    double now = monoNowSec();
-    double fps = 0.0;
-    double liveMs = 0.0;
+    BOOL visible = self.panel.isVisible;
+    if (!_pwrSvc) {
+        _pwrSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMPowerSource"));
+        if (!_pwrSvc) _pwrSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
+    }
+    double fps = 0.0, liveMs = 0.0;
     BOOL useLiveAppFps = readLiveAppFps(&fps, &liveMs);
+    BOOL details = visible && !_compact && monoNowSec() >= _nextDetails;
+    SocTelemetry soc = readSocTelemetry(_pwrSvc, details);
+    double now = monoNowSec();
+    unsigned source = useLiveAppFps ? 1 : 0;
+    if (details && !soc.valid && _pwrSvc) {
+        IOObjectRelease(_pwrSvc);
+        _pwrSvc = 0;
+    }
+    if (soc.hasPanel) {
+        BOOL valid = hudReadPanelRate(&_panelRate, soc.panelSample, (uint32_t)(uint64_t)(now * 1000.0));
+        if (!useLiveAppFps && valid) { fps = _panelRate.fps; source = 2; }
+        if (_panelRate.primed) _hasSwap = NO;
+        else soc.hasPanel = NO; // stale kernel sample
+    }
+    if (!soc.hasPanel && !useLiveAppFps) {
+        [self sampleLegacySwap:now];
+    }
 
-    if (!useLiveAppFps && _hasSwap && _ringCount >= 2 && (now - _lastNewSwapTime) < 1.6) {
+    if (!soc.hasPanel && !useLiveAppFps && _hasSwap && _ringCount >= 2 && (now - _lastNewSwapTime) < 1.6) {
         // Pick oldest sample within ~1.2s window (at least 0.35s span for stability)
         SwapSample latest = _ring[_ringCount - 1];
         SwapSample base = _ring[0];
@@ -755,35 +793,44 @@ typedef struct {
         double dt = latest.t - base.t;
         if (dt >= 0.15 && latest.swapId >= base.swapId) {
             fps = (double)(latest.swapId - base.swapId) / dt;
+            if (fps <= 160.0) source = 3;
+            else fps = 0.0;
         }
     }
 
-    // Smooth lightly so numbers don't flicker wildly
+    if (source != _lastSource || !self.statusItem.button.toolTip) {
+        _displayFps = 0.0;
+        _lastSource = source;
+        setLabel(self.unitLabel, source == 1 ? @"应用" : (source == 2 ? @"内屏" : (source == 3 ? @"交换" : @"FPS")));
+        self.statusItem.button.toolTip = source == 1 ? @"应用渲染帧率" :
+            (source == 2 ? @"内屏确认翻页率" : (source == 3 ? @"显示交换率" : @"等待有效帧数据"));
+    }
     if (fps <= 0.1) _displayFps = 0.0;
     else if (_displayFps <= 0.1) _displayFps = fps;
     else _displayFps = _displayFps * 0.35 + fps * 0.65;
 
-    int fpsInt = (int)llround(_displayFps);
-    NSColor *col = fpsColor(_displayFps);
-    self.fpsLabel.stringValue = [NSString stringWithFormat:@"%d", fpsInt];
-    self.fpsLabel.textColor = col;
-    if (useLiveAppFps && liveMs > 0.0) {
-        self.msLabel.stringValue = [NSString stringWithFormat:@"%.2fms", liveMs];
-    } else {
-        self.msLabel.stringValue = (_displayFps >= 1.0)
-            ? [NSString stringWithFormat:@"%.1fms", 1000.0 / _displayFps]
-            : @"-- ms";
-    }
-    self.statusItem.button.title = [NSString stringWithFormat:@"FPS %d", fpsInt];
-    [self.sparkline pushFps:_displayFps];
+    NSString *value = source ? [NSString stringWithFormat:@"%d", (int)llround(_displayFps)] : @"--";
+    NSString *title = [@"FPS " stringByAppendingString:value];
+    if (![self.statusItem.button.title isEqualToString:title]) self.statusItem.button.title = title;
+    if (!visible) return;
 
-    if (_lastResCheckTime <= 0.0 || (now - _lastResCheckTime) >= 2.0) {
+    setLabel(self.fpsLabel, value);
+    NSColor *color = fpsColor(_displayFps);
+    if (![self.fpsLabel.textColor isEqual:color]) self.fpsLabel.textColor = color;
+    NSString *ms = (useLiveAppFps && liveMs > 0.0 && isfinite(liveMs))
+        ? [NSString stringWithFormat:@"%.2fms", liveMs]
+        : (_displayFps >= 1.0 ? [NSString stringWithFormat:@"%.1fms", 1000.0 / _displayFps] : @"-- ms");
+    setLabel(self.msLabel, ms);
+    if (!_compact && source) [self.sparkline pushFps:_displayFps];
+
+    if (_lastResCheckTime <= 0.0 || (now - _lastResCheckTime) >= (fps < 5.0 ? 5.0 : 2.0)) {
         _lastResCheckTime = now;
         _resInfo = readActiveResolution(_dispW, _dispH);
     }
 
+    NSString *resolution;
     if (_compact) {
-        self.resLabel.stringValue = [NSString stringWithFormat:@"%u×%u", _resInfo.renderW, _resInfo.renderH];
+        resolution = [NSString stringWithFormat:@"%u×%u", _resInfo.renderW, _resInfo.renderH];
     } else if (_resInfo.isGame) {
         NSString *tier = nil;
         if (_resInfo.mobileResTier == 0) tier = @"低";
@@ -792,21 +839,22 @@ typedef struct {
         else if (_resInfo.mobileResTier >= 3) tier = @"极高";
         if (tier) {
             NSString *tag = _resInfo.metalFx ? [tier stringByAppendingString:@"/MFX"] : tier;
-            self.resLabel.stringValue = [NSString stringWithFormat:@"窗 %u×%u (%@) · 屏 %u×%u",
+            resolution = [NSString stringWithFormat:@"窗 %u×%u (%@) · 屏 %u×%u",
                                          _resInfo.renderW, _resInfo.renderH, tag, _dispW, _dispH];
         } else {
-            self.resLabel.stringValue = [NSString stringWithFormat:@"窗 %u×%u · 屏 %u×%u",
+            resolution = [NSString stringWithFormat:@"窗 %u×%u · 屏 %u×%u",
                                          _resInfo.renderW, _resInfo.renderH, _dispW, _dispH];
         }
     } else {
-        self.resLabel.stringValue = [NSString stringWithFormat:@"窗口 %u×%u · 屏 %u×%u",
+        resolution = [NSString stringWithFormat:@"窗口 %u×%u · 屏 %u×%u",
                                      _resInfo.renderW, _resInfo.renderH, _dispW, _dispH];
     }
 
-    SocTelemetry soc = readSocTelemetry(_pwrSvc);
+    setLabel(self.resLabel, resolution);
     if (soc.valid) {
-        self.subLabel.stringValue = [NSString stringWithFormat:@"GPU %uM %u%% %.0f° · CPU %.0f° · %.1fW",
-                                     soc.gpuMHz, soc.gpuBusyPct, soc.gpuTempC, soc.cpuTempC, soc.watts];
+        _nextDetails = now + (fps < 5.0 ? 1.8 : 0.0);
+        setLabel(self.subLabel, [NSString stringWithFormat:@"GPU %uM %u%% %.0f° · CPU %.0f° · %.1fW",
+                                     soc.gpuMHz, soc.gpuBusyPct, soc.gpuTempC, soc.cpuTempC, soc.watts]);
     }
 }
 @end

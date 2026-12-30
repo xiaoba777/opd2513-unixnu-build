@@ -38,7 +38,10 @@ public:
     bool interactive() const { return streak_ >= 3; }
     bool display(uint64_t sample, uint64_t nowUs, uint32_t hz) {
         if (hz != hz_) reset(lastSample_, hz);
-        if (!presenting(nowUs)) streak_ = 0;
+        if (!presenting(nowUs)) {
+            streak_ = 0;
+            fencePressure_ = false;
+        }
         if (!sample || sample == lastSample_) return false;
         const uint64_t latchUs = sample >> 16;
         if (latchUs > nowUs) return false; // publication raced the clock read
@@ -61,6 +64,28 @@ public:
         return true;
     }
 
+    // DCVS may poll dozens of times between sparse active samples. Do not
+    // let one old peak stay in the max filter until six more jobs arrive.
+    // Leave interactive, pending and fence-limited work on the normal path.
+    bool balancedQuiet(uint64_t nowUs, uint32_t mode, bool input, bool pending,
+                       uint32_t busyPermille, uint32_t smoothedPct) {
+        if (mode != 1 || input || pending || interactive() || fencePressure_ ||
+            busyPermille > 120) {
+            quiet_ = false;
+            quietSinceUs_ = 0;
+            return false;
+        }
+        if (!quietSinceUs_ || nowUs < quietSinceUs_) quietSinceUs_ = nowUs;
+        // Let the EWMA decay during the same interval as the raw counter.
+        if (nowUs - quietSinceUs_ < 80000 || smoothedPct > 15) return false;
+        // Drop stale peak votes once, without rearming the resume boost.
+        if (!quiet_) {
+            for (uint32_t &value : asks_) value = 0;
+            quiet_ = true;
+        }
+        return true;
+    }
+
     uint32_t window(uint64_t nowUs, uint32_t khz, uint32_t busyPermille) {
         const bool shown = presenting(nowUs);
         const uint32_t target = shown ? BusyTarget : BusyAlone;
@@ -73,7 +98,7 @@ public:
         uint32_t most = 0;
         for (uint32_t value : asks_) if (value > most) most = value;
         // Consume resume exactly once, after calculating the first active vote.
-        if (resuming_ && most < ResumeKhz) most = ResumeKhz;
+        if (resuming_ && !quiet_ && most < ResumeKhz) most = ResumeKhz;
         resuming_ = false;
         return most;
     }
@@ -87,8 +112,8 @@ public:
 
 private:
     uint32_t asks_[Windows] = {};
-    uint64_t lastSample_ = 0, lastUs_ = 0;
+    uint64_t lastSample_ = 0, lastUs_ = 0, quietSinceUs_ = 0;
     uint32_t hz_ = 0, next_ = 0, streak_ = 0;
-    bool resuming_ = false, fencePressure_ = false;
+    bool resuming_ = false, fencePressure_ = false, quiet_ = false;
 };
 #endif

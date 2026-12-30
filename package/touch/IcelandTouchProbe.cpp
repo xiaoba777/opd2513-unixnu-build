@@ -451,12 +451,11 @@ void touchWorker(void *arg, wait_result_t) {
                 }
                 cnt = 0u;
             } else if (cnt > 0u || prevCount > 0u) {
-                if (cnt > 0u && &iceland_input_boost) iceland_input_boost(450u);
                 const uint64_t nowUs = touchNowUs();
                 // Always emit down / up / finger-count transitions immediately (0 ms delay).
                 // For continuous MOVE frames, deduplicate identical sub-pixel coordinates (<= 0.2 px)
-                // and pace to 1 report per 120 Hz display frame (default 8 ms) so macOS 27.3
-                // BKHIDDirectTouchEventProcessor / Gestures.framework never starves WindowServer.
+                // and only renew boost on accepted motion. A stationary finger
+                // must not keep the CPU and GPU elevated indefinitely.
                 bool shouldPub = (cnt != prevCount);
                 if (!shouldPub && cnt > 0u) {
                     const unsigned ncmp = (cnt <= NVT_MAX_FINGERS) ? cnt : NVT_MAX_FINGERS;
@@ -477,6 +476,7 @@ void touchWorker(void *arg, wait_result_t) {
                     }
                 }
                 if (shouldPub) {
+                    if (cnt > 0u && &iceland_input_boost) iceland_input_boost(450u);
                     uint32_t hx = 0, hy = 0;
                     publishFingers(fingers, cnt, rotMode, flipMask, &hx, &hy);
                     lastPubUs = nowUs;

@@ -115,6 +115,15 @@ fi
 
 /bin/ls -la /Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Contents/MacOS/ShengAudio 2>&1 || true
 /bin/ls -la "/Library/Input Methods/OpdTouchKeyboard.app/Contents/MacOS/OpdTouchKeyboard" /private/var/ngpu/bin/opd2513-osk 2>&1 || true
+# Only collect the OPD2513 result, never a registry dump. This runs after
+# staging and does not start or restart WindowServer. Older kernels lack it.
+for attempt in 1 2 3 4 5; do
+    metal=$(/usr/sbin/ioreg -r -k IcelandMetalBoot -d 1 -w0 -l 2>/dev/null |
+        /usr/bin/awk -F'"' '$2 == "IcelandMetalBoot" {print $4; exit}')
+    [ -z "$metal" ] || break
+    [ "$attempt" = 5 ] || /bin/sleep 1
+done
+echo "[iceland-gpu] metal-boot ${metal:-unavailable}"
 echo "=== opd2513-stage done ==="
 exit 0
 """

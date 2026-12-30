@@ -53,6 +53,7 @@ int iceland_battmgr_is_pd_svooc(void);
 int32_t iceland_battery_temp_deci(void);
 void iceland_battmgr_prepare_sleep_fastcharge(void);
 void iceland_cpu_telemetry(uint32_t out[8]) __attribute__((weak_import));
+uint64_t iceland_gpu_panel_sample(void) __attribute__((weak_import));
 uint64_t iceland_gpu_limit_status(void) __attribute__((weak_import));
 void iceland_gpu_policy_telemetry(uint32_t out[2]) __attribute__((weak_import));
 void iceland_gpu_telemetry(uint32_t out[6]) __attribute__((weak_import));
@@ -1243,6 +1244,9 @@ public:
             iceland_gpu_policy_telemetry(policy);
             putU32("GpuCapMHz",  policy[0]);
             putU32("GpuPanelHz", policy[1]);
+        }
+        if (&iceland_gpu_panel_sample) {
+            setProperty("GpuPanelFlipSample", (unsigned long long)iceland_gpu_panel_sample(), 64);
         }
         if (&iceland_gpu_limit_status) {
             const uint64_t status = iceland_gpu_limit_status();

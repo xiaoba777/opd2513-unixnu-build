@@ -23,4 +23,25 @@ if stack_patch.is_file():
         f'Expected unixnu_kernel_stack_shift = 31 in {stack_patch}'
     )
 
-print('Runtime stage script syntax and critical invariants passed')
+# Exercise only the log extraction fragment, with ioreg and sleep mocked out.
+fragment = stage[stage.index('for attempt in 1 2 3 4 5;'):stage.index('echo "=== opd2513-stage done')]
+fragment = fragment.replace('/usr/sbin/ioreg', 'mock_ioreg').replace('/bin/sleep 1', 'echo wait')
+for ready in (1, 3, 6):
+    mock = f'''mock_ioreg() {{
+    echo '  | "OtherKey" = "ignore"'
+    if [ "$attempt" -ge {ready} ]; then
+        echo '  | "IcelandMetalBoot" = "page=16384 stage=5 status=0x0 registered=1"'
+    fi
+}}
+'''
+    result = subprocess.check_output(['/bin/sh', '-eu'], input=mock + fragment, text=True)
+    assert result.count('wait\n') == min(ready - 1, 4)
+    assert 'ignore' not in result
+    expected = 'page=16384 stage=5 status=0x0 registered=1' if ready <= 5 else 'unavailable'
+    assert result.splitlines()[-1] == '[iceland-gpu] metal-boot ' + expected
+
+series = Path('patches/xnu-12377/series').read_text().splitlines()
+assert 'iceland-vm16k.patch' in series
+assert '-DICELAND_VM16K=1' in Path('configs/iceland_macos_defconfig').read_text()
+assert "a840_dir / 'IcelandAdrenoCpu.cpp'" in Path('package/build-iceland-adreno840.py').read_text()
+print('Runtime stage script syntax, metal-boot snapshot, VM16K wiring, and critical invariants passed')
