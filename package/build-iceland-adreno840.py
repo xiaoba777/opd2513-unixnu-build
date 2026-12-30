@@ -308,7 +308,7 @@ def main():
 
     # 3. Compile upstream UniXNU Adreno740 runtime + A8XX overrides + IcelandGpuPower
     cpp_sources = [
-        adreno_dir / 'NativeAdrenoCpu.cpp',
+        a840_dir / 'IcelandAdrenoCpu.cpp',
         adreno_dir / 'NativeAdrenoGmuContext.cpp',
         adreno_dir / 'NativeAdrenoGmuMemory.cpp',
         adreno_dir / 'NativeAdrenoMemory.cpp',

@@ -1347,7 +1347,7 @@ static void icelandCoherenceProbe(NativeAdrenoVm *vm) {
     }
     constexpr uint64_t kIova = 0x18000000ULL;
     constexpr size_t kBytes = 4 * 4096;
-    uint8_t *buf = static_cast<uint8_t *>(IOMallocAligned(kBytes, 4096));
+    uint8_t *buf = static_cast<uint8_t *>(IOMallocAligned(kBytes, PAGE_SIZE));
     NativeAdrenoMemory mem;
     uint64_t handle = 0;
     IOReturn st = buf ? mem.importTask(kernel_task, uint64_t(uintptr_t(buf)), kBytes, 40, kBytes) : kIOReturnNoMemory;
