@@ -184,14 +184,39 @@ static inline bool erhai_osk_should_raise_for_tap(ErhaiOskTapContext c) {
         if (c.hitIsText) return true;
         if (c.focusedIsDiscreteText) return c.tapInFocusedRect;
         // AX-opaque app (e.g. Electron/Chromium DeepSeek Harness, Edge, WebView).
+        if (!c.fromFocusChange && c.caretMoved) return true;
         if (c.hasCaretRect) return c.tapNearCaret;
         if (c.tapInWindowChrome) return false;
         if (c.fromFocusChange) return true;
-        return c.caretMoved || c.clientEmpty;
+        return c.clientEmpty;
     }
     if (!c.fallbackWindowOk) return false;
     if (c.fromFocusChange) return true;
     return c.caretMoved || c.clientEmpty;
+}
+
+typedef struct {
+    bool isAutoMode;            // rise.mode == ERHAI_OSK_AUTO
+    bool keyboardUp;            // rise.up
+    bool manualPinned;          // user explicitly opened via menu bar toggle
+    bool tapOnKeyboard;         // tap landed inside visible keyboard panel(s)
+    bool draggedOrScrolled;     // scroll or drag gesture, not a dismiss tap
+    bool hitBlocks;             // AX element at tap has a blocked non-text role
+    bool hitIsText;             // AX element at tap is a text input
+    bool focusedIsDiscreteText; // focused AX element is a discrete text field
+    bool tapInFocusedRect;      // tap is inside expanded focused discrete text field
+    bool tapInFrontApp;         // tap is inside frontmost app / window
+    bool tapInWindowChrome;     // tap landed in window titlebar / toolbar strip
+} ErhaiOskDismissContext;
+
+static inline bool erhai_osk_should_dismiss_for_tap(ErhaiOskDismissContext c) {
+    if (!c.isAutoMode || !c.keyboardUp || c.manualPinned) return false;
+    if (c.tapOnKeyboard || c.draggedOrScrolled) return false;
+    if (c.hitIsText) return false;
+    if (c.hitBlocks) return true;
+    if (!c.tapInFrontApp || c.tapInWindowChrome) return true;
+    if (c.focusedIsDiscreteText && !c.tapInFocusedRect) return true;
+    return false;
 }
 
 enum { ERHAI_OSK_SCALE_COMPACT = 0, ERHAI_OSK_SCALE_MEDIUM = 1, ERHAI_OSK_SCALE_FULL = 2 };

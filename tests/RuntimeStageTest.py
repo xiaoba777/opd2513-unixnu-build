@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check the generated stage script and critical runtime/kernel invariants without executing system commands."""
+import ast
 from pathlib import Path
 import plistlib
 import runpy
@@ -8,10 +9,11 @@ import subprocess
 from unittest.mock import patch
 
 source = Path('scripts/build-opd2513-runtime.py')
+runtime_text = source.read_text(encoding='utf-8')
+module = ast.parse(runtime_text, filename=str(source))
 runtime = runpy.run_path(str(source))
 stage = runtime['STAGE_SCRIPT']
 subprocess.run(['/bin/sh', '-n'], input=stage, text=True, check=True)
-
 
 def must_reject(func, *args):
     try:
@@ -64,8 +66,30 @@ for n in range(len(bundle)):
 assert not validate(struct.pack('<II', 2, 12))
 print('Keyboard TCC, virtual HID, signature page and trust cache checks passed')
 
-for needle in ('opd2513-osk-v2-clean', 'preventHighPerformanceConnections', 'com.apple.modelcatalogd'):
+for needle in ('com.apple.private.tcc.allow', 'kTCCServicePostEvent'):
+    assert needle in runtime_text, f'Missing {needle} in {source}'
+for needle in ('opd2513-osk-v2-clean', 'preventHighPerformanceConnections', 'com.apple.modelcatalogd',
+               'Screen Sharing/Shared Settings', 'com.apple.screensharing.liveactivityextra'):
     assert needle in stage, f'Missing {needle} in STAGE_SCRIPT'
+for needle in ('ScreenSharingLiveActivityAgent', 'com.apple.MediaRemoteUIService', '--background'):
+    assert needle in runtime_text, f'Missing {needle} in {source}'
+assert 'nw_wifi_tx_packet_ex' in Path('package/wifi/IcelandWifiNet.cpp').read_text(encoding='utf-8')
+assert '_nw_wifi_tx_queue_configure' in Path('scripts/build-opd2513-ath12k-wifi.py').read_text(encoding='utf-8')
+
+# Syntax-check the org.unixnu.opd2513-user-cleanup.plist shell snippet as well.
+cleanup_snippet = None
+for node in ast.walk(module):
+    if isinstance(node, ast.Dict):
+        keys = [ast.literal_eval(k) for k in node.keys if isinstance(k, ast.Constant)]
+        if 'Label' in keys and any(
+            isinstance(v, ast.Constant) and v.value == 'org.unixnu.opd2513-user-cleanup'
+            for v in node.values
+        ):
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value == 'ProgramArguments' and isinstance(v, ast.List):
+                    cleanup_snippet = ast.literal_eval(v.elts[2])
+assert cleanup_snippet, 'Missing org.unixnu.opd2513-user-cleanup shell snippet'
+subprocess.run(['/bin/sh', '-n'], input=cleanup_snippet, text=True, check=True)
 
 stack_patch = Path('patches/xnu-12377/iceland-board-ufs-pac.patch')
 if stack_patch.is_file():

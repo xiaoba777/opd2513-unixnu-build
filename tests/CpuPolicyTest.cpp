@@ -71,6 +71,23 @@ static void policyTests() {
         const uint32_t reqIdle = tr.liveKhz(0, 1220, 384000, 3628000);
         assert(reqIdle == 0u);
     }
+    // Verify idle background handoffs (1-2) do not trigger kInteractiveFloorKhz, while 3+ rapid handoffs do.
+    {
+        Tracker tr = {};
+        tr.halfLife = 32;
+        tr.base = 1;
+        ThreadLoad a = {}, b = {};
+        tr.contextSwitch(0, 100, &a, &b, 384000, 3628000, true, 0);
+        assert(tr.coreInteractiveFloorKhz(0, 100) == 0u);
+        tr.contextSwitch(0, 101, &b, &a, 384000, 3628000, true, 0);
+        assert(tr.coreInteractiveFloorKhz(0, 101) == 0u);
+        tr.contextSwitch(0, 102, &a, &b, 384000, 3628000, true, 0);
+        assert(tr.coreInteractiveFloorKhz(0, 102) == kInteractiveFloorKhz);
+        // Idle gap >= halfLife / 4 (8 ms) clears burst floor.
+        tr.contextSwitch(0, 102, &b, nullptr, 384000, 3628000, true, 0);
+        tr.contextSwitch(0, 110, nullptr, &a, 384000, 3628000, true, 0);
+        assert(tr.coreInteractiveFloorKhz(0, 110) == 0u);
+    }
     // Simulated 100 MHz spacing exercises down-rounding independently of hardware tables.
     OppTable dom = {};
     for (unsigned i = 0; i < 40; ++i) dom.levels[dom.count++] = {i, (i + 1) * 100000, 20};

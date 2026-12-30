@@ -504,6 +504,14 @@ const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_l
 // ---- the interface ----
 int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }
 void mbuf_release(void *context) { mbuf_freem(static_cast<mbuf_t>(context)); }
+errno_t wifi_tx_errno(int result) {
+  switch (result) {
+    case -12: return ENOMEM;
+    case -22: return EINVAL;
+    case -105: return ENOBUFS;
+    default: return ENOBUFS;
+  }
+}
 errno_t if_output(ifnet_t, mbuf_t m) {
   size_t length = mbuf_pkthdr_len(m);
   if (length >= 14 && length <= 2000) {
@@ -511,17 +519,21 @@ errno_t if_output(ifnet_t, mbuf_t m) {
     if (mbuf_len(m) >= length) note_frame(static_cast<const uint8_t *>(mbuf_data(m)), length, true);
     else note_packet(m, length, mbuf_read, true);
     // Return ENOBUFS when the TX queue is full so TCP/BSD backs off cleanly instead of aborting uploads.
-    if (nw_wifi_tx_packet(m, length, mbuf_read, mbuf_release)) {
+    int wakeNeeded = 0;
+    const int result = nw_wifi_tx_packet_ex(m, length, mbuf_read, mbuf_release, 0u, &wakeNeeded);
+    if (result) {
       if (gTxRefused++ < 8) log(6, "wifi-net: tx queue full -> ENOBUFS");
       mbuf_freem(m);
-      return ENOBUFS;
+      if (gIf) ifnet_stat_increment_out(gIf, 0, 0, 1);
+      return wifi_tx_errno(result);
     } else {
-      ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0);
-      sheng_wifi_wake();
+      if (gIf) ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0);
+      if (wakeNeeded) sheng_wifi_wake();
       return 0;
     }
   }
   mbuf_freem(m);
+  if (gIf) ifnet_stat_increment_out(gIf, 0, 0, 1);
   return 0;
 }
 void if_event_stub(ifnet_t, const struct kev_msg *) {}

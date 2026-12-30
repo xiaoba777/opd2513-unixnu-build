@@ -22,6 +22,9 @@
 static const NSTimeInterval kNextField = 0.3;
 // Debounce focus-enter rise so transient activate->deactivate flashes from button clicks never pop the keyboard.
 static const NSTimeInterval kRiseDebounce = 0.12;
+static const NSTimeInterval kHideReopenGuard = 0.18;
+static const NSTimeInterval kPointerRaceDelay = 0.025;
+static const NSTimeInterval kDismissTapDelay = 0.12;
 // Tap-to-focus correlation windows and drag threshold so passive focus and scroll gestures never pop the keyboard.
 static const CFTimeInterval kTapFocusWindow = 0.75;
 static const CFTimeInterval kDirectTapFallbackWindow = 0.45;
@@ -386,6 +389,7 @@ typedef NS_ENUM(NSInteger, BarAction) {
 @property TouchPart part;
 - (void)touches:(NSEvent *)event;
 - (void)forgetFingers;
+- (BOOL)hasActiveTouch;
 @end
 
 @interface KeyTouches : NSGestureRecognizer
@@ -398,6 +402,7 @@ typedef NS_ENUM(NSInteger, BarAction) {
 @property unsigned scaleIndex;
 - (void)touches:(NSEvent *)event;
 - (void)cancelTracking;
+- (BOOL)hasActiveTouch;
 @end
 
 @interface BarTouches : NSGestureRecognizer
@@ -476,6 +481,10 @@ static Keyboard *keyboard;
 
 - (void)forgetFingers {
     [fingers removeAllObjects];
+}
+
+- (BOOL)hasActiveTouch {
+    return fingers.count > 0;
 }
 
 - (void)lift:(id<NSCopying>)finger at:(NSTimeInterval)time cancelled:(BOOL)cancelled {
@@ -608,6 +617,10 @@ typedef struct {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     (void)event;
     return YES;
+}
+
+- (BOOL)hasActiveTouch {
+    return activeTouch != nil;
 }
 
 - (unsigned)layoutButtons:(BarHitItem *)items maxItems:(unsigned)maxItems outGripRect:(NSRect *)outGrip {
@@ -891,9 +904,14 @@ typedef struct {
     __weak id focus;  // the controller of the client that has it
     NSRect caret;     // where, empty when the client does not tell
     unsigned looks;   // still to come after a finger
-    NSUInteger enterSeq;  // cancels pending rise debounce on leave/re-enter
-    NSUInteger touchSeq;  // cancels pending AppleEvent/lookups when superseded or scrolled
-    CFTimeInterval lastTouchAt, lastClickAt, lastScrollAt;
+    NSUInteger enterSeq;    // cancels pending rise debounce on leave/re-enter
+    NSUInteger touchSeq;    // cancels pending AppleEvent/lookups when superseded or scrolled
+    NSUInteger leaveSeq;    // cancels pending deferred hide when re-entering a text field
+    NSUInteger animSeq;     // drops stale CAAnimation completion callbacks
+    NSUInteger pointerSeq;  // cancels deferred pointer=true if a touch arrives right after LeftMouseDown
+    BOOL pendingLeave;
+    BOOL manualPinned;
+    CFTimeInterval lastTouchAt, lastClickAt, lastScrollAt, lastHideAt;
     NSPoint lastClickScreenPt;
     BOOL lastClickValid, lastGestureDragged;
 }
@@ -952,15 +970,28 @@ typedef struct {
     if ([NSEvent respondsToSelector:@selector(addBackgroundTouchMonitorWithHandler:)]) {
         fingers = [NSEvent addBackgroundTouchMonitorWithHandler:^{ [self touchedElsewhere]; }];
     }
-    // A pen comes as a mouse. A press while the focus is being looked at is what an application makes of the finger.
+    // A pen comes as a mouse. Defer pointer=true briefly so touch-synthesized clicks racing ahead of the touch monitor
+    // are not misclassified as physical mouse clicks.
     mice = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^(NSEvent *event) {
+        const NSPoint pt = event.locationInWindow;
+        if ([self isPointInVisiblePanels:pt]) return;
         const CFTimeInterval now = CACurrentMediaTime();
         self->lastClickAt = now;
-        self->lastClickScreenPt = event.locationInWindow;
+        self->lastClickScreenPt = pt;
         self->lastClickValid = YES;
         self->lastGestureDragged = NO;
-        if (event.subtype == NSEventSubtypeTabletPoint) [self touchedElsewhere];
-        else if (!self->looks && (now - self->lastTouchAt) > 0.35) erhai_osk_pressed(&self->rise, true);
+        if (event.subtype == NSEventSubtypeTabletPoint) {
+            ++self->pointerSeq;
+            [self touchedElsewhere];
+        } else {
+            const NSUInteger pSeq = ++self->pointerSeq;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kPointerRaceDelay * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (self->pointerSeq == pSeq && !self->looks && (CACurrentMediaTime() - self->lastTouchAt) > 0.12) {
+                    erhai_osk_pressed(&self->rise, true);
+                }
+            });
+        }
     }];
     dragMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged handler:^(NSEvent *event) {
         if (!self->lastClickValid || self->lastGestureDragged) return;
@@ -1122,8 +1153,32 @@ typedef struct {
     [self settleAfter:0];
 }
 
+- (BOOL)isPointInVisiblePanels:(NSPoint)screenPt {
+    if (!shown) return NO;
+    if (NSPointInRect(screenPt, NSInsetRect(panels[0].frame, -8.0, -8.0))) return YES;
+    if (views[0].part == kTouchLeftHalf &&
+        NSPointInRect(screenPt, NSInsetRect(panels[1].frame, -8.0, -8.0))) {
+        return YES;
+    }
+    return NO;
+}
+
+- (BOOL)isTouchingKeyboardNow {
+    for (KeyView *view in views) {
+        if ([view hasActiveTouch]) return YES;
+    }
+    for (KeyboardBarView *bar in bars) {
+        if ([bar hasActiveTouch]) return YES;
+    }
+    return NO;
+}
+
 - (void)hideKeyboard {
+    manualPinned = NO;
+    pendingLeave = NO;
+    ++leaveSeq;
     rise.up = false;
+    lastHideAt = CACurrentMediaTime();
     [self invalidateTap];
     [self settleAfter:0];
 }
@@ -1134,10 +1189,13 @@ typedef struct {
     lastGestureDragged = NO;
     ++enterSeq;
     ++touchSeq;
+    ++pointerSeq;
 }
 
 - (void)cancelInput:(NSNotification *)notification {
     (void)notification;
+    pendingLeave = NO;
+    ++leaveSeq;
     [self invalidateTap];
     [self letGo];
 }
@@ -1329,7 +1387,7 @@ typedef struct {
         }
         if (!NSEqualRects(caret, NSZeroRect)) {
             ctx.hasCaretRect = true;
-            ctx.tapNearCaret = NSPointInRect(lastClickScreenPt, NSInsetRect(caret, -320.0, -72.0));
+            ctx.tapNearCaret = NSPointInRect(lastClickScreenPt, NSInsetRect(caret, -760.0, -140.0));
         }
         if (!ctx.hitIsText && !ctx.focusedIsDiscreteText && ctx.tapInFrontApp && frontPid > 0) {
             CGRect winRect = CGRectZero;
@@ -1346,25 +1404,125 @@ typedef struct {
     return erhai_osk_should_raise_for_tap(ctx) ? YES : NO;
 }
 
+- (void)scheduleDeferredHide {
+    if (!rise.up || manualPinned || rise.mode != ERHAI_OSK_AUTO) {
+        if (!rise.up) erhai_osk_focused(&rise, false, false);
+        return;
+    }
+    pendingLeave = YES;
+    const NSUInteger myLeave = ++leaveSeq;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kNextField * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (self->leaveSeq != myLeave || !self->pendingLeave ||
+            self->manualPinned || self->rise.mode != ERHAI_OSK_AUTO) {
+            return;
+        }
+        self->pendingLeave = NO;
+        erhai_osk_focused(&self->rise, false, false);
+        [self settleAfter:0];
+    });
+}
+
+- (BOOL)shouldDismissForFreshTap {
+    if (!lastClickValid) return NO;
+    const NSPoint pt = lastClickScreenPt;
+    if ([self isPointInVisiblePanels:pt]) return NO;
+
+    ErhaiOskDismissContext ctx = {};
+    ctx.isAutoMode = (rise.mode == ERHAI_OSK_AUTO);
+    ctx.keyboardUp = rise.up;
+    ctx.manualPinned = manualPinned;
+    ctx.tapOnKeyboard = false;
+    ctx.draggedOrScrolled = lastGestureDragged;
+    ctx.tapInFrontApp = true;
+
+    const pid_t frontPid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    const CGPoint qPt = appKitPointToQuartz(pt);
+    AXUIElementRef hit = copyAxElementAtQuartzPoint(qPt);
+    if (hit) {
+        pid_t hitPid = 0;
+        AXUIElementGetPid(hit, &hitPid);
+        if (hitPid > 0 && frontPid > 0 && hitPid != frontPid) ctx.tapInFrontApp = false;
+        ctx.hitBlocks = elementBlocksOsk(hit);
+        ctx.hitIsText = !ctx.hitBlocks && elementIsTextInput(hit);
+        CFRelease(hit);
+    }
+    AXUIElementRef focused = copyFocusedAxElement();
+    if (focused) {
+        const BOOL focusedIsText = elementIsTextInput(focused);
+        CGRect axRect = CGRectZero;
+        if (copyElementFrame(focused, &axRect)) {
+            NSScreen *scr = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+            const CGFloat screenArea = scr ? (scr.frame.size.width * scr.frame.size.height) : 0.0;
+            const BOOL discrete = elementIsDiscreteTextRole(focused) ||
+                                  (focusedIsText && screenArea > 0.0 &&
+                                   axRect.size.width * axRect.size.height < screenArea * 0.80);
+            if (discrete) {
+                ctx.focusedIsDiscreteText = true;
+                ctx.tapInFocusedRect = CGRectContainsPoint(CGRectInset(axRect, -28.0, -28.0), qPt);
+            }
+        }
+        CFRelease(focused);
+    }
+    if (!ctx.hitIsText && !ctx.focusedIsDiscreteText && ctx.tapInFrontApp && frontPid > 0) {
+        CGRect winRect = CGRectZero;
+        if (copyFrontWindowFrame(frontPid, &winRect)) {
+            if (!CGRectContainsPoint(CGRectInset(winRect, -8.0, -8.0), qPt)) {
+                ctx.tapInFrontApp = false;
+            } else if (qPt.y < winRect.origin.y + kWindowChromeHeight) {
+                ctx.tapInWindowChrome = true;
+            }
+        }
+    }
+    return erhai_osk_should_dismiss_for_tap(ctx) ? YES : NO;
+}
+
 - (void)touchedElsewhere {
     const CFTimeInterval myTouchAt = CACurrentMediaTime();
+    if (lastHideAt > 0.0 && (myTouchAt - lastHideAt) < kHideReopenGuard) return;
+    if ([self isTouchingKeyboardNow]) return;
+    if (lastClickValid && (myTouchAt - lastClickAt) < 0.08 && [self isPointInVisiblePanels:lastClickScreenPt]) return;
+
+    ++pointerSeq;
     lastTouchAt = myTouchAt;
     lastGestureDragged = NO;
     const NSUInteger myTouchSeq = ++touchSeq;
     erhai_osk_pressed(&rise, false);
     if (rise.up != shown) [self settleAfter:0];
     if (rise.mode != ERHAI_OSK_AUTO) return;
+    if (rise.up) {
+        if (!manualPinned) {
+            const NSUInteger enterAtTouch = enterSeq;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kDismissTapDelay * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (self->touchSeq != myTouchSeq || self->enterSeq != enterAtTouch ||
+                    !self->rise.up || self->manualPinned || self->lastGestureDragged ||
+                    (self->lastScrollAt > 0.0 && self->lastScrollAt >= myTouchAt - 0.05) ||
+                    [self isTouchingKeyboardNow]) {
+                    return;
+                }
+                if (self->lastClickValid &&
+                    self->lastClickAt >= myTouchAt - kClickTouchRaceTolerance &&
+                    (CACurrentMediaTime() - self->lastClickAt) <= kTapFocusWindow &&
+                    [self shouldDismissForFreshTap]) {
+                    [self hideKeyboard];
+                }
+            });
+        }
+        return;
+    }
+
     // A delayed focus probe must never follow a switch to another app.
     NSRunningApplication *target = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (target.processIdentifier <= 0) return;
     IMKInputController *controller = focus;
     const BOOL asks = controller && !rise.up && rise.text;
     const NSRange before = asks ? controller.client.selectedRange : NSMakeRange(NSNotFound, 0);
-    for (NSNumber *after in @[@0.22, @(NSEvent.doubleClickInterval + 0.08)]) {
+    for (NSNumber *after in @[@0.09, @0.24, @(NSEvent.doubleClickInterval + 0.08)]) {
         ++looks;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             --self->looks;
-            if (self->touchSeq != myTouchSeq || self->lastGestureDragged || self->rise.pointer ||
+            if (self->touchSeq != myTouchSeq || self->lastGestureDragged || self->rise.up || self->rise.pointer ||
                 self->rise.mode != ERHAI_OSK_AUTO || target.terminated ||
                 (self->lastScrollAt > 0.0 && self->lastScrollAt >= myTouchAt - 0.05)) {
                 return;
@@ -1380,8 +1538,8 @@ typedef struct {
             const NSRange nowRange = controller.client.selectedRange;
             const BOOL moved = !NSEqualRanges(nowRange, before);
             if (![self shouldRaiseForClient:controller.client fromFocusChange:NO caretMoved:moved]) return;
-            erhai_osk_looked(&self->rise, (nowRange.location != NSNotFound && nowRange.length > 0), true, false);
-            if (self->rise.up) [self settleAfter:0];
+            self->rise.up = true;
+            [self settleAfter:0];
         });
     }
 }
@@ -1397,10 +1555,16 @@ typedef struct {
         const BOOL isText = client.length != INT_MAX &&
                             ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"];
         if (!isText) {
-            erhai_osk_focused(&self->rise, false, false);
-            [self settleAfter:kNextField];
+            if (self->rise.up && !self->manualPinned && self->rise.mode == ERHAI_OSK_AUTO) {
+                [self scheduleDeferredHide];
+            } else {
+                erhai_osk_focused(&self->rise, false, false);
+                if (!self->manualPinned) [self settleAfter:0];
+            }
             return;
         }
+        self->pendingLeave = NO;
+        ++self->leaveSeq;
         if (self->rise.up) {
             erhai_osk_focused(&self->rise, true, false);
             [self settleAfter:0];
@@ -1422,12 +1586,27 @@ typedef struct {
     ++enterSeq;
     focus = nil;
     caret = NSZeroRect;
-    erhai_osk_focused(&rise, false, false);
-    [self settleAfter:rise.up ? 0 : kNextField];
+    if (rise.up && !manualPinned && rise.mode == ERHAI_OSK_AUTO) {
+        [self scheduleDeferredHide];
+    } else {
+        erhai_osk_focused(&rise, false, false);
+        if (!manualPinned) [self settleAfter:0];
+    }
 }
 
 - (void)toggle {
-    rise.up = !rise.up;
+    if (rise.up) {
+        [self hideKeyboard];
+        return;
+    }
+    pendingLeave = NO;
+    ++leaveSeq;
+    ++enterSeq;
+    ++touchSeq;
+    ++pointerSeq;
+    manualPinned = (rise.mode != ERHAI_OSK_ALWAYS);
+    rise.pointer = false;
+    rise.up = true;
     [self settleAfter:0];
 }
 
@@ -1435,6 +1614,9 @@ typedef struct {
     uint64_t asked = 0;
     notify_get_state(modeToken, &asked);
     if (rise.mode != (asked & ERHAI_OSK_MODE_BITS)) [self invalidateTap];
+    manualPinned = NO;
+    pendingLeave = NO;
+    ++leaveSeq;
     erhai_osk_set_mode(&rise, (enum ErhaiOskMode)(asked & ERHAI_OSK_MODE_BITS));
     [self letGo];
     [self settleAfter:0];
@@ -1548,11 +1730,21 @@ typedef struct {
     }
     if (raise == shown) return;
     shown = raise;
+    const NSUInteger myAnim = ++animSeq;
+    const BOOL halves = (views[0].part == kTouchLeftHalf);
 
     for (NSUInteger i = 0; i < panels.count; ++i) {
         NSPanel *panel = panels[i];
-        if (i && views[0].part != kTouchLeftHalf) continue;
         CALayer *layer = panel.contentView.layer;
+        if (i == 1 && !halves) {
+            [layer removeAnimationForKey:@"slide"];
+            if (panel.isVisible) [panel orderOut:nil];
+            continue;
+        }
+        if (!shown && !panel.isVisible) {
+            [layer removeAnimationForKey:@"slide"];
+            continue;
+        }
         const CGFloat height = panel.contentView.frame.size.height;
         const CGFloat below = layer.superlayer.contentsAreFlipped ? height : -height;
         const CGFloat away = atTop ? -below : below;
@@ -1566,6 +1758,7 @@ typedef struct {
         slide.removedOnCompletion = shown;
         // Only the primary panel finishes a hide, even with a split keyboard.
         if (i == 0 && !shown) slide.delegate = self;
+        [slide setValue:@(myAnim) forKey:@"seq"];
         [layer addAnimation:slide forKey:@"slide"];
         // Before the slide is there, the window would show the keyboard already up.
         if (shown) [panel orderFrontRegardless];
@@ -1575,6 +1768,8 @@ typedef struct {
 - (void)animationDidStop:(CAAnimation *)slide finished:(BOOL)finished {
     // Only the slide down stays when it is over.
     if (!finished || slide.removedOnCompletion || shown) return;
+    NSNumber *seqObj = [slide valueForKey:@"seq"];
+    if (seqObj && seqObj.unsignedIntegerValue != animSeq) return;
     for (NSPanel *panel in panels) {
         if (panel.isVisible) [panel orderOut:nil];
         [panel.contentView.layer removeAnimationForKey:@"slide"];

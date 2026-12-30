@@ -19,7 +19,7 @@ constexpr uint32_t kSlotOne = 1u << 10;   // per-core snapshot 1.0
 constexpr uint32_t kMaxOpps = 64u;
 constexpr uint32_t kUpRateLimitMs = 1u;
 constexpr uint32_t kDownRateLimitBalMs = 28u;
-constexpr uint32_t kDownRateLimitLpmMs = 12u;
+constexpr uint32_t kDownRateLimitLpmMs = 20u;
 
 struct OppLevel {
   uint32_t perfVal;
@@ -54,8 +54,8 @@ inline uint32_t fastestAtMost(const OppTable &dom, uint32_t khz) {
 constexpr uint32_t kInteractiveFloorKhz = 1750000u;
 constexpr uint32_t kInteractiveThreshold = 512u;
 constexpr uint32_t kInteractiveMax = 1024u;
-constexpr uint32_t kHandoffBoost = 384u;
-constexpr uint32_t kRapidWakeBoost = 256u;
+constexpr uint32_t kHandoffBoost = 256u;
+constexpr uint32_t kRapidWakeBoost = 192u;
 
 // Input boost window (450 ms, renewed on each touch frame) and mode-aware perf/W floors.
 constexpr uint32_t kInputBoostFloorLpmDom0Khz  = 1480000u;

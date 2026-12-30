@@ -160,6 +160,92 @@ int main() {
 
         c.tapNearCaret = false;
         assert(!erhai_osk_should_raise_for_tap(c));
+
+        // Already-focused multi-line/wide editor: caret move bypasses stale caret rect.
+        c.fromFocusChange = false;
+        c.caretMoved = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        // Re-tapping same cursor position after manual hide inside caret region raises.
+        c.caretMoved = false;
+        c.clientEmpty = false;
+        c.tapNearCaret = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        // Selection still suppresses OSK raise even when caret moved.
+        c.caretMoved = true;
+        c.hasSelection = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 7b. erhai_osk_should_dismiss_for_tap tests:
+    {
+        auto baseDismiss = []() {
+            ErhaiOskDismissContext d = {};
+            d.isAutoMode = true;
+            d.keyboardUp = true;
+            d.tapInFrontApp = true;
+            return d;
+        };
+
+        // Never dismiss on keyboard, during drag/scroll, or when manually pinned / non-AUTO.
+        ErhaiOskDismissContext d = baseDismiss();
+        d.hitBlocks = true;
+        d.tapOnKeyboard = true;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.hitBlocks = true;
+        d.draggedOrScrolled = true;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.hitBlocks = true;
+        d.manualPinned = true;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.hitBlocks = true;
+        d.isAutoMode = false;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.hitBlocks = true;
+        d.keyboardUp = false;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        // Never dismiss on text input or inside discrete focused field rect.
+        d = baseDismiss();
+        d.hitIsText = true;
+        d.tapInWindowChrome = true;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.focusedIsDiscreteText = true;
+        d.tapInFocusedRect = true;
+        assert(!erhai_osk_should_dismiss_for_tap(d));
+
+        // Dismiss on blocked control, window chrome, outside front app, or outside discrete text field.
+        d = baseDismiss();
+        d.hitBlocks = true;
+        assert(erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.tapInWindowChrome = true;
+        assert(erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.tapInFrontApp = false;
+        assert(erhai_osk_should_dismiss_for_tap(d));
+
+        d = baseDismiss();
+        d.focusedIsDiscreteText = true;
+        d.tapInFocusedRect = false;
+        assert(erhai_osk_should_dismiss_for_tap(d));
+
+        // AX-opaque content area with no blocked hit stays open.
+        d = baseDismiss();
+        assert(!erhai_osk_should_dismiss_for_tap(d));
     }
 
     // 8. Direct-touch fallback without fresh LeftMouseDown:

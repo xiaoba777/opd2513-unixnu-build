@@ -85,6 +85,42 @@ if [ -x /private/var/ngpu/bin/opd2513-osk ] &&
     fi
 fi
 
+# Ensure /Library/Application Support/Apple/Screen Sharing/Shared Settings is writable
+# so Screen Sharing RSA-AES (type 33) auth does not fail with EROFS on template-symlinked installs.
+apple_support="/Library/Application Support/Apple"
+if [ -L "$apple_support" ]; then
+    tpl_target=$(/usr/bin/readlink "$apple_support" 2>/dev/null || true)
+    case "$tpl_target" in
+        /*) ;;
+        "") tpl_target="/System/Library/Templates/Data/Library/Application Support/Apple" ;;
+        *) tpl_target="/Library/Application Support/$tpl_target" ;;
+    esac
+    if [ -d "$tpl_target" ]; then
+        stage_apple="/Library/Application Support/.Apple.new.$$"
+        /bin/rm -rf "$stage_apple"
+        if /bin/mkdir -p "$stage_apple/Screen Sharing/Shared Settings" && /bin/chmod 0755 "$stage_apple" "$stage_apple/Screen Sharing" "$stage_apple/Screen Sharing/Shared Settings" && /usr/sbin/chown root:wheel "$stage_apple" "$stage_apple/Screen Sharing" "$stage_apple/Screen Sharing/Shared Settings"; then
+            for entry in "$tpl_target"/*; do
+                [ -e "$entry" ] || [ -L "$entry" ] || continue
+                base=$(/usr/bin/basename "$entry")
+                case "$base" in
+                    "Screen Sharing") ;;
+                    "Remote Desktop") /usr/bin/ditto "$entry" "$stage_apple/$base" || true ;;
+                    *) /bin/ln -s "$entry" "$stage_apple/$base" || true ;;
+                esac
+            done
+            if /bin/rm -f "$apple_support" && /bin/mv "$stage_apple" "$apple_support"; then
+                echo "materialized writable $apple_support"
+            else
+                /bin/rm -rf "$stage_apple"
+            fi
+        else
+            /bin/rm -rf "$stage_apple"
+        fi
+    fi
+elif [ -d "$apple_support" ]; then
+    /bin/mkdir -p "$apple_support/Screen Sharing/Shared Settings" 2>/dev/null || true
+fi
+
 # Default to standard Screen Sharing on this board to avoid software HEVC 4:4:4.
 # Preserve explicit settings, including a user opt-in to high-performance connections.
 sharing=/Library/Preferences/com.apple.ScreenSharingServer
@@ -97,7 +133,7 @@ for job in com.apple.prngseedd com.apple.mobileactivationd com.apple.modelcatalo
     /bin/launchctl disable "system/$job" 2>/dev/null || true
     /bin/launchctl bootout "system/$job" 2>/dev/null || true
 done
-for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent com.apple.SoftwareUpdateNotificationManager; do
+for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent com.apple.SoftwareUpdateNotificationManager com.apple.screensharing.liveactivityextra; do
     /bin/launchctl disable "gui/501/$job" 2>/dev/null || true
     /bin/launchctl bootout "gui/501/$job" 2>/dev/null || true
 done
@@ -112,6 +148,17 @@ if /usr/bin/id unixnu >/dev/null 2>&1; then
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults write com.apple.screensaver askForPassword -int 0 || true
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0 || true
     /usr/bin/sudo -H -u unixnu /usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" || true
+    /usr/bin/sudo -H -u unixnu /bin/sh -c '
+        plist="$HOME/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
+        /bin/mkdir -p "$(/usr/bin/dirname "$plist")" 2>/dev/null || exit 0
+        pb=/usr/libexec/PlistBuddy
+        "$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" >/dev/null 2>&1 ||             "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs array" "$plist" >/dev/null 2>&1 || exit 0
+        existing=$("$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" 2>/dev/null | /usr/bin/tr -d "" | /usr/bin/sed "s/^[[:space:]]*//")
+        for bid in com.apple.MediaRemoteUIService com.apple.mediaremoteagent com.apple.screensharing.ScreenSharingLiveActivityAgent com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension; do
+            printf "%s
+" "$existing" | /usr/bin/grep -Fqx "$bid" ||                 "$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs: string $bid" "$plist" >/dev/null 2>&1 || true
+        done
+    ' || true
 fi
 
 /bin/ls -la /Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Contents/MacOS/ShengAudio 2>&1 || true
@@ -425,8 +472,8 @@ def main():
                 '[ -x "/Applications/一加平板3Pro控制台.app/Contents/MacOS/PadMonitor" ] && break; '
                 '/bin/sleep 1; done; '
                 '[ -x "/Applications/一加平板3Pro控制台.app/Contents/MacOS/PadMonitor" ] && '
-                'exec "/Applications/一加平板3Pro控制台.app/Contents/MacOS/PadMonitor"; '
-                'exec "/private/var/ngpu/apps/PadMonitor.app/Contents/MacOS/PadMonitor"',
+                'exec "/Applications/一加平板3Pro控制台.app/Contents/MacOS/PadMonitor" --background; '
+                'exec "/private/var/ngpu/apps/PadMonitor.app/Contents/MacOS/PadMonitor" --background',
             ],
         }))
         (agents_dir / 'org.unixnu.opd2513-user-cleanup.plist').write_bytes(plistlib.dumps({
@@ -439,11 +486,23 @@ def main():
                 'uid=$(/usr/bin/id -u); '
                 'for job in com.apple.DiagnosticsReporter com.apple.diagnostics_agent '
                 'com.apple.diagnosticspushd com.apple.feedbackd com.apple.ModelCatalogAgent '
-                'com.apple.SoftwareUpdateNotificationManager; do '
+                'com.apple.SoftwareUpdateNotificationManager com.apple.screensharing.liveactivityextra; do '
                 '/bin/launchctl disable "gui/$uid/$job" 2>/dev/null || true; '
                 '/bin/launchctl bootout "gui/$uid/$job" 2>/dev/null || true; '
                 'done; '
-                '/usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" 2>/dev/null || true',
+                '/usr/bin/defaults write com.apple.CrashReporter DialogType -string "none" 2>/dev/null || true; '
+                'plist="$HOME/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"; '
+                '/bin/mkdir -p "$(/usr/bin/dirname "$plist")" 2>/dev/null || true; '
+                'pb=/usr/libexec/PlistBuddy; '
+                '"$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" >/dev/null 2>&1 || '
+                '"$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs array" "$plist" >/dev/null 2>&1 || true; '
+                'existing=$("$pb" -c "Print :MenuBarDeniedLiveActivityBundleIDs" "$plist" 2>/dev/null | /usr/bin/tr -d "\r" | /usr/bin/sed "s/^[[:space:]]*//"); '
+                'for bid in com.apple.MediaRemoteUIService com.apple.mediaremoteagent '
+                'com.apple.screensharing.ScreenSharingLiveActivityAgent '
+                'com.apple.screensharing.ScreenSharingLiveActivityAgent.ScreenSharingLiveActivityExtension; do '
+                'printf "%s\n" "$existing" | /usr/bin/grep -Fqx "$bid" || '
+                '"$pb" -c "Add :MenuBarDeniedLiveActivityBundleIDs: string $bid" "$plist" >/dev/null 2>&1 || true; '
+                'done',
             ],
         }))
 

@@ -2355,8 +2355,11 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     [self refreshHardware];
     [self pollAudioStatus];
 
-    [self.window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    BOOL startBg = [[[NSProcessInfo processInfo] arguments] containsObject:@"--background"];
+    if (!startBg) {
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
     [self syncTimersForVisibility];
 }
 
@@ -2367,9 +2370,9 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     if (!self.hwTimer || self.hwTimerSlow != wantSlow) {
         [self.hwTimer invalidate];
         self.hwTimerSlow = wantSlow;
-        NSTimeInterval iv = wantSlow ? 3.0 : 1.0;
+        NSTimeInterval iv = wantSlow ? 5.0 : 1.0;
         self.hwTimer = [NSTimer scheduledTimerWithTimeInterval:iv target:self selector:@selector(refreshHardware) userInfo:nil repeats:YES];
-        self.hwTimer.tolerance = wantSlow ? 1.0 : 0.25;
+        self.hwTimer.tolerance = wantSlow ? 1.5 : 0.25;
     }
     BOOL wantAudio = winVis && (self.activePage == 1);
     if (wantAudio && !self.audioTimer) {
