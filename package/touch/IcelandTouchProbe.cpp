@@ -313,7 +313,10 @@ void touchWorker(void *arg, wait_result_t) {
     unsigned rotMode = 1u;  // Default: Android ROTATION_90 (90 deg CCW -> 3392x2400 landscape, USB-C right)
     unsigned flipMask = 0u;
     unsigned noiseFilterOn = 1u; // Charging common-mode anti-noise filter (default ON; icetouch_noise=0 disables)
-    unsigned moveMinMs = 8u;     // Min interval between continuous MOVE HID reports (8 ms = ~120 Hz 1:1 with DPU; 0 disables)
+    unsigned moveMinMs = 4u;     // Min interval between continuous MOVE HID reports (4 ms -> 3.5 ms gate).
+                                 // IOSleep(3) sleeps ~4.8 ms on XNU with timer coalescing (~208 Hz), so 4 ms
+                                 // guarantees >= 1 fresh report per 8.33 ms 120 Hz VSync with zero skipped
+                                 // polls while keeping sub-pixel (<= 0.2 px) stationary deduplication intact.
     (void)PE_parse_boot_argn("touch-rot", &rotMode, sizeof rotMode);
     (void)PE_parse_boot_argn("touch-flip", &flipMask, sizeof flipMask);
     (void)PE_parse_boot_argn("icetouch_noise", &noiseFilterOn, sizeof noiseFilterOn);
@@ -521,9 +524,10 @@ void touchWorker(void *arg, wait_result_t) {
         } else if (idlePolls < 450u) {
             ++idlePolls;
         }
-        // Poll at 4 ms while touching (pairs cleanly with 7.5 ms MOVE gate -> steady ~120 Hz unique reports
-        // and <= 4 ms lift/tap latency), 5 ms for ~2 s post-lift, and 25 ms in deep idle.
-        IOSleep(cnt > 0u ? 4u : (idlePolls >= 400u ? 25u : 5u));
+        // Poll at 3 ms while touching (~4.8 ms actual on XNU with timer coalescing -> pairs with
+        // 3.5 ms MOVE gate for >= 1 fresh report per 8.33 ms 120 Hz VSync and low lift/tap latency),
+        // 5 ms for ~2 s post-lift, and 25 ms in deep idle.
+        IOSleep(cnt > 0u ? 3u : (idlePolls >= 400u ? 25u : 5u));
     }
 }
 }  // namespace

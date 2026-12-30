@@ -43,6 +43,141 @@ int main() {
     erhai_osk_set_mode(&k, ERHAI_OSK_AUTO);
     assert(!k.up);
 
+    // --- erhai_osk_should_raise_for_tap tests ---
+    auto baseTap = []() {
+        ErhaiOskTapContext c = {};
+        c.recentTouch = true;
+        c.tapInFrontApp = true;
+        c.fallbackWindowOk = true;
+        return c;
+    };
+
+    // 1. Passive/programmatic focus (no recent touch) -> false.
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.recentTouch = false;
+        c.fromFocusChange = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 2. Scroll or drag gesture on both enter: and already-focused -> false.
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.draggedOrScrolled = true;
+        c.fromFocusChange = true;
+        c.hitIsText = true;
+        c.hasFreshTapPoint = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+
+        c.fromFocusChange = false;
+        c.clientEmpty = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 3. Clicking Dock item / blocked button -> false.
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.fromFocusChange = true;
+        c.hasFreshTapPoint = true;
+        c.hitBlocks = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+
+        c.hitBlocks = false;
+        c.tapInFrontApp = false;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 4. Tapping Applications/Spotlight search box (discrete text field) -> true.
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.fromFocusChange = true;
+        c.hasFreshTapPoint = true;
+        c.focusedIsDiscreteText = true;
+        c.tapInFocusedRect = true;
+        c.focusedIsText = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 5. Tapping app icon / category pill in Applications (outside discrete search field) -> false.
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.fromFocusChange = true;
+        c.hasFreshTapPoint = true;
+        c.focusedIsDiscreteText = true;
+        c.tapInFocusedRect = false;
+        c.focusedIsText = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 6. AX-opaque app (DeepSeek Harness / Electron / Chromium) with no caret rect:
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.hasFreshTapPoint = true;
+        c.focusedIsDiscreteText = false;
+        c.hasCaretRect = false;
+
+        // Newly focused after stationary tap inside content -> true.
+        c.fromFocusChange = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        // Already focused empty chat box after stationary tap -> true.
+        c.fromFocusChange = false;
+        c.clientEmpty = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        // Tap in titlebar/chrome -> false.
+        c.tapInWindowChrome = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+        c.tapInWindowChrome = false;
+
+        // Tap in another app -> false.
+        c.tapInFrontApp = false;
+        assert(!erhai_osk_should_raise_for_tap(c));
+        c.tapInFrontApp = true;
+
+        // Non-empty field with no caret move -> false.
+        c.clientEmpty = false;
+        c.caretMoved = false;
+        assert(!erhai_osk_should_raise_for_tap(c));
+
+        // Non-empty field with caret move -> true.
+        c.caretMoved = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        // Text selection -> false.
+        c.hasSelection = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 7. Electron/Web with live caret rect:
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.hasFreshTapPoint = true;
+        c.fromFocusChange = true;
+        c.hasCaretRect = true;
+        c.tapNearCaret = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        c.tapNearCaret = false;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
+    // 8. Direct-touch fallback without fresh LeftMouseDown:
+    {
+        ErhaiOskTapContext c = baseTap();
+        c.hasFreshTapPoint = false;
+        c.fromFocusChange = true;
+        c.fallbackWindowOk = true;
+        assert(erhai_osk_should_raise_for_tap(c));
+
+        c.fallbackWindowOk = false;
+        assert(!erhai_osk_should_raise_for_tap(c));
+
+        c.fallbackWindowOk = true;
+        c.draggedOrScrolled = true;
+        assert(!erhai_osk_should_raise_for_tap(c));
+    }
+
     std::puts("OSK tap-gated focus policy tests passed");
     return 0;
 }

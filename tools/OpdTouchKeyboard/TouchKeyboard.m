@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <notify.h>
 #include "OskPolicy.h"
 #include "TouchKeys.h"
@@ -22,8 +23,10 @@ static const NSTimeInterval kNextField = 0.3;
 // Debounce focus-enter rise so transient activate->deactivate flashes from button clicks never pop the keyboard.
 static const NSTimeInterval kRiseDebounce = 0.12;
 // Tap-to-focus correlation windows and drag threshold so passive focus and scroll gestures never pop the keyboard.
-static const CFTimeInterval kTapFocusWindow = 0.65;
+static const CFTimeInterval kTapFocusWindow = 0.75;
 static const CFTimeInterval kDirectTapFallbackWindow = 0.45;
+static const CFTimeInterval kClickTouchRaceTolerance = 0.08;
+static const CGFloat kWindowChromeHeight = 56.0;
 static const CGFloat kDragThreshold = 14.0;
 // The system ignores a caps lock shorter than 75 ms (IOHIDFamily IOHIDKeyboardFilter.mm, kCapsLockDelayMS).
 static const NSTimeInterval kCapsLockHold = 0.1;
@@ -54,7 +57,8 @@ static BOOL elementBlocksOsk(AXUIElementRef el) {
             dispatch_once(&once, ^{
                 kBlockedRoles = [NSSet setWithArray:@[
                     @"AXButton", @"AXCheckBox", @"AXRadioButton", @"AXPopUpButton",
-                    @"AXMenuButton", @"AXMenuItem", @"AXDisclosureTriangle", @"AXSlider",
+                    @"AXMenuButton", @"AXMenuItem", @"AXMenuBarItem", @"AXDockItem",
+                    @"AXDisclosureTriangle", @"AXSlider",
                     @"AXIncrementor", @"AXTabGroup", @"AXTab", @"AXToolbar", @"AXScrollBar",
                     @"AXLink", @"AXImage", @"AXCloseButton", @"AXZoomButton", @"AXMinimizeButton"
                 ]];
@@ -104,22 +108,6 @@ static BOOL elementIsTextInput(AXUIElementRef el) {
     return isText;
 }
 
-static BOOL focusedElementBlocksOsk(void) {
-    AXUIElementRef el = copyFocusedAxElement();
-    if (!el) return NO; // fail-open when AX cannot tell
-    const BOOL blocks = elementBlocksOsk(el);
-    CFRelease(el);
-    return blocks;
-}
-
-static BOOL focusedElementIsTextInput(void) {
-    AXUIElementRef el = copyFocusedAxElement();
-    if (!el) return NO;
-    const BOOL isText = elementIsTextInput(el);
-    CFRelease(el);
-    return isText;
-}
-
 static BOOL copyElementFrame(AXUIElementRef el, CGRect *outRect) {
     if (!el || !outRect) return NO;
     CFTypeRef posVal = NULL, sizeVal = NULL;
@@ -139,6 +127,50 @@ static BOOL copyElementFrame(AXUIElementRef el, CGRect *outRect) {
     if (posVal) CFRelease(posVal);
     if (sizeVal) CFRelease(sizeVal);
     return ok;
+}
+
+static BOOL copyFrontWindowFrame(pid_t pid, CGRect *outRect) {
+    if (pid <= 0 || !outRect) return NO;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return NO;
+    CFTypeRef win = NULL;
+    AXError err = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win);
+    if (err != kAXErrorSuccess || !win) {
+        if (win) { CFRelease(win); win = NULL; }
+        err = AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win);
+    }
+    CFRelease(app);
+    if (err != kAXErrorSuccess || !win) {
+        if (win) CFRelease(win);
+        return NO;
+    }
+    BOOL ok = NO;
+    if (CFGetTypeID(win) == AXUIElementGetTypeID()) {
+        ok = copyElementFrame((AXUIElementRef)win, outRect);
+    }
+    CFRelease(win);
+    return ok;
+}
+
+static BOOL isValidCaretRect(NSRect r) {
+    return isfinite(r.origin.x) && isfinite(r.origin.y) &&
+           isfinite(r.size.width) && isfinite(r.size.height) &&
+           r.size.height >= 2.0 && r.size.height <= 400.0 &&
+           (r.origin.x != 0.0 || r.origin.y != 0.0 || r.size.width > 0.0);
+}
+
+static NSRect queryClientCaretRect(id<IMKTextInput> client) {
+    if (!client) return NSZeroRect;
+    const NSRange sel = client.selectedRange;
+    const NSUInteger idx = (sel.location != NSNotFound) ? sel.location : 0;
+    id clientObj = (id)client;
+    if ([clientObj respondsToSelector:@selector(firstRectForCharacterRange:actualRange:)]) {
+        const NSRect r = [(id<NSTextInputClient>)clientObj firstRectForCharacterRange:NSMakeRange(idx, 0) actualRange:NULL];
+        if (isValidCaretRect(r)) return r;
+    }
+    NSRect lineRect = NSZeroRect;
+    [client attributesForCharacterIndex:idx lineHeightRectangle:&lineRect];
+    return isValidCaretRect(lineRect) ? lineRect : NSZeroRect;
 }
 
 static CGPoint appKitPointToQuartz(NSPoint pt) {
@@ -369,7 +401,7 @@ static Keyboard *keyboard;
 @implementation Keyboard {
     IMKServer *server;
     IOHIDUserDeviceRef device;
-    id fingers, mice, dragMonitor;  // the monitors of presses in other applications
+    id fingers, mice, dragMonitor, scrollMonitor;  // the monitors of presses/scrolls in other applications
     int modeToken, seenToken;
     TouchState state;
     NSTimeInterval since[kTouchKeyCount];
@@ -388,7 +420,8 @@ static Keyboard *keyboard;
     NSRect caret;     // where, empty when the client does not tell
     unsigned looks;   // still to come after a finger
     NSUInteger enterSeq;  // cancels pending rise debounce on leave/re-enter
-    CFTimeInterval lastTouchAt, lastClickAt;
+    NSUInteger touchSeq;  // cancels pending AppleEvent/lookups when superseded or scrolled
+    CFTimeInterval lastTouchAt, lastClickAt, lastScrollAt;
     NSPoint lastClickScreenPt;
     BOOL lastClickValid, lastGestureDragged;
 }
@@ -449,7 +482,31 @@ static Keyboard *keyboard;
         const NSPoint pt = event.locationInWindow;
         const CGFloat dx = pt.x - self->lastClickScreenPt.x;
         const CGFloat dy = pt.y - self->lastClickScreenPt.y;
-        if (dx * dx + dy * dy > kDragThreshold * kDragThreshold) self->lastGestureDragged = YES;
+        if (dx * dx + dy * dy > kDragThreshold * kDragThreshold) {
+            self->lastGestureDragged = YES;
+            ++self->touchSeq;
+            if (!self->rise.up) ++self->enterSeq;
+        }
+    }];
+    const NSEventMask gestureMask = NSEventMaskScrollWheel | NSEventMaskMagnify | NSEventMaskSwipe | NSEventMaskRotate;
+    scrollMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:gestureMask handler:^(NSEvent *event) {
+        BOOL active = YES;
+        if (event.type == NSEventTypeScrollWheel) {
+            if (event.momentumPhase != NSEventPhaseNone) {
+                if (!self->rise.up) ++self->enterSeq;
+                return;
+            }
+            active = event.phase == NSEventPhaseBegan ||
+                     event.phase == NSEventPhaseChanged ||
+                     event.phase == NSEventPhaseMayBegin ||
+                     (event.phase == NSEventPhaseNone &&
+                      (fabs(event.scrollingDeltaX) > 0.25 || fabs(event.scrollingDeltaY) > 0.25));
+        }
+        if (!active) return;
+        self->lastScrollAt = CACurrentMediaTime();
+        self->lastGestureDragged = YES;
+        ++self->touchSeq;
+        if (!self->rise.up) ++self->enterSeq;
     }];
     notify_register_check([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String, &seenToken);
     notify_register_dispatch([NSString stringWithFormat:@ERHAI_OSK_MODE_FORMAT, getuid()].UTF8String, &modeToken, dispatch_get_main_queue(), ^(int token) {
@@ -530,6 +587,8 @@ static Keyboard *keyboard;
             lastTouchAt = 0;
             lastClickValid = NO;
             lastGestureDragged = NO;
+            ++enterSeq;
+            ++touchSeq;
         } else {
             split = !split;
             [NSUserDefaults.standardUserDefaults setBool:split forKey:@"split"];
@@ -589,30 +648,53 @@ static Keyboard *keyboard;
 // a web page, one view with many fields, would keep the focus change to itself until the next key. An event without a meaning, the
 // one a script launches a running application with, makes AppKit look. A tap ends before the press gesture takes it for more than
 // a click, most of them long before that.
-- (BOOL)tapTargetsFocusedTextInput {
+- (BOOL)shouldRaiseForClient:(id<IMKTextInput>)client
+             fromFocusChange:(BOOL)fromFocusChange
+                  caretMoved:(BOOL)caretMoved {
     const CFTimeInterval now = CACurrentMediaTime();
-    if (lastTouchAt <= 0.0 || (now - lastTouchAt) > kTapFocusWindow || lastGestureDragged) return NO;
+    const BOOL recentTouch = (lastTouchAt > 0.0) && ((now - lastTouchAt) <= kTapFocusWindow);
+    const BOOL scrolledSinceTouch = (lastScrollAt > 0.0) && (lastScrollAt >= lastTouchAt - 0.05);
+    if (!recentTouch || lastGestureDragged || scrolledSinceTouch || rise.pointer) return NO;
+
+    ErhaiOskTapContext ctx = {};
+    ctx.fromFocusChange = fromFocusChange;
+    ctx.recentTouch = true;
+    ctx.draggedOrScrolled = false;
+    ctx.fallbackWindowOk = (now - lastTouchAt) <= kDirectTapFallbackWindow;
+    ctx.caretMoved = caretMoved;
+    if (client) {
+        const NSRange sel = client.selectedRange;
+        ctx.hasSelection = (sel.location != NSNotFound && sel.length > 0);
+        ctx.clientEmpty = (client.length == 0);
+        const NSRect liveCaret = queryClientCaretRect(client);
+        if (!NSEqualRects(liveCaret, NSZeroRect)) caret = liveCaret;
+    }
+
+    const BOOL hasFreshTap = lastClickValid &&
+                             (lastClickAt >= lastTouchAt - kClickTouchRaceTolerance) &&
+                             ((now - lastClickAt) <= kTapFocusWindow);
+    ctx.hasFreshTapPoint = hasFreshTap;
+
     AXUIElementRef focused = copyFocusedAxElement();
-    if (focused && elementBlocksOsk(focused)) {
+    ctx.focusedBlocks = (focused && elementBlocksOsk(focused));
+    if (ctx.focusedBlocks) {
         CFRelease(focused);
         return NO;
     }
-    const BOOL hasTapPt = lastClickValid && (now - lastClickAt) <= kTapFocusWindow;
-    if (hasTapPt) {
+    ctx.focusedIsText = (focused && elementIsTextInput(focused));
+
+    const pid_t frontPid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    ctx.tapInFrontApp = true;
+    if (hasFreshTap) {
         const CGPoint qPt = appKitPointToQuartz(lastClickScreenPt);
         AXUIElementRef hit = copyAxElementAtQuartzPoint(qPt);
         if (hit) {
-            const BOOL hitBlocks = elementBlocksOsk(hit);
-            const BOOL hitText = !hitBlocks && elementIsTextInput(hit);
+            pid_t hitPid = 0;
+            AXUIElementGetPid(hit, &hitPid);
+            if (hitPid > 0 && frontPid > 0 && hitPid != frontPid) ctx.tapInFrontApp = false;
+            ctx.hitBlocks = elementBlocksOsk(hit);
+            ctx.hitIsText = !ctx.hitBlocks && elementIsTextInput(hit);
             CFRelease(hit);
-            if (hitBlocks) {
-                if (focused) CFRelease(focused);
-                return NO;
-            }
-            if (hitText) {
-                if (focused) CFRelease(focused);
-                return YES;
-            }
         }
         if (focused) {
             CGRect axRect = CGRectZero;
@@ -620,51 +702,64 @@ static Keyboard *keyboard;
                 NSScreen *scr = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
                 const CGFloat screenArea = scr ? (scr.frame.size.width * scr.frame.size.height) : 0.0;
                 const BOOL discrete = elementIsDiscreteTextRole(focused) ||
-                                      (elementIsTextInput(focused) && screenArea > 0.0 &&
+                                      (ctx.focusedIsText && screenArea > 0.0 &&
                                        axRect.size.width * axRect.size.height < screenArea * 0.80);
                 if (discrete) {
-                    CFRelease(focused);
-                    return CGRectContainsPoint(CGRectInset(axRect, -24.0, -24.0), qPt);
+                    ctx.focusedIsDiscreteText = true;
+                    ctx.tapInFocusedRect = CGRectContainsPoint(CGRectInset(axRect, -28.0, -28.0), qPt);
                 }
             }
-            CFRelease(focused);
         }
         if (!NSEqualRects(caret, NSZeroRect)) {
-            return NSPointInRect(lastClickScreenPt, NSInsetRect(caret, -160.0, -48.0));
+            ctx.hasCaretRect = true;
+            ctx.tapNearCaret = NSPointInRect(lastClickScreenPt, NSInsetRect(caret, -320.0, -72.0));
         }
-        return NO;
+        if (!ctx.hitIsText && !ctx.focusedIsDiscreteText && ctx.tapInFrontApp && frontPid > 0) {
+            CGRect winRect = CGRectZero;
+            if (copyFrontWindowFrame(frontPid, &winRect)) {
+                if (!CGRectContainsPoint(CGRectInset(winRect, -8.0, -8.0), qPt)) {
+                    ctx.tapInFrontApp = false;
+                } else if (qPt.y < winRect.origin.y + kWindowChromeHeight) {
+                    ctx.tapInWindowChrome = true;
+                }
+            }
+        }
     }
-    const BOOL ok = (now - lastTouchAt) <= kDirectTapFallbackWindow && focused && elementIsTextInput(focused);
     if (focused) CFRelease(focused);
-    return ok;
+    return erhai_osk_should_raise_for_tap(ctx) ? YES : NO;
 }
 
 - (void)touchedElsewhere {
-    lastTouchAt = CACurrentMediaTime();
+    const CFTimeInterval myTouchAt = CACurrentMediaTime();
+    lastTouchAt = myTouchAt;
     lastGestureDragged = NO;
+    const NSUInteger myTouchSeq = ++touchSeq;
     erhai_osk_pressed(&rise, false);
     if (rise.up != shown) [self settleAfter:0];
     if (rise.mode != ERHAI_OSK_AUTO) return;
     IMKInputController *controller = focus;
     const BOOL asks = !rise.up && rise.text;
     const NSRange before = asks ? controller.client.selectedRange : NSMakeRange(NSNotFound, 0);
-    for (NSNumber *after in @[@0.25, @(NSEvent.doubleClickInterval + 0.1)]) {
+    for (NSNumber *after in @[@0.22, @(NSEvent.doubleClickInterval + 0.08)]) {
         ++looks;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             --self->looks;
+            if (self->touchSeq != myTouchSeq || self->lastGestureDragged ||
+                (self->lastScrollAt > 0.0 && self->lastScrollAt >= myTouchAt - 0.05)) {
+                return;
+            }
             const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
             NSAppleEventDescriptor *nothing = [NSAppleEventDescriptor
                 appleEventWithEventClass:kASAppleScriptSuite eventID:kASLaunchEvent
                         targetDescriptor:[NSAppleEventDescriptor descriptorWithProcessIdentifier:front]
                                 returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
             [nothing sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendNeverInteract timeout:0 error:nil];
-            if (!asks || self->rise.up || self->focus != controller) return;
-            if (self->lastGestureDragged || ![self tapTargetsFocusedTextInput]) return;
-            const NSRange now = controller.client.selectedRange;
-            const BOOL blankText = !controller.client.length && focusedElementIsTextInput();
-            erhai_osk_looked(&self->rise, now.length, !NSEqualRanges(now, before), blankText);
-            if (self->rise.up && !focusedElementBlocksOsk()) [self settleAfter:0];
-            else if (focusedElementBlocksOsk()) self->rise.up = false;
+            if (!asks || self->rise.up || self->rise.pointer || self->focus != controller) return;
+            const NSRange nowRange = controller.client.selectedRange;
+            const BOOL moved = !NSEqualRanges(nowRange, before);
+            if (![self shouldRaiseForClient:controller.client fromFocusChange:NO caretMoved:moved]) return;
+            erhai_osk_looked(&self->rise, (nowRange.location != NSNotFound && nowRange.length > 0), true, false);
+            if (self->rise.up) [self settleAfter:0];
         });
     }
 }
@@ -675,16 +770,10 @@ static Keyboard *keyboard;
     // The client is still busy with the focus change it reports.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->focus != controller || self->enterSeq != seq) return;
-        self->caret = NSZeroRect;
-        [client attributesForCharacterIndex:0 lineHeightRectangle:&self->caret];
+        self->caret = queryClientCaretRect(client);
         // Without a field in the focus the length is INT_MAX. The Finder's icons take text too, to select a file by its name.
         const BOOL isText = client.length != INT_MAX &&
                             ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"];
-        if (isText && focusedElementBlocksOsk()) {
-            erhai_osk_focused(&self->rise, false, false);
-            [self settleAfter:kNextField];
-            return;
-        }
         if (!isText) {
             erhai_osk_focused(&self->rise, false, false);
             [self settleAfter:kNextField];
@@ -698,7 +787,7 @@ static Keyboard *keyboard;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRiseDebounce * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (self->enterSeq != seq || self->focus != controller) return;
-            const BOOL userTap = [self tapTargetsFocusedTextInput];
+            const BOOL userTap = [self shouldRaiseForClient:client fromFocusChange:YES caretMoved:NO];
             erhai_osk_focused(&self->rise, true, userTap);
             if (self->rise.up) [self settleAfter:0];
         });
