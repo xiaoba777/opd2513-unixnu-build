@@ -348,6 +348,7 @@ extern "C" bool iceland_dpu_refresh(uint32_t *frame,uint64_t *since_ns,uint32_t 
 extern "C" int iceland_dpu_vblank_register(void (*cb)(void *),void *ctx) __attribute__((weak_import));
 extern "C" void iceland_dpu_vblank_arm(bool enable) __attribute__((weak_import));
 extern "C" uint64_t iceland_dpu_vblank_last_abs(void) __attribute__((weak_import));
+extern "C" void iceland_gpu_display_latched(uint64_t latchAbs, uint32_t waitUs) __attribute__((weak_import));
 extern "C" uint32_t iceland_dpu_dfps_hz(void) __attribute__((weak_import));
 extern "C" int iceland_dpu_dfps_set(uint32_t hz) __attribute__((weak_import));
 extern "C" void iceland_dpu_sleep(bool asleep) __attribute__((weak_import));
@@ -1651,8 +1652,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 IOLockUnlock(gPhase1LatchLock);
                 obsSet(39, dropped);
             }
-            pendingE1 = {};
         }
+        // Feed the built-in panel only. A timed-out flush is not a presented frame.
+        // Staged swaps carry their own fence wait in pendingE1.
+        if(!pending && primary && !dpOut && icelandDpu && &iceland_gpu_display_latched)
+            iceland_gpu_display_latched(latchNow,pendingE1.fenceWaitUs);
+        pendingE1 = {};
         const uint32_t us=uint32_t(ns/1000);
         if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
         native_legacy_direct[5]=native_legacy_direct[5]+us;

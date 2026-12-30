@@ -23,7 +23,7 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
-#include "IcelandCpuGovernor.h"
+#include "IcelandCpuPolicy.h"
 
 extern "C" {
 volatile uint32_t iceland_thermal_unlock = 0u;
@@ -97,10 +97,6 @@ constexpr uint32_t kFcDbSet       = 0xfu;
 // SM8850P CPU TSENS TM blocks: tsens1 (0x0c22a000, 12 sensors -> dom0), tsens3 (0x0c22c000, 4 sensors -> dom1)
 constexpr uint64_t kTsensBase[2]  = { 0x0c22a000ULL, 0x0c22c000ULL };
 constexpr uint32_t kTsensCount[2] = { 12u, 4u };
-constexpr int32_t  kHotDeci       = 980;
-constexpr int32_t  kCoolDeci      = 930;
-constexpr int32_t  kTooHotDeci    = 1010;
-constexpr int32_t  kEmergDeci     = 1040;
 
 constexpr uint8_t kProtoBase = 0x10u;
 constexpr uint8_t kProtoPerf = 0x13u;
@@ -142,6 +138,7 @@ struct ScmiCtx {
 int scmiXfer(ScmiCtx &ctx, uint8_t proto, uint8_t msgId,
              const uint32_t *txWords, unsigned txCount,
              uint32_t *rxWords, unsigned maxRxWords, unsigned *outRxWords) {
+    if (outRxWords) *outRxWords = 0;
     uintptr_t sh = ctx.sram.va + kPdpTxShmemOff;
     uint32_t st = rd32(sh + 0x04);
     if (st == 0xffffffffu) return -19;
@@ -177,10 +174,11 @@ int scmiXfer(ScmiCtx &ctx, uint8_t proto, uint8_t msgId,
     if (st & 2u) return -5;
 
     uint32_t rlen = rd32(sh + 0x14);
-    if (rlen < 8u || rlen > 0x64u) return -22;
+    if (rlen < 8u || rlen > 0x64u || (rlen & 3u)) return -22;
     unsigned words = (rlen - 4u) / 4u;
     uint32_t status = rd32(sh + 0x1c);
-    if (outRxWords) *outRxWords = words > 1 ? words - 1 : 0;
+    if (words - 1 > maxRxWords) return -22;
+    if (outRxWords) *outRxWords = words - 1;
     for (unsigned i = 1; i < words && (i - 1) < maxRxWords; ++i) {
         rxWords[i - 1] = rd32(sh + 0x1c + i * 4u);
     }
@@ -262,12 +260,18 @@ inline int commitFastLocked(unsigned d, uint32_t target, FastRequest req) {
     return static_cast<int>(target);
 }
 
-inline uint32_t computeExtraFloorKhz(unsigned d, uint64_t nowAbs, uint32_t perfMode, bool sysLpm, uint32_t capKhz) {
+inline uint32_t currentMode() {
+    const uint32_t mode = __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED);
+    const bool lpm = (&iceland_pm_lpm && __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED));
+    return iceland_cpu_gov::effectiveMode(mode, lpm);
+}
+
+inline uint32_t computeExtraFloorKhz(unsigned d, uint64_t nowAbs, uint32_t perfMode, uint32_t capKhz) {
     uint32_t floor = 0u;
     const bool bootBoost = (nowAbs < __atomic_load_n(&gBootBoostUntilAbs, __ATOMIC_ACQUIRE));
     const bool gpuLight  = (nowAbs < __atomic_load_n(&gGpuLightUntilAbs, __ATOMIC_ACQUIRE));
     const bool gpuHeavy  = (nowAbs < __atomic_load_n(&gGpuHeavyUntilAbs, __ATOMIC_ACQUIRE));
-    const bool lpmActive = !bootBoost && (perfMode == 0u || (perfMode == 1u && sysLpm));
+    const bool lpmActive = perfMode == 0u;
 
     if (bootBoost && perfMode < 2u) {
         const uint32_t bf = d ? 1230000u : 1380000u;
@@ -324,12 +328,10 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     if (!ds.shouldUpdate(nowAbs)) return;
 
     const auto &dom = gSched.domains[domIdx];
-    const uint32_t perfMode = __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED);
-    const bool sysLpm = (&iceland_pm_lpm != nullptr &&
-                         __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
+    const uint32_t perfMode = currentMode();
     const uint32_t capIdx = __atomic_load_n(&ds.maxLevel, __ATOMIC_ACQUIRE);
     const uint32_t capKhz = capIdx < dom.count ? dom.levels[capIdx].khz : maxKhz;
-    const uint32_t extraFloor = computeExtraFloorKhz(domIdx, nowAbs, perfMode, sysLpm, capKhz);
+    const uint32_t extraFloor = computeExtraFloorKhz(domIdx, nowAbs, perfMode, capKhz);
     const uint32_t reqKhz = gTracker.domainDemandKhz(gSched.domainMask[domIdx], timestamp,
                                                      curKhz, maxKhz, capKhz, domIdx, perfMode, extraFloor);
     const uint32_t target = ds.clampLevel(iceland_cpu_gov::slowestAtLeast(dom, reqKhz));
@@ -374,7 +376,7 @@ void stateUpdate(perfcontrol_event event, uint32_t cpu, uint64_t timestamp, uint
 }
 
 void raiseToBoost(uint64_t nowAbs) {
-    const uint32_t perfMode = __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED);
+    const uint32_t perfMode = currentMode();
     for (unsigned d = 0; d < 2u; ++d) {
         const auto &dom = gSched.domains[d];
         if (!dom.count || !__atomic_load_n(&gSched.fcSetReady[d], __ATOMIC_ACQUIRE) || !gSched.fcLock[d]) continue;
@@ -474,6 +476,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
     uint32_t domCurIdx[2]  = { 0u, 0u };
     const unsigned scanDomains = numDomains > 2u ? 2u : numDomains;
 
+    iceland_cpu_gov::CpuCaps caps[2] = {};
     for (unsigned d = 0; d < scanDomains; ++d) {
         uint32_t domArg = d;
         char domName[17] = {};
@@ -482,20 +485,17 @@ void cpufreqWorker(void *arg, wait_result_t) {
             domFlags = rx[0];
             domSustainedKHz = rx[2];
             domSustainedPerf = rx[3];
-            memcpy(domName, &rx[4], 16);
+            if (rxN >= 8) memcpy(domName, &rx[4], 16);
             domName[16] = 0;
             if (rxN >= 9) domMult = rx[8];
         }
 
-        uint32_t curLevel = 0;
-        if (scmiXfer(ctx, kProtoPerf, kPerfLevelGet, &domArg, 1, rx, 20, &rxN) == 0 && rxN >= 1) {
-            curLevel = rx[0];
-        }
-
+        const int curRc = scmiXfer(ctx, kProtoPerf, kPerfLevelGet, &domArg, 1, rx, 20, &rxN);
+        const unsigned curWords = rxN;
+        const uint32_t curLevel = (!curRc && curWords) ? rx[0] : 0u;
         OppTable &dom = gSched.domains[d];
         dom = {};
-        dom.rateLimitUs = 1000u;
-
+        bool extended = false, complete = false;
         uint32_t maxOppPerf = domSustainedPerf;
         uint32_t maxOppKHz  = domSustainedKHz;
         uint32_t totalOpps  = 0u;
@@ -511,7 +511,8 @@ void cpufreqWorker(void *arg, wait_result_t) {
             const uint32_t numRet = descRx[0] & 0xfffu;
             const uint32_t numRem = (descRx[0] >> 16) & 0xffffu;
             if (numRet == 0u) break;
-            const unsigned stride = (descN >= 1u + numRet * 5u) ? 5u : ((descN >= 1u + numRet * 3u) ? 3u : 0u);
+            const unsigned stride = iceland_cpu_gov::descriptorStride(descN, numRet);
+            if (stride == 5) extended = true;
             if (page == 0u && descN >= 6u) {
                 iceland_power_log("[cpufreq] dom%u desc0 n=%u num=0x%x stride=%u w=(%u,%u,%u,%u,%u | %u,%u,%u,%u,%u)\n",
                                   d, descN, descRx[0], stride,
@@ -523,45 +524,33 @@ void cpufreqWorker(void *arg, wait_result_t) {
             if (stride == 0u) break;
             for (uint32_t k = 0; k < numRet; ++k) {
                 const uint32_t base = 1u + k * stride;
-                const uint32_t rawPerf = descRx[base + 0u];
-                const uint32_t latUs = descRx[base + 2u] & 0xffffu;
-                const uint32_t indFreq = (stride >= 5u) ? descRx[base + 3u] : 0u;
-                const uint32_t lvlIdx = (stride >= 5u) ? descRx[base + 4u] : 0u;
-                uint32_t pVal = rawPerf;
-                uint64_t fKHz = 0;
-                if (stride >= 5u && domSustainedPerf && rawPerf > (domSustainedPerf + 24u) &&
-                    lvlIdx <= (domSustainedPerf + 24u)) {
-                    // SM8850P PDP-SCMI v4.0 puts kHz in word 0/3 and level_index (0..max) in word 4.
-                    pVal = lvlIdx;
-                    if (indFreq > 0u) {
-                        fKHz = domMult ? ((uint64_t)indFreq * domMult) / 1000ULL : (uint64_t)indFreq;
-                    } else {
-                        fKHz = rawPerf;
-                    }
-                } else {
-                    if (pVal == 0u || (domSustainedPerf && pVal > (domSustainedPerf + 24u))) continue;
-                    if (indFreq > 0u) {
-                        fKHz = domMult ? ((uint64_t)indFreq * domMult) / 1000ULL : (uint64_t)indFreq;
-                    } else if (domSustainedPerf && domSustainedKHz) {
-                        fKHz = ((uint64_t)pVal * domSustainedKHz) / domSustainedPerf;
-                    } else {
-                        fKHz = pVal > 10000u ? (uint64_t)pVal : ((uint64_t)pVal * 1000ULL);
-                    }
-                }
-                if (pVal > maxOppPerf) maxOppPerf = pVal;
-                if (fKHz > maxOppKHz) maxOppKHz = static_cast<uint32_t>(fKHz);
-
+                OppLevel opp;
+                if (!iceland_cpu_gov::decodeOpp(&descRx[base], stride, domSustainedPerf,
+                                                domSustainedKHz, domMult, opp)) continue;
+                if (opp.perfVal > maxOppPerf) maxOppPerf = opp.perfVal;
+                if (opp.khz > maxOppKHz) maxOppKHz = opp.khz;
                 bool dup = false;
                 for (uint32_t j = 0; j < dom.count; ++j) {
-                    if (dom.levels[j].perfVal == pVal) { dup = true; break; }
+                    if (dom.levels[j].perfVal == opp.perfVal) { dup = true; break; }
                 }
                 if (!dup && dom.count < iceland_cpu_gov::kMaxOpps) {
-                    dom.levels[dom.count++] = { pVal, static_cast<uint32_t>(fKHz), latUs };
+                    dom.levels[dom.count++] = opp;
                 }
             }
             totalOpps += numRet;
             nextIdx += numRet;
-            if (numRem == 0u) break;
+            if (numRem == 0u) {
+                complete = true;
+                break;
+            }
+        }
+
+        const bool indexedProtocol = extended || (perfVer >> 16) >= 4u;
+        if (indexedProtocol && (!complete || dom.count < 2)) {
+            iceland_power_log("[cpufreq] dom%u incomplete SCMI table, skipping frequency control\n", d);
+            dom.count = 0;
+            __atomic_store_n(&gSched.fcSetReady[d], 0u, __ATOMIC_RELEASE);
+            continue;
         }
 
         // Insertion sort ascending by frequency (tie-break by perfVal)
@@ -576,8 +565,8 @@ void cpufreqWorker(void *arg, wait_result_t) {
             dom.levels[j] = key;
         }
 
-        // Fallback linear OPP table if firmware returned fewer than 2 descriptors
-        if (dom.count < 2u && maxOppPerf >= 1u && maxOppKHz > 0u) {
+        // Retain legacy fallback only. Never synthesize fast-channel IDs for indexed v4.
+        if (!indexedProtocol && dom.count < 2u && maxOppPerf >= 1u && maxOppKHz > 0u) {
             dom.count = 0u;
             const uint32_t step = (maxOppPerf > iceland_cpu_gov::kMaxOpps) ? ((maxOppPerf + iceland_cpu_gov::kMaxOpps - 1u) / iceland_cpu_gov::kMaxOpps) : 1u;
             for (uint32_t pv = 1u; pv <= maxOppPerf && dom.count < iceland_cpu_gov::kMaxOpps; pv += step) {
@@ -595,24 +584,22 @@ void cpufreqWorker(void *arg, wait_result_t) {
                             ? (capMHz ? iceland_cpu_gov::fastestAtMost(dom, capMHz * 1000u) : (dom.count - 1u))
                             : 0u;
 
-        // Map current perf level into sorted OPP table index
-        uint32_t curIdx = 0u;
-        for (uint32_t i = 0; i < dom.count; ++i) {
-            if (dom.levels[i].perfVal == curLevel) { curIdx = i; break; }
-            if (dom.levels[i].perfVal < curLevel) curIdx = i;
-        }
+        uint32_t curIdx = 0;
+        const bool curKnown = iceland_cpu_gov::readLevel(dom, curRc, curWords, curLevel, curIdx);
         domCurIdx[d] = curIdx;
 
         const uint32_t capKhz = dom.count ? dom.levels[bootCapIdx[d]].khz : gSched.maxKhz[d];
         iceland_power_log("[cpufreq] dom%u '%s' flags=0x%x opps=%u(tbl=%u) sust=%uMHz(%u) hwmax=%uMHz(%u) mult=%u cur=%u(%uMHz) cap=%u(%uMHz)\n",
                           d, domName, domFlags, totalOpps, dom.count, domSustainedKHz / 1000u, domSustainedPerf,
                           gSched.maxKhz[d] / 1000u, maxOppPerf, domMult,
-                          curLevel, (dom.count ? dom.levels[curIdx].khz / 1000u : 0u),
+                          curLevel, (curKnown ? dom.levels[curIdx].khz / 1000u : 0u),
                           (dom.count ? dom.levels[bootCapIdx[d]].perfVal : 0u), capKhz / 1000u);
 
+        if (dom.count) caps[d].init(dom, d, bootCapIdx[d]);
         if (mode >= 2u && dom.count >= 2u) {
             uint32_t initIdx = iceland_cpu_gov::slowestAtLeast(dom, 2000000u);
-            if (initIdx > bootCapIdx[d]) initIdx = bootCapIdx[d];
+            initIdx = caps[d].effective(initIdx < bootCapIdx[d] ? initIdx : bootCapIdx[d],
+                                        currentMode(), true, false);
             const uint32_t probePerf = dom.levels[initIdx].perfVal;
             bool usedFc = fcSetLevelRaw(d, probePerf);
             int setRc = 0;
@@ -621,32 +608,30 @@ void cpufreqWorker(void *arg, wait_result_t) {
                 setRc = scmiXfer(ctx, kProtoPerf, kPerfLevelSet, setArgs, 2, rx, 20, &rxN);
             }
             IOSleep(20);
-            uint32_t afterLevel = 0;
-            (void)scmiXfer(ctx, kProtoPerf, kPerfLevelGet, &domArg, 1, rx, 20, &rxN);
-            if (rxN >= 1) afterLevel = rx[0];
-            uint32_t afterIdx = initIdx;
-            if (afterLevel) {
-                for (uint32_t i = 0; i < dom.count; ++i) {
-                    if (dom.levels[i].perfVal == afterLevel) { afterIdx = i; break; }
-                }
-            }
+            const int getRc = scmiXfer(ctx, kProtoPerf, kPerfLevelGet, &domArg, 1, rx, 20, &rxN);
+            const uint32_t afterLevel = (!getRc && rxN) ? rx[0] : 0u;
+            uint32_t afterIdx = setRc == 0 ? initIdx : curIdx;
+            const bool known = iceland_cpu_gov::readLevel(dom, getRc, rxN, afterLevel, afterIdx);
             domCurIdx[d] = afterIdx;
-            iceland_power_log("[cpufreq] dom%u %s=%u(%uMHz) rc=%d -> now=%u(%uMHz) t=%d.%dC\n",
+            iceland_power_log("[cpufreq] dom%u %s=%u(%uMHz) rc=%d -> read=%d known=%u level=%u(%uMHz) t=%d.%dC\n",
                               d, usedFc ? "fc_set" : "set", probePerf, dom.levels[initIdx].khz / 1000u, setRc,
-                              afterLevel, dom.levels[afterIdx].khz / 1000u,
+                              getRc, known ? 1u : 0u, afterLevel, known ? dom.levels[afterIdx].khz / 1000u : 0u,
                               readDomainTempDeci(d) / 10, (readDomainTempDeci(d) < 0 ? -readDomainTempDeci(d) : readDomainTempDeci(d)) % 10);
         }
     }
 
     if (mode >= 2u && (tsensWin[0].va || tsensWin[1].va) &&
         (gSched.domains[0].count >= 2u || gSched.domains[1].count >= 2u)) {
+        iceland_cpu_gov::CpuThermal thermal[2] = {};
         for (unsigned d = 0; d < 2u; ++d) {
             if (!gSched.fcLock[d]) gSched.fcLock[d] = IOSimpleLockAlloc();
             const auto &dom = gSched.domains[d];
             if (!dom.count) continue;
-            gSched.sched[d].rateLimitAbs = absFromMs(4ULL);
+            gSched.sched[d].rateLimitAbs = absFromMs(iceland_cpu_gov::kRateLimitMs);
             __atomic_store_n(&gSched.sched[d].nextLevel, domCurIdx[d], __ATOMIC_RELEASE);
-            __atomic_store_n(&gSched.sched[d].maxLevel, bootCapIdx[d], __ATOMIC_RELEASE);
+            thermal[d].level = bootCapIdx[d];
+            const uint32_t initial = caps[d].effective(bootCapIdx[d], currentMode(), true, false);
+            __atomic_store_n(&gSched.sched[d].maxLevel, initial, __ATOMIC_RELEASE);
             __atomic_store_n(&gSched.curKhz[d], dom.levels[domCurIdx[d]].khz, __ATOMIC_RELEASE);
             __atomic_store_n(&gCpuLiveMaxMHz[d], gSched.maxKhz[d] / 1000u, __ATOMIC_RELEASE);
             __atomic_store_n(&gCpuLiveMHz[d], dom.levels[domCurIdx[d]].khz / 1000u, __ATOMIC_RELEASE);
@@ -662,7 +647,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
         gTracker.base = mach_absolute_time();
         gSched.inputBoostDurationAbs = absFromMs(iceland_cpu_gov::kInputBoostDurationMs);
 
-        // 10 s moderate boot floor + 60 s cool boot cap (2.4 GHz perf/W knee)
+        // 10 s moderate boot floor + 60 s quiet boot cap (2.2 GHz)
         const uint64_t bootAbs = mach_absolute_time();
         __atomic_store_n(&gBootBoostUntilAbs, bootAbs + absFromMs(10000ULL), __ATOMIC_RELEASE);
         __atomic_store_n(&gBootCapUntilAbs,   bootAbs + absFromMs(60000ULL), __ATOMIC_RELEASE);
@@ -670,7 +655,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
         if (gSched.fcLock[0] && gSched.fcLock[1]) {
             registerPerfcontrol();
             if (&sched_perfcontrol_inherit_recommendation_from_tg) {
-                // Keep Utility and Background thread groups on Cluster 0 (6x Oryon M).
+                // Let Utility/Background use the scheduler default instead of inheriting a group override.
                 sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_UTILITY, FALSE);
                 sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_BACKGROUND, FALSE);
             }
@@ -683,41 +668,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
             iceland_power_log("[cpufreq] fcLock alloc failed; running thermal monitor only\n");
         }
 
-        uint32_t thermalCapIdx[2] = { bootCapIdx[0], bootCapIdx[1] };
-        uint32_t balFloorIdx[2] = {};
-        uint32_t perfFloorIdx[2] = {};
-        uint32_t balSevereFloorIdx[2] = {};
-        uint32_t perfSevereFloorIdx[2] = {};
-        uint32_t emergMinIdx[2] = {};
-        uint32_t battEmergMinIdx[2] = {};
-        uint32_t balCapIdx[2] = {};
-        uint32_t lpmCapIdx[2] = {};
-        uint32_t boot60sCapIdx[2] = {};
-        uint32_t wakeCapBalIdx[2] = {};
-        uint32_t wakeCapLpmIdx[2] = {};
-
-        for (unsigned d = 0; d < scanDomains; ++d) {
-            const auto &dom = gSched.domains[d];
-            if (!dom.count) continue;
-            auto clampBoot = [&](uint32_t khz) -> uint32_t {
-                uint32_t idx = iceland_cpu_gov::fastestAtMost(dom, khz);
-                return idx > bootCapIdx[d] ? bootCapIdx[d] : idx;
-            };
-            balFloorIdx[d]        = clampBoot(d ? 2200000u : 1950000u);
-            perfFloorIdx[d]       = clampBoot(d ? 2800000u : 2400000u);
-            balSevereFloorIdx[d]  = clampBoot(d ? 1650000u : 1500000u);
-            perfSevereFloorIdx[d] = clampBoot(d ? 2200000u : 1950000u);
-            emergMinIdx[d]        = clampBoot(d ? 1200000u : 1100000u);
-            battEmergMinIdx[d]    = clampBoot(1200000u);
-            balCapIdx[d]          = clampBoot(d ? iceland_cpu_gov::kBalancedCapDom1Khz : iceland_cpu_gov::kBalancedCapDom0Khz);
-            lpmCapIdx[d]          = clampBoot(d ? iceland_cpu_gov::kLowPowerCapDom1Khz : iceland_cpu_gov::kLowPowerCapKhz);
-            boot60sCapIdx[d]      = clampBoot(2200000u);
-            wakeCapBalIdx[d]      = clampBoot(2100000u);
-            wakeCapLpmIdx[d]      = clampBoot(1600000u);
-        }
-
-        bool throttled[2] = { false, false };
-        uint64_t hotHoldUntilNs[2] = { 0, 0 };
+        bool throttled[2] = {};
         uint64_t lastThermalUpNs = 0;
         uint64_t lastLogNs = 0;
         __atomic_store_n(&gCpuWorkerReady, 1u, __ATOMIC_RELEASE);
@@ -775,93 +726,27 @@ void cpufreqWorker(void *arg, wait_result_t) {
             __atomic_fetch_add(&gCpuTempChecks, 1u, __ATOMIC_RELEASE);
 
             const bool thUnlock = (__atomic_load_n(&iceland_thermal_unlock, __ATOMIC_RELAXED) != 0u);
-            const uint32_t pMode = __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED);
-            const bool sysLpm = (&iceland_pm_lpm != nullptr &&
-                                 __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
+            const uint32_t pMode = currentMode();
             const bool bootBoost = (nowAbs < __atomic_load_n(&gBootBoostUntilAbs, __ATOMIC_ACQUIRE));
             const bool bootCap   = (nowAbs < __atomic_load_n(&gBootCapUntilAbs, __ATOMIC_ACQUIRE));
             const bool wakeQuiet = (nowAbs < __atomic_load_n(&gWakeCapUntilAbs, __ATOMIC_ACQUIRE));
             const bool gpuHeavy  = (nowAbs < __atomic_load_n(&gGpuHeavyUntilAbs, __ATOMIC_ACQUIRE));
-            const bool lpmActive = !bootBoost && (pMode == 0u || (pMode == 1u && sysLpm));
-            const bool perfHigh  = (pMode == 2u);
-            const bool perfMax   = (pMode >= 3u);
-
-            int32_t effEmerg  = 900;
-            int32_t effTooHot = 830;
-            int32_t effHot    = 760;
-            int32_t effCool   = 700;
-            const bool usePerfFloors = (thUnlock || pMode >= 2u);
-            if (thUnlock || pMode >= 3u) {
-                effEmerg = 1040; effTooHot = 1010; effHot = 960; effCool = 910;
-            } else if (pMode == 2u) {
-                effEmerg = 990; effTooHot = 930; effHot = 860; effCool = 800;
-            } else if (pMode == 0u) {
-                effEmerg = 860; effTooHot = 780; effHot = 700; effCool = 640;
-            }
+            const auto limits = iceland_cpu_gov::cpuLimits(pMode, thUnlock);
 
             for (unsigned d = 0; d < scanDomains; ++d) {
                 const auto &dom = gSched.domains[d];
                 if (!dom.count) continue;
-                const uint32_t modeFloor       = usePerfFloors ? perfFloorIdx[d]       : balFloorIdx[d];
-                const uint32_t modeSevereFloor = usePerfFloors ? perfSevereFloorIdx[d] : balSevereFloorIdx[d];
-                if (temp[d] > -1000) {
-                    uint32_t cap = thermalCapIdx[d];
-                    const bool holdActive = (tNs < hotHoldUntilNs[d]);
-                    if (battT >= 435) {
-                        hotHoldUntilNs[d] = tNs + 4000000000ULL;
-                        if (cap > battEmergMinIdx[d]) cap = battEmergMinIdx[d];
-                    } else if (temp[d] >= effEmerg) {
-                        hotHoldUntilNs[d] = tNs + ((thUnlock || pMode >= 3u) ? 500000000ULL : 2000000000ULL);
-                        if (cap > emergMinIdx[d]) {
-                            const uint32_t stepDown = (thUnlock || pMode >= 3u) ? 2u : 4u;
-                            cap = (cap > emergMinIdx[d] + stepDown) ? (cap - stepDown) : emergMinIdx[d];
-                        }
-                    } else if (temp[d] >= effTooHot || battT >= 415) {
-                        hotHoldUntilNs[d] = tNs + ((thUnlock || pMode >= 3u) ? 500000000ULL : 1000000000ULL);
-                        if (cap > modeSevereFloor) {
-                            const uint32_t stepDown = (thUnlock || pMode >= 3u) ? 1u : 2u;
-                            cap = (cap > modeSevereFloor + stepDown) ? (cap - stepDown) : modeSevereFloor;
-                        } else if (allowClimb && cap < modeSevereFloor) {
-                            cap = (cap + 1u <= modeSevereFloor) ? (cap + 1u) : modeSevereFloor;
-                        }
-                    } else if (temp[d] >= effHot || battT >= 395) {
-                        if (cap > modeFloor) {
-                            cap = (cap > modeFloor + 1u) ? (cap - 1u) : modeFloor;
-                        } else if (allowClimb && cap < modeFloor) {
-                            cap = (cap + 1u <= modeFloor) ? (cap + 1u) : modeFloor;
-                        }
-                    } else if (allowClimb && temp[d] <= effCool && battT < 390 && cap < bootCapIdx[d]) {
-                        const uint32_t maxRecov = holdActive ? modeFloor : bootCapIdx[d];
-                        const uint32_t climbStep = (thUnlock || pMode >= 3u) ? 4u : 2u;
-                        if (cap < maxRecov) {
-                            cap = (cap + climbStep <= maxRecov) ? (cap + climbStep) : maxRecov;
-                        }
-                    } else if (allowClimb && cap < modeFloor && battT < 415) {
-                        const uint32_t climbStep = (thUnlock || pMode >= 3u) ? 4u : 2u;
-                        cap = (cap + climbStep <= modeFloor) ? (cap + climbStep) : modeFloor;
-                    }
-                    if (cap != thermalCapIdx[d]) {
-                        thermalCapIdx[d] = cap;
-                        const bool nowThrot = (cap < bootCapIdx[d]);
-                        if (nowThrot != throttled[d] || temp[d] >= effTooHot) {
-                            throttled[d] = nowThrot;
-                            iceland_power_log("[cpufreq] thermal dom%u t=%d.%dC -> cap=%u(%uMHz)\n",
-                                              d, temp[d] / 10, (temp[d] < 0 ? -temp[d] : temp[d]) % 10,
-                                              dom.levels[cap].perfVal, dom.levels[cap].khz / 1000u);
-                        }
-                    }
+                thermal[d].sample(caps[d], pMode, thUnlock, temp[d], battT, tNs, allowClimb);
+                const uint32_t cap = thermal[d].level;
+                const bool nowThrot = cap < bootCapIdx[d];
+                if (nowThrot != throttled[d]) {
+                    throttled[d] = nowThrot;
+                    iceland_power_log("[cpufreq] thermal dom%u die=%d batt=%d -> cap=%u(%uMHz)\n",
+                                      d, temp[d], battT, dom.levels[cap].perfVal, dom.levels[cap].khz / 1000u);
                 }
 
-                uint32_t effCap = thermalCapIdx[d];
-                if (lpmActive && lpmCapIdx[d] < effCap) effCap = lpmCapIdx[d];
-                if (!thUnlock && !lpmActive && !perfHigh && !perfMax && balCapIdx[d] < effCap) effCap = balCapIdx[d];
-                if (wakeQuiet && !bootBoost && !gpuHeavy && !perfHigh && !perfMax) {
-                    const uint32_t wCap = lpmActive ? wakeCapLpmIdx[d] : wakeCapBalIdx[d];
-                    if (wCap < effCap) effCap = wCap;
-                }
-                if (bootCap && !perfHigh && !perfMax && boot60sCapIdx[d] < effCap) effCap = boot60sCapIdx[d];
-                if (effCap > bootCapIdx[d]) effCap = bootCapIdx[d];
-
+                const uint32_t effCap = caps[d].effective(cap, pMode, bootCap,
+                                                          wakeQuiet && !bootBoost && !gpuHeavy);
                 __atomic_store_n(&gSched.sched[d].maxLevel, effCap, __ATOMIC_RELEASE);
                 if (gSched.fcLock[d] && __atomic_load_n(&gSched.sched[d].nextLevel, __ATOMIC_RELAXED) > effCap) {
                     FcGuard guard(gSched.fcLock[d]);
@@ -873,12 +758,15 @@ void cpufreqWorker(void *arg, wait_result_t) {
 
             if (&iceland_thermal_update_iopm != nullptr) {
                 uint32_t warn = 0u;
-                if (maxT >= effEmerg || battT >= 445) warn = 10u;
-                else if (maxT >= effTooHot || battT >= 425) warn = 5u;
+                if (maxT >= limits.emergency || battT >= iceland_cpu_gov::kBatteryEmergency) warn = 10u;
+                else if (maxT >= limits.severe || battT >= iceland_cpu_gov::kBatterySevere) warn = 5u;
                 uint32_t minPct = 100u;
                 for (unsigned d = 0; d < scanDomains; ++d) {
-                    if (!bootCapIdx[d]) continue;
-                    uint32_t p = (thermalCapIdx[d] * 100u + bootCapIdx[d] / 2u) / bootCapIdx[d];
+                    const auto &dom = gSched.domains[d];
+                    if (!dom.count) continue;
+                    const uint32_t mhz = dom.levels[bootCapIdx[d]].khz / 1000u;
+                    if (!mhz) continue;
+                    const uint32_t p = (dom.levels[thermal[d].level].khz / 1000u * 100u + mhz / 2u) / mhz;
                     if (p < minPct) minPct = p;
                 }
                 iceland_thermal_update_iopm(warn, minPct);

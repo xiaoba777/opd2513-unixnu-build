@@ -54,10 +54,10 @@ on:
         default: "iceland/a840-main"
         type: string
       enable_native_metal:
-        description: Build arm64e NativeAdrenoMetal.bundle for GPU acceleration (keep false for first bring-up build)
+        description: Build arm64e NativeAdrenoMetal.bundle for GPU acceleration
         required: true
         type: boolean
-        default: false
+        default: true
       build_userdata:
         description: Also build SHNGROOT userdata-root.img (large download; uploaded zstd-compressed in 4 GiB parts)
         required: true
@@ -191,9 +191,21 @@ jobs:
           PY
           fi
 
+      - name: Restore cached X64 host tools and Rust toolchain
+        if: ${{ runner.arch == 'X64' }}
+        id: x64_tools_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/x64-tools
+            ~/.rustup
+            ~/.cargo/bin
+          key: opd2513-x64-tools-${{ runner.os }}-${{ runner.arch }}-nm-${{ inputs.enable_native_metal }}-v1
+
       - name: Install host tools
         env:
           ENABLE_NM: ${{ inputs.enable_native_metal }}
+          X64_TOOLS_CACHE_HIT: ${{ steps.x64_tools_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           if [ "${{ runner.arch }}" = "X64" ]; then
@@ -201,40 +213,48 @@ jobs:
             TOOLS_ROOT="$HOME/x64-tools"
             TOOLS_BIN="$TOOLS_ROOT/bin"
             CONDA_ENV="$TOOLS_ROOT/conda"
-            mkdir -p "$TOOLS_BIN" "$TOOLS_ROOT/tmp"
-            curl -fsSL --retry 5 "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$TOOLS_ROOT/tmp" bin/micromamba
-            "$TOOLS_ROOT/tmp/bin/micromamba" create -y -p "$CONDA_ENV" -c conda-forge --override-channels \
-              clang=22 lld=22 llvm-tools=22 cmake ninja bison m4 pkg-config openssl zstd glslang dtc
-            for t in cmake ninja m4 pkg-config zstd glslang glslangValidator dtc fdtdump fdtget fdtput \
-                     llvm-objcopy llvm-ar llvm-lib llvm-rc llvm-nm llvm-strip llvm-readobj llvm-symbolizer \
-                     lld lld-link ld.lld wasm-ld; do
-              if [ -x "$CONDA_ENV/bin/$t" ]; then
-                ln -sf "$CONDA_ENV/bin/$t" "$TOOLS_BIN/$t"
+            if [ "$X64_TOOLS_CACHE_HIT" = "true" ] && [ -x "$CONDA_ENV/bin/clang" ] && [ -x "$TOOLS_BIN/ipsw" ] && [ -x "$TOOLS_BIN/mcopy" ] && [ -x "$TOOLS_BIN/unifdef" ] && [ -x "$TOOLS_BIN/bison" ]; then
+              echo "Reusing cached X64 host tools"
+            else
+              rm -rf "$TOOLS_ROOT/tmp"
+              mkdir -p "$TOOLS_BIN" "$TOOLS_ROOT/tmp"
+              curl -fsSL --retry 5 "https://micro.mamba.pm/api/micromamba/osx-64/latest" | tar -xj -C "$TOOLS_ROOT/tmp" bin/micromamba
+              "$TOOLS_ROOT/tmp/bin/micromamba" create -y -p "$CONDA_ENV" -c conda-forge --override-channels \
+                clang=22 lld=22 llvm-tools=22 cmake ninja bison m4 pkg-config openssl zstd glslang dtc
+              for t in cmake ninja m4 pkg-config zstd glslang glslangValidator dtc fdtdump fdtget fdtput \
+                       llvm-objcopy llvm-ar llvm-lib llvm-rc llvm-nm llvm-strip llvm-readobj llvm-symbolizer \
+                       lld lld-link ld.lld wasm-ld; do
+                if [ -x "$CONDA_ENV/bin/$t" ]; then
+                  ln -sf "$CONDA_ENV/bin/$t" "$TOOLS_BIN/$t"
+                fi
+              done
+              # Wrap conda bison so BISON_PKGDATADIR/M4 never leak into Apple's Xcode /usr/bin/bison during XNU builds.
+              printf '#!/bin/sh\nBISON_PKGDATADIR="%s/share/bison" M4="%s/bin/m4" exec "%s/bin/bison" "$@"\n' "$CONDA_ENV" "$CONDA_ENV" "$CONDA_ENV" > "$TOOLS_BIN/bison"
+              chmod 755 "$TOOLS_BIN/bison"
+              ln -sf "$CONDA_ENV/bin/pkg-config" "$TOOLS_BIN/pkgconf"
+              if [ ! -x "$TOOLS_BIN/glslangValidator" ] && [ -x "$TOOLS_BIN/glslang" ]; then
+                ln -sf "$TOOLS_BIN/glslang" "$TOOLS_BIN/glslangValidator"
               fi
-            done
-            # Wrap conda bison so BISON_PKGDATADIR/M4 never leak into Apple's Xcode /usr/bin/bison during XNU builds.
-            printf '#!/bin/sh\nBISON_PKGDATADIR="%s/share/bison" M4="%s/bin/m4" exec "%s/bin/bison" "$@"\n' "$CONDA_ENV" "$CONDA_ENV" "$CONDA_ENV" > "$TOOLS_BIN/bison"
-            chmod 755 "$TOOLS_BIN/bison"
-            ln -sf "$CONDA_ENV/bin/pkg-config" "$TOOLS_BIN/pkgconf"
-            if [ ! -x "$TOOLS_BIN/glslangValidator" ] && [ -x "$TOOLS_BIN/glslang" ]; then
-              ln -sf "$TOOLS_BIN/glslang" "$TOOLS_BIN/glslangValidator"
+              # Build tiny C utilities (mtools, unifdef) with Apple clang from Xcode
+              curl -fsSL --retry 5 "https://ftpmirror.gnu.org/gnu/mtools/mtools-4.0.48.tar.gz" -o "$TOOLS_ROOT/tmp/mtools.tgz"
+              tar -xzf "$TOOLS_ROOT/tmp/mtools.tgz" -C "$TOOLS_ROOT/tmp"
+              (cd "$TOOLS_ROOT/tmp/mtools-4.0.48" && ./configure --prefix="$TOOLS_ROOT/mtools" CFLAGS="-O2 -Wno-error" >/dev/null && make -j4 >/dev/null && make install >/dev/null)
+              for f in "$TOOLS_ROOT/mtools/bin/"*; do
+                [ -x "$f" ] && ln -sf "$f" "$TOOLS_BIN/$(basename "$f")"
+              done
+              curl -fsSL --retry 5 "https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz" -o "$TOOLS_ROOT/tmp/unifdef.tgz"
+              tar -xzf "$TOOLS_ROOT/tmp/unifdef.tgz" -C "$TOOLS_ROOT/tmp"
+              (cd "$TOOLS_ROOT/tmp/unifdef-2.12" && make -j4 CC=cc CFLAGS="-O2 -Wno-error" >/dev/null && install -m 755 unifdef "$TOOLS_BIN/unifdef")
+              # Official prebuilt ipsw x86_64 binary
+              curl -fsSL --retry 5 "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz" -o "$TOOLS_ROOT/tmp/ipsw.tgz"
+              tar -xzf "$TOOLS_ROOT/tmp/ipsw.tgz" -C "$TOOLS_ROOT/tmp" ipsw
+              install -m 755 "$TOOLS_ROOT/tmp/ipsw" "$TOOLS_BIN/ipsw"
+              rm -rf "$TOOLS_ROOT/tmp"
             fi
-            # Build tiny C utilities (mtools, unifdef) with Apple clang from Xcode
-            curl -fsSL --retry 5 "https://ftpmirror.gnu.org/gnu/mtools/mtools-4.0.48.tar.gz" -o "$TOOLS_ROOT/tmp/mtools.tgz"
-            tar -xzf "$TOOLS_ROOT/tmp/mtools.tgz" -C "$TOOLS_ROOT/tmp"
-            (cd "$TOOLS_ROOT/tmp/mtools-4.0.48" && ./configure --prefix="$TOOLS_ROOT/mtools" CFLAGS="-O2 -Wno-error" >/dev/null && make -j4 >/dev/null && make install >/dev/null)
-            for f in "$TOOLS_ROOT/mtools/bin/"*; do
-              [ -x "$f" ] && ln -sf "$f" "$TOOLS_BIN/$(basename "$f")"
-            done
-            curl -fsSL --retry 5 "https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz" -o "$TOOLS_ROOT/tmp/unifdef.tgz"
-            tar -xzf "$TOOLS_ROOT/tmp/unifdef.tgz" -C "$TOOLS_ROOT/tmp"
-            (cd "$TOOLS_ROOT/tmp/unifdef-2.12" && make -j4 CC=cc CFLAGS="-O2 -Wno-error" >/dev/null && install -m 755 unifdef "$TOOLS_BIN/unifdef")
-            # Official prebuilt ipsw x86_64 binary
-            curl -fsSL --retry 5 "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz" -o "$TOOLS_ROOT/tmp/ipsw.tgz"
-            tar -xzf "$TOOLS_ROOT/tmp/ipsw.tgz" -C "$TOOLS_ROOT/tmp" ipsw
-            install -m 755 "$TOOLS_ROOT/tmp/ipsw" "$TOOLS_BIN/ipsw"
             if [ "$ENABLE_NM" = "true" ]; then
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+              if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+              fi
               echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
             fi
             echo "$TOOLS_BIN" >> "$GITHUB_PATH"
@@ -242,7 +262,6 @@ jobs:
               echo "PKG_CONFIG_PATH=$CONDA_ENV/lib/pkgconfig"
               echo "OPENSSL_ROOT_DIR=$CONDA_ENV"
             } >> "$GITHUB_ENV"
-            rm -rf "$TOOLS_ROOT/tmp"
             # Populate /usr/local/opt/* paths queried by UniXNU/drivers.
             # Do NOT symlink clang into /usr/local/opt/llvm/bin/ so XNU keeps compiling with Apple Clang.
             sudo mkdir -p /usr/local/opt/llvm/bin /usr/local/opt/lld/bin /usr/local/opt/bison/bin
@@ -354,7 +373,9 @@ jobs:
             git clone --no-tags --depth 1 --branch "$NM_REF" "https://github.com/${NM_REPO}.git" "$WORKSPACE_ROOT/NativeMetal"
             echo "NATIVE_METAL_DIR=$WORKSPACE_ROOT/NativeMetal" >> "$GITHUB_ENV"
             echo "UNIXNU_NATIVEMETAL_DIR=$WORKSPACE_ROOT/NativeMetal" >> "$GITHUB_ENV"
-            rustup toolchain install 1.98.0 --profile minimal --component rust-src
+            if ! rustc +1.98.0 --version >/dev/null 2>&1; then
+              rustup toolchain install 1.98.0 --profile minimal --component rust-src
+            fi
             rustc +1.98.0 --version
 
             python3 - "$WORKSPACE_ROOT/NativeMetal" <<'PY'
@@ -485,6 +506,67 @@ jobs:
                       print('stripped', p)
           PY
 
+      - name: Compute deterministic cache keys
+        id: cache_keys
+        env:
+          ENABLE_NM: ${{ inputs.enable_native_metal }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, re, subprocess, sys
+          from pathlib import Path
+
+          board = Path(os.environ['BOARD_DIR'])
+          ws = Path(os.environ['WORKSPACE_ROOT'])
+          runner_temp = os.environ['RUNNER_TEMP']
+
+          def digest_paths(paths):
+              h = hashlib.sha256()
+              for p in sorted(paths):
+                  if p.is_file():
+                      h.update(str(p.relative_to(board)).encode() + b'\0')
+                      h.update(p.read_bytes() + b'\0')
+              return h.hexdigest()[:16]
+
+          xc = subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines()
+          xc_clean = '-'.join(re.sub(r'[^A-Za-z0-9._-]+', '-', ln).strip('-') for ln in xc[:2] if ln.strip())
+          py_hash = hashlib.sha256(sys.executable.encode()).hexdigest()[:12]
+          xcode_id = f'{xc_clean}-py{py_hash}'
+          rt_hash = hashlib.sha256(runner_temp.encode()).hexdigest()[:12]
+
+          ath_files = [board / 'scripts/build-opd2513-ath12k-wifi.py', board / 'configs/iceland_macos_defconfig']
+          if (board / 'patches/ath12k').is_dir():
+              ath_files.extend(p for p in (board / 'patches/ath12k').rglob('*') if p.is_file())
+          ath12k_hash = digest_paths(ath_files)
+
+          uefi_hash = digest_paths([board / 'board.toml'])
+
+          xnu_files = [board / 'configs/iceland_macos_defconfig', board / 'board.toml']
+          for sub in ('patches/xnu-12377', 'patches/core'):
+              d = board / sub
+              if d.is_dir():
+                  xnu_files.extend(p for p in d.rglob('*') if p.is_file())
+          xnu_hash = digest_paths(xnu_files)
+
+          nm_rev = 'none'
+          nm_dir = ws / 'NativeMetal'
+          if os.environ.get('ENABLE_NM') == 'true' and (nm_dir / '.git').exists():
+              nm_rev = subprocess.check_output(['git', '-C', str(nm_dir), 'rev-parse', '--short=12', 'HEAD'], text=True).strip()
+
+          values = {
+              'xcode_id': xcode_id,
+              'runner_temp_hash': rt_hash,
+              'ath12k_hash': ath12k_hash,
+              'nm_rev': nm_rev,
+              'uefi_hash': uefi_hash,
+              'xnu_hash': xnu_hash,
+          }
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as fh:
+              for k, v in values.items():
+                  fh.write(f'{k}={v}\n')
+                  print(f'{k}={v}')
+          PY
+
       - name: Fetch dependencies and verify patch series
         working-directory: ${{ runner.temp }}/iceland-ws/checkouts/UniXNU
         env:
@@ -505,6 +587,43 @@ jobs:
           cp -a "$CORE_DIR/drivers/Adreno740" "$TREE/drivers/Adreno740"
           test -f "$TREE/drivers/Adreno740/NativeAdrenoABI.h"
           echo "Staged real directory $TREE/drivers/Adreno740 (preserved across tree.assemble)"
+
+      - name: Restore cached NativeMetal Mesa, AIR seed, and Cargo target
+        if: ${{ !inputs.preflight_only && inputs.enable_native_metal }}
+        id: nm_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-work
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-venv
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/mesa-tools
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/mesa-tu-macos27
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-air-seed-macos27
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work/cargo-target
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/native-metal-v2-work/rust-source-stamp.json
+            ~/.cargo/registry/cache
+          key: opd2513-nm-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.xcode_id }}-${{ inputs.core_ref }}-${{ steps.cache_keys.outputs.nm_rev }}-${{ steps.cache_keys.outputs.runner_temp_hash }}-v1
+
+      - name: Restore cached UEFI build directory
+        if: ${{ !inputs.preflight_only }}
+        id: uefi_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/iceland-uefi/Build/icelandPkg
+          key: opd2513-uefi-${{ runner.os }}-${{ runner.arch }}-${{ inputs.uefi_ref }}-${{ inputs.core_ref }}-${{ steps.cache_keys.outputs.uefi_hash }}-${{ steps.cache_keys.outputs.runner_temp_hash }}-v1
+
+      - name: Restore cached XNU kernel objects and headers
+        if: ${{ !inputs.preflight_only }}
+        id: xnu_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/xnu-work
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/.cache/fakeroot
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/xnu/obj
+            ${{ runner.temp }}/iceland-ws/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/xnu-inputs.json
+          key: opd2513-xnu-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.xcode_id }}-${{ inputs.core_ref }}-${{ steps.cache_keys.outputs.xnu_hash }}-${{ steps.cache_keys.outputs.runner_temp_hash }}-v1
 
       - name: Stage and SHA-256-verify owner OPD2513 firmware
         if: ${{ !inputs.preflight_only }}
@@ -545,16 +664,29 @@ jobs:
               fh.write('\n## OPD2513 16G+512G Firmware Verification\n\n' + summary + '\n')
           PY
 
+      - name: Restore cached Ath12k Wi-Fi kernel objects
+        if: ${{ !inputs.preflight_only }}
+        id: ath12k_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/iceland-ws/ath12k-objs
+          key: opd2513-ath12k-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.xcode_id }}-${{ inputs.core_ref }}-${{ inputs.sheng_ref }}-${{ steps.cache_keys.outputs.ath12k_hash }}-v1
+
       - name: Prebuild Ath12k Wi-Fi kernel objects
         if: ${{ !inputs.preflight_only }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ATH12K_CACHE_HIT: ${{ steps.ath12k_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           out="$WORKSPACE_ROOT/ath12k-objs"
           mkdir -p "$out"
-          PYTHONPATH="$CORE_DIR/scripts" UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 \
-            python3 "$BOARD_DIR/scripts/build-opd2513-ath12k-wifi.py" "$SHENG_DIR/drivers/Ath12kWifi" "$out"
+          if [ "$ATH12K_CACHE_HIT" = "true" ] && [ -f "$out/build-report.json" ] && [ "$(find "$out" -maxdepth 1 -name '*.o' | wc -l | tr -d ' ')" -gt 0 ]; then
+            echo "Reusing cached Ath12k objects"
+          else
+            PYTHONPATH="$CORE_DIR/scripts" UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 \
+              python3 "$BOARD_DIR/scripts/build-opd2513-ath12k-wifi.py" "$SHENG_DIR/drivers/Ath12kWifi" "$out"
+          fi
           count=$(find "$out" -maxdepth 1 -name '*.o' | wc -l | tr -d ' ')
           [ "$count" -gt 0 ] || { echo "::error::Ath12k prebuild produced no .o files"; exit 1; }
           test -f "$out/build-report.json" || { echo "::error::Ath12k prebuild missing build-report.json"; exit 1; }
@@ -658,6 +790,8 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID || '25130001' }}
         run: |
           set -euo pipefail
+          # Force XNU relink against freshly built package/ archives when reusing cached object files.
+          rm -f "$CORE_DIR/out/iceland/macos-27.3-26C5035r/iceland_macos/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"*
           ./unixnu defconfig iceland_macos_defconfig -D "$BOARD_DIR" --target DEBUG
           ./unixnu ipsw fetch -D "$BOARD_DIR" --target DEBUG
           ./unixnu build kernel package firmware payload -D "$BOARD_DIR" --uefi "$UEFI_DIR" \

@@ -9,7 +9,7 @@
 //   gpu-metal=1               Publish AGXAccelerator (: IOGraphicsFamily IOAccelerator) for macOS 27.3 Metal discovery.
 //   iceland-gpu-perf=<1..18>  Initial GX performance level (default 18 = 1200 MHz).
 //   iceland-gpu-bw=<1..11>    Override DDR bandwidth level.
-//   iceland-gpu-dcvs=1        Enable GMU CX busy counter 16 ms DCVS loop.
+//   iceland-gpu-dcvs=1        Enable GMU busy counter and display-aware DCVS loop.
 //   iceland-gpu-pool=<MiB>    Contiguous write-combine BO pool size (default 1024 MiB).
 //   iceland-gpu-delay=<s>     Optional startup delay in seconds.
 #include <IOKit/IOService.h>
@@ -65,7 +65,9 @@ extern bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
 volatile uint64_t native_adreno_fence_phys = 0;
 }
 
+#include "IcelandGpuGovernor.h"
 #include "IcelandA840HwInit.h"
+extern "C" uint32_t iceland_dpu_dfps_hz(void) __attribute__((weak_import));
 #include "NativeAdrenoGmuContext.h"
 #include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoCpInit.h"
@@ -869,6 +871,10 @@ int clientRound(IOService *service) {
 }
 
 static uint32_t gDcvsLevel, gDcvsChanges;
+static IcelandGpuDisplayFeedback gDisplayFeedback = {};
+static uint32_t gGpuCapMHz = 0;
+static uint32_t gGpuPanelHz = 0;
+static uint64_t gGpuLimitStatus = 0;
 static volatile uint32_t gGpuLiveMHz = 0;
 static volatile uint32_t gGpuLiveMaxMHz = 1200;
 static volatile uint32_t gGpuLiveBusyPct = 0;
@@ -896,7 +902,7 @@ static bool gpuDcvsVoteRaw(uint32_t level, uint32_t bw) {
     return ok;
 }
 static bool gpuDcvsVote(uint32_t level, uint32_t minBw = 3u) {
-    // During the first 25s of boot OR heavy 3D / 144Hz Liquid Glass compositing, vote higher DDR/NOC
+    // During the first 8s of boot OR heavy 3D / 144Hz Liquid Glass compositing, vote higher DDR/NOC
     // bandwidth so 3392x2400x4@144Hz multi-layer backdrop blur never starves LPDDR5X; at idle,
     // allow bw=2 (5.28 GB/s, still >35% above 3.91 GB/s DPU scanout) in PowerSave/Balanced.
     uint32_t bw = (level < IHF_GPU_LEVELS) ? ihf_gpu_levels[level].bw : 11u;
@@ -923,7 +929,13 @@ extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern "C" volatile uint32_t iceland_pm_lpm __attribute__((weak_import));
 extern "C" volatile uint32_t iceland_thermal_unlock __attribute__((weak_import));
 extern "C" volatile uint32_t iceland_perf_mode __attribute__((weak_import));
-#include "IcelandGpuGovernor.h"
+static uint32_t gpuEffectiveMode() {
+    const uint32_t selected = (&iceland_perf_mode != nullptr)
+        ? __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED) : 1u;
+    const bool lpm = &iceland_pm_lpm && __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED);
+    return iceland_gpu::effectiveMode(selected, lpm);
+}
+
 static void gpuDcvsThread(void *, wait_result_t) {
     uint32_t topMax = IHF_GPU_LEVELS - 1, arg = 0, minLevel = 1;
     if (PE_parse_boot_argn("iceland-gpu-dcvs-max", &arg, sizeof arg) && arg >= 1 && arg < IHF_GPU_LEVELS) topMax = arg;
@@ -932,16 +944,21 @@ static void gpuDcvsThread(void *, wait_result_t) {
     uint64_t bootBwTicks = 0;
     nanoseconds_to_absolutetime(8ull * NSEC_PER_SEC, &bootBwTicks);
     __atomic_store_n(&gDcvsBootEndTicks, mach_absolute_time() + bootBwTicks, __ATOMIC_RELEASE);
-    const uint32_t standbyLvl = (topMax >= 5u) ? 5u : topMax;       // L5 = 342 MHz gentle wake standby
-    const uint32_t uiLpmFloorLvl = (topMax >= 6u) ? 6u : topMax;    // L6 = 382 MHz (0x3c) low-power PowerSave touch/UI floor
-    const uint32_t uiLpmCapLvl = (topMax >= 10u) ? 10u : topMax;    // L10 = 539 MHz PowerSave/LPM ceiling
-    const uint32_t uiFloorLvl = (topMax >= 12u) ? 12u : topMax;     // L12 = 646 MHz Performance/Extreme standby floor
-    const uint32_t uiBalCapLvl = (topMax >= 14u) ? 14u : topMax;    // L14 = 826 MHz Balanced daily ceiling
-    const uint32_t uiBalFloorLvl = (topMax >= 10u) ? 10u : topMax;  // L10 = 539 MHz (BW=3) Balanced cool 120Hz UI floor
-    const uint32_t uiPerfFloorLvl = (topMax >= 16u) ? 16u : topMax; // L16 = 967 MHz Performance snappy UI floor (unchanged)
-    const uint32_t uiDragFloorLvl = (topMax >= 18u) ? 18u : topMax; // L18 = 1200 MHz Extreme UI floor (unchanged)
-    const uint32_t start = topMax >= 5u ? 5u : 1u;
-    uint32_t cur = minLevel > start ? minLevel : start;
+    const auto level = [minLevel, topMax](uint32_t wanted) {
+        return iceland_gpu::clampLevel(wanted, minLevel, topMax);
+    };
+    const uint32_t standbyLvl = level(5), uiLpmFloorLvl = level(6);
+    const uint32_t uiFloorLvl = level(12), uiBalFloorLvl = level(10);
+    const uint32_t uiPerfFloorLvl = level(16), uiDragFloorLvl = level(18);
+    unsigned bootHz = 0;
+    PE_parse_boot_argn("vsync", &bootHz, sizeof bootHz);
+    const auto panelHz = [bootHz]() {
+        return iceland_gpu::refreshRate(&iceland_dpu_dfps_hz ? iceland_dpu_dfps_hz() : 0u, bootHz);
+    };
+    uint32_t hz = panelHz();
+    iceland_gpu::ThermalCap thermal(minLevel, topMax);
+    const uint32_t initialTop = thermal.effective(gpuEffectiveMode());
+    uint32_t cur = standbyLvl;
     gDcvsLevel = cur;
     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_AO_GPU_CX_BUSY_MASK), 0xff000000u);
     uint32_t sel = 0;
@@ -952,22 +969,19 @@ static void gpuDcvsThread(void *, wait_result_t) {
     __atomic_store_n(&gGpuLiveMaxMHz, ihf_gpu_levels[topMax].khz / 1000u, __ATOMIC_RELEASE);
     __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
     __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
-    IOLog("iceland-gpu: SM8850P DCVS 120Hz on levels %u..%u (%u..%u MHz), start %u MHz\n", minLevel, topMax,
+    __atomic_store_n(&gGpuCapMHz, ihf_gpu_levels[initialTop].khz / 1000u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gGpuPanelHz, hz, __ATOMIC_RELEASE);
+    IOLog("iceland-gpu: SM8850P DCVS %uHz on levels %u..%u (%u..%u MHz), start %u MHz\n", hz, minLevel, topMax,
           ihf_gpu_levels[minLevel].khz / 1000, ihf_gpu_levels[topMax].khz / 1000, ihf_gpu_levels[cur].khz / 1000);
     uint64_t gentleWakeTicks = 0, uiBurstTicks = 0;
     nanoseconds_to_absolutetime(48ull * NSEC_PER_MSEC, &gentleWakeTicks);
     nanoseconds_to_absolutetime(500ull * NSEC_PER_MSEC, &uiBurstTicks);
     uint64_t lastBusy = gpuDcvsBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT;
     uint64_t runNs = 0, wakeUntil = 0, uiBurstUntil = 0;
-    uint32_t down = 0, hold = 0;
-    uint32_t thermalTop = topMax;
+    uint32_t down = 0, hold = 0, busySmoothQ4 = 0;
     uint64_t lastThermalT = lastT, lastLogT = lastT;
-    const uint32_t thermalFloor    = (topMax > 16u) ? 16u : minLevel; // L16 = 967 MHz sustained gaming floor
-    const uint32_t warmFloor       = (topMax > 14u) ? 14u : minLevel; // L14 = 826 MHz warm cool-down floor
-    const uint32_t emergFloor      = (topMax > 11u) ? 11u : minLevel; // L11 = 578 MHz high-temp protection floor
-    const uint32_t balThermalFloor = (topMax > 12u) ? 12u : minLevel; // L12 = 646 MHz Balanced/PowerSave hot floor
-    const uint32_t balWarmFloor    = (topMax > 10u) ? 10u : minLevel; // L10 = 539 MHz Balanced/PowerSave warm floor
-    const uint32_t balEmergFloor   = (topMax > 6u)  ? 6u  : minLevel; // L6 = 382 MHz Balanced/PowerSave emergency floor
+    uint64_t throttledSinceNs = 0;
+    uint64_t perfHoldUntil = 0, cpuBwHoldUntil = 0;
     // SM8850P dedicated GPU TSENS TM block: tsens5@0x0c22e000 (gpuss-0..10, 11 sensors,
     // verified from live.dts lines 16237-16650 & 27007-27015; Qualcomm tj_cfg = 105.0 C).
     Window gpuTsensWin = {0x0c22e000ULL, 0x1000ULL, nullptr, 0};
@@ -987,13 +1001,12 @@ static void gpuDcvsThread(void *, wait_result_t) {
     int32_t lastSocT = 0;
     int32_t lastBattT = 250;
     uint32_t prevMinBw = 3u;
-    uint32_t lastSubmitted = gRing.lastSubmitted();
-    uint64_t lastFrameT = 0;
-    uint32_t frameStreak = 0;
+    bool presenting = false;
     bool isIdleFloor = false;
     bool bootBwDone = false;
     bool wasPaused = false;
     IcelandGpuGovernor gov;
+    gov.reset(gDisplayFeedback.read(), hz);
     __atomic_store_n(&gGpuDcvsReady, 1u, __ATOMIC_RELEASE);
     for (;;) {
         if (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
@@ -1026,10 +1039,10 @@ static void gpuDcvsThread(void *, wait_result_t) {
             }
             __atomic_store_n(&gGpuSleepParked, 0u, __ATOMIC_RELEASE);
             // Restore wake floor gently in PowerSave/Balanced while keeping Performance/Extreme at uiFloorLvl+BW9.
-            const uint32_t pmWake = (&iceland_perf_mode != nullptr)
-                                        ? __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED) : 1u;
-            const uint32_t wakeLvl = (pmWake == 0u) ? minLevel
-                                   : ((pmWake == 1u) ? standbyLvl : uiFloorLvl);
+            const uint32_t pmWake = gpuEffectiveMode();
+            const uint32_t wakeLvl = iceland_gpu::clampLevel(
+                pmWake == 0u ? minLevel : (pmWake == 1u ? standbyLvl : uiFloorLvl),
+                minLevel, thermal.effective(pmWake));
             const uint32_t wakeBw  = (pmWake == 0u) ? 2u : ((pmWake == 1u) ? 3u : 9u);
             if (gpuDcvsVote(wakeLvl, wakeBw)) {
                 cur = wakeLvl;
@@ -1040,15 +1053,20 @@ static void gpuDcvsThread(void *, wait_result_t) {
             }
             lastBusy = gpuDcvsBusyTicks();
             lastT = mach_absolute_time();
-            idleSince = lastT;
-            isIdleFloor = false;
+            idleSince = lastThermalT = lastT;
+            wakeUntil = uiBurstUntil = perfHoldUntil = cpuBwHoldUntil = runNs = 0;
+            down = hold = 0;
+            thermal.resetCooling();
+            throttledSinceNs = 0;
+            hz = panelHz();
+            gov.reset(gDisplayFeedback.read(), hz);
+            __atomic_store_n(&gGpuPanelHz, hz, __ATOMIC_RELEASE);
+            busySmoothQ4 = 0;
+            wasPaused = isIdleFloor = presenting = false;
             continue;
         }
-        const uint32_t pmPoll = (&iceland_perf_mode != nullptr)
-                                    ? __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED) : 1u;
-        const uint32_t dcvsMs = (pmPoll == 0u) ? (isIdleFloor ? 60u : 16u)
-                              : (pmPoll == 1u) ? (isIdleFloor ? 44u : 10u)
-                              : (isIdleFloor ? 24u : 8u);
+        const uint32_t pmPoll = gpuEffectiveMode();
+        const uint32_t dcvsMs = iceland_gpu::pollMs(pmPoll, isIdleFloor, hz, presenting);
         uint64_t deadline;
         clock_interval_to_deadline(dcvsMs, NSEC_PER_MSEC, &deadline);
         if (isIdleFloor) __atomic_store_n(&gDcvsIdleSleep, 1u, __ATOMIC_RELEASE);
@@ -1056,74 +1074,56 @@ static void gpuDcvsThread(void *, wait_result_t) {
         thread_block(THREAD_CONTINUE_NULL);
         __atomic_store_n(&gDcvsIdleSleep, 0u, __ATOMIC_RELEASE);
         const uint64_t busy = gpuDcvsBusyTicks(), t = mach_absolute_time();
-        uint64_t ns = 0, nowNs = 0, sinceSubmit = 0;
+        uint64_t ns = 0, nowNs = 0;
         absolutetime_to_nanoseconds(t - lastT, &ns);
         absolutetime_to_nanoseconds(t, &nowNs);
         if (!ns) continue;
-        const uint64_t busyDelta = (busy - lastBusy) * 625 / 12;
+        const uint64_t busyDelta = busy >= lastBusy && lastBusy ? (busy - lastBusy) * 625 / 12 : 0;
         const uint64_t busyNs = busyDelta < ns ? busyDelta : ns;
         lastBusy = busy;
         lastT = t;
         const uint32_t submitted = gRing.lastSubmitted();
-        if (submitted != lastSubmitted) {
-            if (lastFrameT == 0) {
-                lastFrameT = t;
-                gov.shown(nowNs);
-                frameStreak = 1u;
-                wakeUntil = t + gentleWakeTicks;
-            } else {
-                absolutetime_to_nanoseconds(t - lastFrameT, &sinceSubmit);
-                if (sinceSubmit >= 6ull * NSEC_PER_MSEC) {
-                    // Mark recent display submission so IcelandGpuGovernor selects BusyTarget (750 permille);
-                    // frequency scaling comes purely from real GMU busy ticks in gov.window(), not wall interval.
-                    gov.shown(nowNs);
-                    if (sinceSubmit <= 120ull * NSEC_PER_MSEC) {
-                        if (frameStreak < 16u) ++frameStreak;
-                    } else {
-                        frameStreak = 1u;
-                    }
-                    lastFrameT = t;
-                    if (frameStreak >= 3u) {
-                        uiBurstUntil = t + uiBurstTicks;
-                    } else {
-                        wakeUntil = t + gentleWakeTicks;
-                    }
-                }
-            }
-            lastSubmitted = submitted;
+        const uint32_t liveHz = panelHz();
+        if (liveHz != hz) {
+            hz = liveHz;
+            __atomic_store_n(&gGpuPanelHz, hz, __ATOMIC_RELEASE);
+            uiBurstUntil = wakeUntil = 0;
+            down = hold = 0;
         }
+        const uint64_t nowUs = nowNs / 1000;
+        if (gov.display(gDisplayFeedback.read(), nowUs, hz)) {
+            if (gov.interactive()) uiBurstUntil = t + uiBurstTicks;
+            else if (!presenting) wakeUntil = t + gentleWakeTicks;
+        }
+        presenting = gov.presenting(nowUs);
         const bool pending = int32_t(submitted - gRing.completedFence()) > 0;
         const bool active = (busyNs * 100ull >= ns * 2ull) || pending;
         const uint32_t busyPct = static_cast<uint32_t>((busyNs * 100ull) / ns);
         const uint32_t busyPermille = static_cast<uint32_t>((busyNs * 1000ull) / ns);
         const uint32_t clampedBusy = busyPct > 100u ? 100u : busyPct;
+        uint32_t govKhz = 0;
         if (active) {
-            gov.window(nowNs, ihf_gpu_levels[cur].khz, busyPermille > 1000u ? 1000u : busyPermille);
+            govKhz = gov.window(nowUs, ihf_gpu_levels[cur].khz, busyPermille);
             wasPaused = false;
         }
         // Smooth GPU busy % with fast EWMA (alpha=1/4) so 1s UI polling doesn't flicker between 0% and 100%
-        static uint32_t gBusySmoothQ4 = 0u;
-        gBusySmoothQ4 = (gBusySmoothQ4 * 3u + (clampedBusy << 4)) >> 2;
-        const uint32_t smoothBusy = (gBusySmoothQ4 + 8u) >> 4;
+        busySmoothQ4 = (busySmoothQ4 * 3u + (clampedBusy << 4)) >> 2;
+        const uint32_t smoothBusy = (busySmoothQ4 + 8u) >> 4;
         __atomic_store_n(&gGpuLiveBusyPct, smoothBusy, __ATOMIC_RELEASE);
         const bool uiBurstActive = (t < uiBurstUntil);
+        const uint32_t perfMode = gpuEffectiveMode();
         // Keep CPU clusters boosted during genuine sustained GPU workloads or active UI bursts,
         // raising the gate in PowerSave/Balanced so light video/UI compositing does not wake CPU rails.
         if (&iceland_gpu_activity_notify) {
-            const uint32_t notifyBusy = (pmPoll == 0u) ? 45u : ((pmPoll == 1u) ? 35u : 25u);
-            const uint32_t notifyUi   = (pmPoll == 0u) ? 30u : ((pmPoll == 1u) ? 22u : 12u);
+            const uint32_t notifyBusy = (perfMode == 0u) ? 45u : ((perfMode == 1u) ? 35u : 25u);
+            const uint32_t notifyUi   = (perfMode == 0u) ? 30u : ((perfMode == 1u) ? 22u : 12u);
             if (active && smoothBusy >= notifyBusy) {
                 iceland_gpu_activity_notify(smoothBusy);
             } else if (uiBurstActive && active && smoothBusy >= notifyUi) {
                 iceland_gpu_activity_notify(35u);
             }
         }
-        // SM8850P 3nm tablet-friendly GPU + battery thermal control (checked every 500 ms;
-        // Qualcomm gpuss tj_cfg = 105.0C, battery limits strictly preserved at 40.5/42.5/44.5C):
-        //   gpuT >= 101C / cpuT >= 104C / battT >= 44.5C: step down toward L11 (578 MHz)
-        //   gpuT >= 97C / battT >= 42.5C: converge smoothly to L14 (826 MHz)
-        //   gpuT >= 94C / battT >= 40.5C: converge smoothly to L16 (967 MHz sustained gaming sweet spot)
-        //   gpuT <= 90C && cpuT < 94C && battT < 39.5C: climb +1 back up to L18 (1200 MHz)
+        // The thermal ceiling is independent of touch, wake and frame boosts.
         {
             uint64_t thNs = 0;
             absolutetime_to_nanoseconds(t - lastThermalT, &thNs);
@@ -1139,62 +1139,33 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 if (effGpuT > -1000) __atomic_store_n(&gGpuLiveTempDeci, effGpuT, __ATOMIC_RELEASE);
                 const bool thUnlock = (&iceland_thermal_unlock != nullptr) &&
                                       (__atomic_load_n(&iceland_thermal_unlock, __ATOMIC_RELAXED) != 0u);
-                const uint32_t pMode = (&iceland_perf_mode != nullptr)
-                                           ? __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED) : 1u;
-                int32_t gEmerg = 900, cEmerg = 920, gWarm = 830, gHot = 760, gCool = 700, cCool = 760;
-                uint32_t modeThermalFloor = balThermalFloor;
-                uint32_t modeWarmFloor    = balWarmFloor;
-                uint32_t modeEmergFloor   = balEmergFloor;
-                if (thUnlock || pMode >= 3u) {
-                    gEmerg = 1035; cEmerg = 1045; gWarm = 1030; gHot = 1025; gCool = 1005; cCool = 1030;
-                    modeThermalFloor = thermalFloor;
-                    modeWarmFloor    = warmFloor;
-                    modeEmergFloor   = emergFloor;
-                } else if (pMode == 2u) {
-                    gEmerg = 980; cEmerg = 1000; gWarm = 920; gHot = 860; gCool = 800; cCool = 850;
-                    modeThermalFloor = thermalFloor;
-                    modeWarmFloor    = warmFloor;
-                    modeEmergFloor   = emergFloor;
-                } else if (pMode == 0u) {
-                    gEmerg = 840; cEmerg = 880; gWarm = 760; gHot = 700; gCool = 650; cCool = 700;
-                }
-                if (effGpuT >= gEmerg || cpuT >= cEmerg || battT >= 445) {
-                    thermalTop = (thermalTop > modeEmergFloor + 2u) ? (thermalTop - 2u) : modeEmergFloor;
-                } else if (effGpuT >= gWarm || battT >= 425) {
-                    if (thermalTop > modeWarmFloor) --thermalTop;
-                    else if (thermalTop < modeWarmFloor) ++thermalTop;
-                } else if (effGpuT >= gHot || battT >= 405) {
-                    if (thermalTop > modeThermalFloor) --thermalTop;
-                    else if (thermalTop < modeThermalFloor) ++thermalTop;
-                } else if (effGpuT <= gCool && cpuT < cCool && battT < 395 && thermalTop < topMax) {
-                    ++thermalTop;
-                } else if (thermalTop < modeWarmFloor) {
-                    ++thermalTop;
-                }
+                thermal.sample(effGpuT, cpuT, battT, iceland_gpu::limitsFor(perfMode, thUnlock),
+                               gpuT > -1000);
             }
         }
-        const uint32_t perfMode = (&iceland_perf_mode != nullptr)
-                                      ? __atomic_load_n(&iceland_perf_mode, __ATOMIC_RELAXED) : 1u;
-        const bool sysLpm = (&iceland_pm_lpm != nullptr) &&
-                            (__atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
-        const bool lpmOn   = (perfMode == 0u) || (perfMode == 1u && sysLpm);
+        const bool lpmOn = perfMode == 0u;
         const bool perfHi  = (perfMode == 2u);
         const bool perfMax = (perfMode >= 3u);
-        uint32_t top = (thermalTop < topMax) ? thermalTop : topMax;
-        if (lpmOn && uiLpmCapLvl < top) top = uiLpmCapLvl;
-        else if (!lpmOn && !perfHi && !perfMax && uiBalCapLvl < top) top = uiBalCapLvl;
+        const uint32_t top = thermal.effective(perfMode);
+        const uint32_t reason = thermal.reason(perfMode);
+        if (top >= thermal.profile(perfMode)) throttledSinceNs = 0;
+        else if (!throttledSinceNs) throttledSinceNs = nowNs;
+        const uint32_t seconds = throttledSinceNs ? uint32_t((nowNs - throttledSinceNs) / NSEC_PER_SEC) : 0;
+        const uint64_t status = (uint64_t(seconds) << 32) | reason;
+        __atomic_store_n(&gGpuLimitStatus, status, __ATOMIC_RELEASE);
+        __atomic_store_n(&gGpuCapMHz, ihf_gpu_levels[top].khz / 1000u, __ATOMIC_RELEASE);
         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
-        const bool uiActive = inputActive || (uiBurstActive && smoothBusy >= 18u);
-        static uint64_t sPerfMaxGpuHoldUntil = 0;
+        const bool uiActive = inputActive || (uiBurstActive && smoothBusy >= (perfMode < 2 ? 18u : 12u));
+        if (!perfMax) perfHoldUntil = 0;
         if (perfMax && (smoothBusy >= 15u || (uiBurstActive && smoothBusy >= 12u))) {
-            sPerfMaxGpuHoldUntil = t + uiBurstTicks * 3; // 1.5 s continuous 1200 MHz hold ONLY on real GPU work (>=12-15% EWMA), never 0-6% background UI redraws
+            perfHoldUntil = t + uiBurstTicks * 3; // 1.5 s hold at the allowed cap ONLY on real GPU work (>=12-15% EWMA), never 0-6% background UI redraws
         }
-        const bool perfMaxGpuActive = perfMax && (t < sPerfMaxGpuHoldUntil);
+        const bool perfMaxGpuActive = perfMax && (t < perfHoldUntil);
         uint32_t floor = minLevel;
         const uint32_t activeUiLvl = perfMax ? uiDragFloorLvl
                                    : (perfHi ? uiPerfFloorLvl : (lpmOn ? uiLpmFloorLvl : uiBalFloorLvl));
         if (perfMaxGpuActive) {
-            // Extreme mode (smart active-lock): pin GPU to 1200 MHz for 1.5 s on any GPU activity,
+            // Extreme mode (smart active-lock): request the allowed cap for 1.5 s on any GPU activity,
             // but let idle GPU drop to minLevel (160 MHz) during pure CPU workloads to preserve SM8850P LMh headroom.
             floor = top;
         } else if (uiActive && activeUiLvl > floor) {
@@ -1204,7 +1175,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         }
         if (floor > top) floor = top;
         const uint64_t curHz = uint64_t(ihf_gpu_levels[cur].khz) * 1000;
-        const uint64_t need = busyNs * curHz * 2 / ns;
+        const uint64_t need = curHz * busyPermille * 2 / 1000;
         const uint32_t runBusyThresh = perfMax ? 30u : (perfHi ? 35u : (lpmOn ? 72u : 62u));
         runNs = busyPct >= runBusyThresh ? runNs + ns : 0;
         const uint32_t topBusyThresh = perfMax ? 35u : (perfHi ? 32u : (lpmOn ? 78u : 68u));
@@ -1215,7 +1186,6 @@ static void gpuDcvsThread(void *, wait_result_t) {
         } else if (!perfHi && !perfMax) {
             // Balanced & PowerSave: driven by 3-state video/animation/compute governor (IcelandGpuGovernor).
             if (active) {
-                const uint32_t govKhz = gov.khz();
                 const uint32_t govWant = govKhz ? gpuDcvsLevelFor(uint64_t(govKhz) * 1000ull, top) : minLevel;
                 if (govWant > cur) {
                     want = govWant;
@@ -1278,14 +1248,13 @@ static void gpuDcvsThread(void *, wait_result_t) {
             iceland_cpu_telemetry(ct);
             cpuMaxUtil = (ct[2] > ct[6]) ? ct[2] : ct[6];
         }
-        static uint64_t sCpuBwHoldUntil = 0;
         const uint32_t bwCpuThresh = perfMax ? 6u : (perfHi ? 30u : 65u);
         if (!lpmOn && (cpuMaxUtil >= bwCpuThresh || perfMaxGpuActive) && lastBattT < 425) {
             const uint64_t bwHold = perfMax ? (uiBurstTicks * 2) : (perfHi ? (uiBurstTicks * 8 / 5) : (uiBurstTicks * 3 / 5));
-            sCpuBwHoldUntil = t + bwHold;
+            cpuBwHoldUntil = t + bwHold;
         }
         uint32_t minBw = (perfHi || perfMax) ? 3u : 2u;
-        if ((perfMaxGpuActive || ((perfHi || perfMax) && (cpuMaxUtil >= bwCpuThresh || t < sCpuBwHoldUntil))) && lastBattT < 425) {
+        if ((perfMaxGpuActive || ((perfHi || perfMax) && (cpuMaxUtil >= bwCpuThresh || t < cpuBwHoldUntil))) && lastBattT < 425) {
             minBw = 11u; // Full 83.3 GB/s LPDDR5X/LLCC bandwidth in Performance/Extreme heavy workloads
         } else if (lastGpuT < 1010 && lastBattT < 450) {
             if (perfMax) {
@@ -1316,17 +1285,19 @@ static void gpuDcvsThread(void *, wait_result_t) {
             }
             down = 0;
         }
-        uint64_t logNs = 0;
-        absolutetime_to_nanoseconds(t - lastLogT, &logNs);
-        if (logNs >= 30ull * NSEC_PER_SEC) {
-            lastLogT = t;
-            const uint32_t curBw = __atomic_load_n(&gGpuLiveBwLvl, __ATOMIC_RELAXED);
-            IOLog("[iceland-gpu] live L%u(%uMHz) bw=%u busy=%u%% cap=L%u(%uMHz) g=%d.%dC c=%d.%dC b=%d.%dC\n",
-                  cur, ihf_gpu_levels[cur].khz / 1000, curBw, smoothBusy,
-                  top, ihf_gpu_levels[top].khz / 1000,
-                  lastGpuT / 10, (lastGpuT < 0 ? -lastGpuT : lastGpuT) % 10,
-                  lastSocT / 10, (lastSocT < 0 ? -lastSocT : lastSocT) % 10,
-                  lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10);
+        {
+            uint64_t logNs = 0;
+            absolutetime_to_nanoseconds(t - lastLogT, &logNs);
+            if (logNs >= 30ull * NSEC_PER_SEC) {
+                lastLogT = t;
+                const uint32_t curBw = __atomic_load_n(&gGpuLiveBwLvl, __ATOMIC_ACQUIRE);
+                IOLog("[iceland-gpu] live %uHz L%u(%uMHz) bw=%u busy=%u%% cap=L%u(%uMHz) reason=%u thermal=%us g=%d.%dC c=%d.%dC b=%d.%dC\n",
+                      hz, cur, ihf_gpu_levels[cur].khz / 1000, curBw, smoothBusy,
+                      top, ihf_gpu_levels[top].khz / 1000, reason, seconds,
+                      lastGpuT / 10, (lastGpuT < 0 ? -lastGpuT : lastGpuT) % 10,
+                      lastSocT / 10, (lastSocT < 0 ? -lastSocT : lastSocT) % 10,
+                      lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10);
+            }
         }
         isIdleFloor = (!active && cur == minLevel && !uiActive && t >= wakeUntil);
     }
@@ -1745,6 +1716,23 @@ void gpuThread(void *argument, wait_result_t) {
     panic("iceland-gpu stage %u complete (run s=%u rounds=%d/%d)", mode, gM10.step, gM10.rounds[0], gM10.rounds[1]);
 }
 }  // namespace
+
+// Called by the internal display work loop only after the DPU accepted a flip.
+extern "C" void iceland_gpu_display_latched(uint64_t latchAbs, uint32_t waitUs) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(latchAbs, &ns);
+    gDisplayFeedback.publish(ns / 1000, waitUs);
+}
+
+// Keep the v1 two-word policy ABI intact for older power components.
+extern "C" uint64_t iceland_gpu_limit_status(void) {
+    return __atomic_load_n(&gGpuLimitStatus, __ATOMIC_ACQUIRE);
+}
+
+extern "C" void iceland_gpu_policy_telemetry(uint32_t out[2]) {
+    out[0] = __atomic_load_n(&gGpuCapMHz, __ATOMIC_ACQUIRE);
+    out[1] = __atomic_load_n(&gGpuPanelHz, __ATOMIC_ACQUIRE);
+}
 
 extern "C" void iceland_gpu_sleep(bool entering) {
     if (!__atomic_load_n(&gGpuDcvsReady, __ATOMIC_ACQUIRE)) return;

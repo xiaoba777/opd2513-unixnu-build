@@ -1,90 +1,94 @@
 /* SPDX-License-Identifier: MIT */
-/* Adapted from yzddmr6/onepluspad-2pro-macos (A830Governor.h) for OnePlus Pad 3 Pro (OPD2513 / Adreno 840). */
+/* Adapted from yzddmr6/onepluspad-2pro-macos (A830Governor.h) for OPD2513 / Adreno 840. */
 #ifndef ICELAND_GPU_GOVERNOR_H
 #define ICELAND_GPU_GOVERNOR_H
-#include <stdint.h>
 
-#ifdef __cplusplus
-/* The lowest GPU clock that keeps up, in kHz. Two things ask for one:
- *   the work: a window of time in which the GPU was busy for a share of it needs the clock that makes the share BusyTarget;
- *   the display: a frame worked on from since to done needs the clock that makes it for the first refresh any clock makes.
- * A video's frames come at every other refresh and leave the GPU idle for longer than one: no clock shows more of them, so each may take a
- * whole refresh, whenever it began. An animation that misses every other refresh looks the same, so this takes more than SlowFrames of them
- * that were asked to be in time. A frame of the interface in between counts against it, but does not end it.
- * Work with no display behind it has nothing to be in time for, and what waits for it is the CPU: at BusyTarget the GPU would be three
- * quarters of that wait, so it gets the clock that makes it less than half.
- * What was asked in the last Windows windows holds. Times are ns. */
+#include "IcelandGpuPolicy.h"
+
+// The internal display publishes a confirmed flip and its observed fence wait
+// in one atomic word. The DCVS thread can skip samples without blocking scanout.
+// 48-bit monotonic microseconds span >8 years. Wait is saturated, not wrapped.
+struct IcelandGpuDisplayFeedback {
+    uint64_t value;
+
+    void publish(uint64_t latchUs, uint32_t waitUs) {
+        const uint64_t sample = (latchUs << 16) | (waitUs > 65535u ? 65535u : waitUs);
+        __atomic_store_n(&value, sample, __ATOMIC_RELEASE);
+    }
+    uint64_t read() const { return __atomic_load_n(&value, __ATOMIC_ACQUIRE); }
+};
+
+// Single consumer: only the DCVS thread mutates this state. GPU busy time
+// measures work; display cadence and fence pressure qualify interactive boosts.
+// Submission intervals include idle time and are never charged as render time.
 class IcelandGpuGovernor {
 public:
-    enum : uint32_t {
-        BusyTarget=750,                                /* permille: above it fewer seconds of a 120 Hz load reach 115 fps */
-        BusyAlone=450,                                 /* without a display */
-        BusyFull=900,                                  /* the window says nothing about how much more there is */
-        FrameMargin=1100,
-        Windows=6,                                     /* outlasts the pause that counts as idle: what a load asked for is there when it resumes */
-        LateFrames=8,                                  /* in a row, for all the clock did */
-        SlowFrames=8,                                  /* two refreshes apart or more, less two for each that is not */
-        ResumeKhz=539000,                              /* Adreno 840 L10 (539 MHz, BW=3): smooth 120 Hz desktop wake without overshooting */
-    };
-    static constexpr uint64_t GiveUpNs=1000000000ULL;
-    static constexpr uint64_t AloneNs=70000000ULL;     /* no frame done for this long: longer than from one to the next at 15 a second */
+    enum : uint32_t { BusyTarget = 750, BusyAlone = 450, BusyFull = 900,
+                      Windows = 6, ResumeKhz = 539000 };
+    static constexpr uint64_t AloneUs = 70000;
 
-    void window(uint64_t now, uint32_t khz, uint32_t busy_permille)
-    {
-        resuming_=false;
-        const uint32_t frame=__atomic_exchange_n(&frame_,0u,__ATOMIC_ACQ_REL);
-        if(__atomic_load_n(&late_,__ATOMIC_ACQUIRE)>=LateFrames) {
-            deaf_until_=now+GiveUpNs;
-            __atomic_store_n(&late_,0u,__ATOMIC_RELEASE);
-            for(Ask &ask:asks_)ask.frame=0;
+    void reset(uint64_t sample, uint32_t hz) {
+        *this = IcelandGpuGovernor{};
+        lastSample_ = sample;
+        hz_ = hz;
+    }
+    bool presenting(uint64_t nowUs) const {
+        return lastUs_ && nowUs >= lastUs_ && nowUs - lastUs_ <= AloneUs;
+    }
+    bool interactive() const { return streak_ >= 3; }
+    bool display(uint64_t sample, uint64_t nowUs, uint32_t hz) {
+        if (hz != hz_) reset(lastSample_, hz);
+        if (!presenting(nowUs)) streak_ = 0;
+        if (!sample || sample == lastSample_) return false;
+        const uint64_t latchUs = sample >> 16;
+        if (latchUs > nowUs) return false; // publication raced the clock read
+        lastSample_ = sample;
+        if (latchUs <= lastUs_ || nowUs - latchUs > AloneUs) return false;
+        const uint32_t rate = iceland_gpu::refreshRate(hz, 0);
+        const uint64_t periodUs = 1000000u / rate;
+        const uint64_t delta = latchUs - lastUs_;
+        // Half-rate video at 120 Hz should not sustain an animation boost.
+        if (lastUs_ && delta >= periodUs / 2 && delta < periodUs * 3 / 2) {
+            if (streak_ < 3) ++streak_;
+        } else {
+            streak_ = 1;
         }
-        __atomic_store_n(&deaf_,now<deaf_until_,__ATOMIC_RELEASE);
-        __atomic_store_n(&unhurried_,busy_permille<500,__ATOMIC_RELEASE);
-        const uint32_t target=now>__atomic_load_n(&shown_,__ATOMIC_ACQUIRE)+AloneNs?BusyAlone:BusyTarget;
-        asks_[next_++%Windows]={busy_permille>=BusyFull?khz*2:uint32_t(uint64_t(khz)*busy_permille/target),frame};
+        lastUs_ = latchUs;
+        // Fence wait only measures the blocked portion of the frame. Ignore
+        // isolated long stalls, which are not evidence of continuous GPU work.
+        const uint32_t waitUs = uint32_t(sample & 65535u);
+        fencePressure_ = waitUs >= periodUs / 2 && waitUs <= 2 * periodUs;
+        return true;
     }
-    void shown(uint64_t done)
-    {
-        if(done>__atomic_load_n(&shown_,__ATOMIC_ACQUIRE))__atomic_store_n(&shown_,done,__ATOMIC_RELEASE);
+
+    uint32_t window(uint64_t nowUs, uint32_t khz, uint32_t busyPermille) {
+        const bool shown = presenting(nowUs);
+        const uint32_t target = shown ? BusyTarget : BusyAlone;
+        uint32_t ask = busyPermille >= BusyFull ? khz * 2 :
+                       uint32_t(uint64_t(khz) * busyPermille / target);
+        if (shown && fencePressure_ && busyPermille >= 250 && ask < khz + khz / 4)
+            ask = khz + khz / 4;
+        fencePressure_ = false;
+        asks_[next_++ % Windows] = ask;
+        uint32_t most = 0;
+        for (uint32_t value : asks_) if (value > most) most = value;
+        // Consume resume exactly once, after calculating the first active vote.
+        if (resuming_ && most < ResumeKhz) most = ResumeKhz;
+        resuming_ = false;
+        return most;
     }
-    void frame(uint32_t khz, uint32_t top_khz, uint64_t since, uint64_t done, uint64_t due, uint64_t period)
-    {
-        if(done<=since || !period || !top_khz)return;
-        const bool apart=last_ && since>=last_ && (since-last_>=period*3/2);
-        last_=since;
-        if(!apart)slow_-=slow_<2?slow_:2;
-        else if(slow_<2*SlowFrames)++slow_;
-        if(!khz)return;
-        if(apart && slow_>SlowFrames && due<since+period && __atomic_load_n(&unhurried_,__ATOMIC_ACQUIRE))due=since+period;
-        const uint64_t cycles=uint64_t(khz)*(done-since),soonest=since+cycles/top_khz+1;
-        uint64_t by=__atomic_load_n(&deaf_,__ATOMIC_ACQUIRE)?due+period:due;
-        if(by<soonest)by+=(soonest-by+period-1)/period*period;
-        const uint32_t late=__atomic_load_n(&late_,__ATOMIC_ACQUIRE);
-        __atomic_store_n(&late_,done<=due?0:late || by==due?late+1:0,__ATOMIC_RELEASE);
-        uint64_t ask=cycles/(by-since)*FrameMargin/1000;
-        if(ask>top_khz)ask=top_khz;
-        if(ask>__atomic_load_n(&frame_,__ATOMIC_ACQUIRE))__atomic_store_n(&frame_,uint32_t(ask),__ATOMIC_RELEASE);
-    }
-    void pause() {resuming_=true;}
-    uint32_t khz() const
-    {
-        uint32_t most=0;
-        for(const Ask &ask:asks_)most=ask.work>most?ask.work:most,most=ask.frame>most?ask.frame:most;
-        return !resuming_?most:most*2>ResumeKhz?most*2:ResumeKhz;
+
+    void pause() {
+        for (uint32_t &value : asks_) value = 0;
+        streak_ = 0;
+        fencePressure_ = false;
+        resuming_ = true;
     }
 
 private:
-    struct Ask {uint32_t work,frame;} asks_[Windows]={};
-    uint32_t next_=0;
-    bool resuming_=false;
-    uint32_t frame_=0;
-    uint32_t late_=0;
-    uint64_t last_=0;
-    uint64_t shown_=0;
-    uint32_t slow_=0;
-    bool unhurried_=false;
-    bool deaf_=false;
-    uint64_t deaf_until_=0;
+    uint32_t asks_[Windows] = {};
+    uint64_t lastSample_ = 0, lastUs_ = 0;
+    uint32_t hz_ = 0, next_ = 0, streak_ = 0;
+    bool resuming_ = false, fencePressure_ = false;
 };
-#endif
 #endif

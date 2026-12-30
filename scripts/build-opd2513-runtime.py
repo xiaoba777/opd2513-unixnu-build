@@ -66,19 +66,29 @@ stage_app "PadMonitor.app" "一加平板3Pro控制台.app" "PadMonitor"
 stage_app "PadAudio.app" "PadAudio.app" "PadAudio"
 stage_app "PadFpsHud.app" "帧率浮窗.app" "PadFpsHud"
 
-# Remove obsolete login-vkbd agent and forced Assistive Control settings so opd2513-osk owns OSK selection.
-/bin/rm -f /Library/LaunchAgents/org.unixnu.opd2513-login-vkbd.plist /private/var/ngpu/bin/opd2513-login-vkbd
-/usr/libexec/PlistBuddy -c "Delete :accessibilitySettings:virtualKeyboardOnOff" /Library/Preferences/com.apple.loginwindow.plist 2>/dev/null || true
-/usr/bin/defaults delete /Library/Preferences/com.apple.universalaccess.loginwindow virtualKeyboardOnOff 2>/dev/null || true
-/usr/bin/defaults delete /var/root/Library/Preferences/com.apple.universalaccess virtualKeyboardOnOff 2>/dev/null || true
+# Migrate installations with the retired helper OR a one-time Stage B->C upgrade when opd2513-osk + OpdTouchKeyboard are present.
+# Leave user accessibility choices alone on subsequent boots.
+old_agent=/Library/LaunchAgents/org.unixnu.opd2513-login-vkbd.plist
+old_helper=/private/var/ngpu/bin/opd2513-login-vkbd
+if [ -x /private/var/ngpu/bin/opd2513-osk ] &&
+    [ -x "/Library/Input Methods/OpdTouchKeyboard.app/Contents/MacOS/OpdTouchKeyboard" ]; then
+    if [ -f "$old_agent" ] || [ -f "$old_helper" ] || [ ! -f /private/var/db/opd2513-osk-v2-clean ]; then
+        /usr/libexec/PlistBuddy -c "Delete :accessibilitySettings:virtualKeyboardOnOff" /Library/Preferences/com.apple.loginwindow.plist 2>/dev/null || true
+        /usr/bin/defaults delete /Library/Preferences/com.apple.universalaccess.loginwindow virtualKeyboardOnOff 2>/dev/null || true
+        /usr/bin/defaults delete /var/root/Library/Preferences/com.apple.universalaccess virtualKeyboardOnOff 2>/dev/null || true
+        if /usr/bin/id unixnu >/dev/null 2>&1; then
+            /usr/bin/sudo -H -u unixnu /usr/bin/defaults delete com.apple.universalaccess virtualKeyboardOnOff 2>/dev/null || true
+        fi
+        /bin/rm -f "$old_agent" "$old_helper"
+        /usr/bin/touch /private/var/db/opd2513-osk-v2-clean 2>/dev/null || true
+    fi
+fi
 
-# Avoid CPU-heavy HEVC 4:4:4 software encoding in Screen Sharing (Standard mode instead).
-/usr/bin/defaults write /Library/Preferences/com.apple.ScreenSharingServer hostSettings -dict-add preventHighPerformanceConnections -bool true || true
-
-# One-time cleanup of stale user Assistive Control flag so it does not flash on black-screen boot.
-if [ ! -f /private/var/db/opd2513-osk-v2-clean ] && /usr/bin/id unixnu >/dev/null 2>&1; then
-    /usr/bin/sudo -H -u unixnu /usr/bin/defaults delete com.apple.universalaccess virtualKeyboardOnOff 2>/dev/null || true
-    /usr/bin/touch /private/var/db/opd2513-osk-v2-clean || true
+# Default to standard Screen Sharing on this board to avoid software HEVC 4:4:4.
+# Preserve explicit settings, including a user opt-in to high-performance connections.
+sharing=/Library/Preferences/com.apple.ScreenSharingServer
+if ! /usr/bin/plutil -extract hostSettings.preventHighPerformanceConnections raw -o - "$sharing.plist" >/dev/null 2>&1; then
+    /usr/bin/defaults write "$sharing" hostSettings -dict-add preventHighPerformanceConnections -bool true || true
 fi
 
 # Disable noisy SEP/ANE-less launchd jobs idempotently.

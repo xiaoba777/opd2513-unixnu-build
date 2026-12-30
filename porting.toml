@@ -183,11 +183,11 @@ findings = [
   "2026-12-06: Added level gpuIrq storm guard, Adreno 840 DCVS + TSENS awareness, A840 coherence probe, dynamic GPU DDR BW scaling + 160 MHz desktop idle power-save, and 45s boot boost before idle power-save in package/adreno840/IcelandGpuPower.cpp.",
 ]
 completion = ["GPU submissions complete, mapping/fence handling is correct, DCVS/idle power management works, and macOS WindowServer/NativeMetal renders smoothly."]
-limits = ["Extended interactive desktop GMEM tile-mode tuning and PR #69 A840 regression isolation remain tracked in the companion NativeMetal repo."]
-next_action = ["Continue interactive Adreno 840 GMEM tile-mode and power-efficiency tuning."]
+limits = ["Display-aware DCVS and thermal cap changes have host tests only. Device boot evidence below predates these changes.", "Extended interactive desktop GMEM tile-mode tuning and PR #69 A840 regression isolation remain tracked in the companion NativeMetal repo."]
+next_action = ["Run docs/gpu-daily.md on OPD2513 and record panel cadence, throttle and wake results before additional GMEM tuning."]
 evidence = [
   { kind = "source", reference = "package/build-iceland-adreno840.py", result = "Adreno 840 KMD + AGXAccelerator (MetalPluginName=NativeAdrenoMetal) build and prelink with portable ICELAND_GPU_FW_DIR resolution." },
-  { kind = "source", reference = "package/adreno840/IcelandGpuPower.cpp", result = "Adreno 840 GMU/HFI bring-up, DCVS, coherence probe, gpuIrq guard, 45s boot boost, and 160 MHz idle power-save." },
+  { kind = "source", reference = "package/adreno840/IcelandGpuPower.cpp", result = "Adreno 840 GMU/HFI bring-up, DCVS, coherence probe, gpuIrq guard, 8s startup bandwidth vote, display-aware DCVS and 160 MHz idle power-save." },
   { kind = "device", reference = "evidence/full-6subsys-v15-boot.log", command = "probes/ufs_log_loop.py loop build/guardian_macos_full_boot.img --label full-6subsys-v15 --rounds 1", revision = "29df95c0d7020fb5546a12851cb09461046d2e98", result = "Real-silicon OPD2513: KMD 34/34 ok (chip_id 0x44050a31) + WindowServer & Installer Progress NativeMetal rendering retired fence=7 (sub=7 ret=7, opens=5, grants=3, zero hangs/faults)." },
 ]
 

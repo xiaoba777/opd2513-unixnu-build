@@ -4,7 +4,7 @@
 // CPU demand tracker for an SCMI performance domain using Linux PELT (kernel/sched/pelt.c):
 //   - 32 ms half-life geometric decay traveling with each thread via sched_perfcontrol state.
 //   - Decaying per-CPU runqueue busy utilisation preserving rapid WindowServer/Metal handoffs.
-//   - Decaying ~1.69 GHz interactive activity floor cleared on >=2 ms idle and released when core idles.
+//   - Decaying ~1.48 GHz interactive activity floor cleared on >=2 ms idle and released when core idles.
 //   - Mode-aware touch/input boost floors strictly subordinate to thermalCapKhz.
 #pragma once
 #include <stdint.h>
@@ -17,6 +17,7 @@ constexpr uint32_t kUtilOne = 1u << 20;   // thread utilisation 1.0
 constexpr uint32_t kSlotOne = 1u << 10;   // per-core snapshot 1.0
 
 constexpr uint32_t kMaxOpps = 64u;
+constexpr uint32_t kRateLimitMs = 4u;
 
 struct OppLevel {
   uint32_t perfVal;
@@ -27,7 +28,6 @@ struct OppLevel {
 struct OppTable {
   OppLevel levels[kMaxOpps];
   uint32_t count;
-  uint32_t rateLimitUs;
 };
 
 inline uint32_t slowestAtLeast(const OppTable &dom, uint32_t khz) {
@@ -65,7 +65,7 @@ constexpr uint32_t kInputBoostFloorPerfDom1Khz = 2800000u;
 constexpr uint32_t kInputBoostDurationMs = 200u;
 
 // Mode ceilings for passively cooled tablet efficiency.
-constexpr uint32_t kLowPowerCapKhz = 2000000u;
+constexpr uint32_t kLowPowerCapDom0Khz = 2000000u;
 constexpr uint32_t kLowPowerCapDom1Khz = 2200000u;
 constexpr uint32_t kBalancedCapDom0Khz = 2650000u;
 constexpr uint32_t kBalancedCapDom1Khz = 3050000u;

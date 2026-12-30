@@ -1,0 +1,36 @@
+name: GPU policy and PadMonitor
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'package/adreno840/**'
+      - 'package/dp/NativeLegacyDisplay.cpp'
+      - 'package/power/**'
+      - 'tools/PadMonitor/**'
+      - 'tools/PadAudio/PadAudioConfig.h'
+      - 'tests/*PolicyTest.cpp'
+      - 'tests/RuntimeStageTest.py'
+      - 'scripts/build-opd2513-runtime.py'
+      - 'scripts/test-gpu-policy.sh'
+      - '.github/workflows/gpu-policy.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise CPU and GPU policies and cross-compile PadMonitor on macOS
+        run: bash scripts/test-gpu-policy.sh

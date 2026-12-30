@@ -53,6 +53,8 @@ int iceland_battmgr_is_pd_svooc(void);
 int32_t iceland_battery_temp_deci(void);
 void iceland_battmgr_prepare_sleep_fastcharge(void);
 void iceland_cpu_telemetry(uint32_t out[8]) __attribute__((weak_import));
+uint64_t iceland_gpu_limit_status(void) __attribute__((weak_import));
+void iceland_gpu_policy_telemetry(uint32_t out[2]) __attribute__((weak_import));
 void iceland_gpu_telemetry(uint32_t out[6]) __attribute__((weak_import));
 void iceland_video_telemetry(uint32_t out[8]) __attribute__((weak_import));
 extern volatile uint32_t iceland_thermal_unlock __attribute__((weak_import));
@@ -1235,6 +1237,17 @@ public:
             putI32("GpuTempDeciC", (int32_t)gt[3]);
             putU32("GpuPerfLevel", gt[4]);
             putU32("GpuBwLevel",   gt[5]);
+        }
+        if (&iceland_gpu_policy_telemetry) {
+            uint32_t policy[2] = {};
+            iceland_gpu_policy_telemetry(policy);
+            putU32("GpuCapMHz",  policy[0]);
+            putU32("GpuPanelHz", policy[1]);
+        }
+        if (&iceland_gpu_limit_status) {
+            const uint64_t status = iceland_gpu_limit_status();
+            putU32("GpuCapReason", uint32_t(status));
+            putU32("GpuThermalSeconds", uint32_t(status >> 32));
         }
         if (&iceland_video_telemetry) {
             uint32_t vt[8] = {};

@@ -99,7 +99,8 @@ typedef struct {
     BOOL hasHwTelemetry;
     uint32_t cpuMMHz, cpuMMaxMHz, cpuMUtilPct; double cpuMTempC; BOOL cpuMTempValid;
     uint32_t cpuPMHz, cpuPMaxMHz, cpuPUtilPct; double cpuPTempC; BOOL cpuPTempValid;
-    uint32_t gpuMHz, gpuMaxMHz, gpuBusyPct, gpuPerfLevel, gpuBwLevel; double gpuTempC; BOOL gpuTempValid;
+    uint32_t gpuMHz, gpuMaxMHz, gpuCapMHz, gpuPanelHz, gpuBusyPct, gpuPerfLevel, gpuBwLevel; double gpuTempC; BOOL gpuTempValid;
+    uint32_t gpuCapReason, gpuThermalSeconds;
     BOOL hasVpuTelemetry;
     uint32_t vpuReady, vpuActive, vpuMHz, vpuSessions, vpuFrames, vpuSuspends, vpuResolution, vpuErrors;
     BOOL hasThermalUnlock;
@@ -109,6 +110,26 @@ typedef struct {
     BOOL hasPsciTelemetry;
     uint32_t psciIdleTotal, psciIdleFails, sleepPsciEntries, sleepPsciDepth;
 } BattTelemetry;
+
+static NSString *gpuCapReason(const BattTelemetry *t) {
+    switch (t->gpuCapReason) {
+        case 1: return @"省电模式";
+        case 2: return @"均衡模式";
+        case 3: return @"GPU 温控";
+        case 4: return @"CPU 温控";
+        case 5: return @"电池温控";
+        case 6: return @"等待恢复";
+        default: return t->gpuCapMHz < t->gpuMaxMHz ? @"已限频" : @"正常";
+    }
+}
+
+static NSString *gpuCapDetail(const BattTelemetry *t) {
+    if (!t->gpuCapMHz) return @"";
+    NSString *duration = t->gpuCapReason >= 3 ?
+        [NSString stringWithFormat:@" · 已持续 %u 秒", t->gpuThermalSeconds] : @"";
+    return [NSString stringWithFormat:@"调频上限 %u MHz · 内屏 %u Hz · %@%@",
+            t->gpuCapMHz, t->gpuPanelHz, gpuCapReason(t), duration];
+}
 
 static long long dictSignedInt(NSDictionary *d, NSString *k, long long def) { id v = d[k]; return [v isKindOfClass:[NSNumber class]] ? [v longLongValue] : def; }
 static int32_t dictSignedInt32(NSDictionary *d, NSString *k, int32_t def) { id v = d[k]; return [v isKindOfClass:[NSNumber class]] ? (int32_t)[v unsignedIntValue] : def; }
@@ -160,6 +181,10 @@ static BattTelemetry readBatteryTelemetry(void) {
             int32_t cm = dictSignedInt32(p, @"CpuMTempDeciC", -1000); if (cm > -500 && cm < 1500) { t.cpuMTempValid = YES; t.cpuMTempC = cm / 10.0; }
             t.cpuPMHz = dictUInt32(p, @"CpuPMHz", 0); t.cpuPMaxMHz = dictUInt32(p, @"CpuPMaxMHz", 4230); t.cpuPUtilPct = dictUInt32(p, @"CpuPUtilPct", 0);
             int32_t cp = dictSignedInt32(p, @"CpuPTempDeciC", -1000); if (cp > -500 && cp < 1500) { t.cpuPTempValid = YES; t.cpuPTempC = cp / 10.0; }
+            t.gpuCapReason = dictUInt32(p, @"GpuCapReason", 0);
+            t.gpuThermalSeconds = dictUInt32(p, @"GpuThermalSeconds", 0);
+            t.gpuCapMHz = dictUInt32(p, @"GpuCapMHz", 0);
+            t.gpuPanelHz = dictUInt32(p, @"GpuPanelHz", 0);
             t.gpuMHz = dictUInt32(p, @"GpuMHz", 0); t.gpuMaxMHz = dictUInt32(p, @"GpuMaxMHz", 1200); t.gpuBusyPct = dictUInt32(p, @"GpuBusyPct", 0);
             int32_t gd = dictSignedInt32(p, @"GpuTempDeciC", -1000); if (gd > -500 && gd < 1500) { t.gpuTempValid = YES; t.gpuTempC = gd / 10.0; }
             t.gpuPerfLevel = dictUInt32(p, @"GpuPerfLevel", 0); t.gpuBwLevel = dictUInt32(p, @"GpuBwLevel", 0);
@@ -248,15 +273,20 @@ static BOOL writeBacklightPercent(double pct) {
     return (kr == KERN_SUCCESS);
 }
 
-static uint32_t readLiveRefreshRateHz(void) {
-    CGDirectDisplayID did = CGMainDisplayID();
-    CGDisplayConfigRef dummy = NULL; (void)dummy;
+// Do not read or reconfigure the external monitor when the lid is closed.
+static CGDirectDisplayID builtinPanelID(void) {
+    CGDirectDisplayID did = 0;
     CGDirectDisplayID list[8]; uint32_t count = 0;
     if (CGGetOnlineDisplayList(8, list, &count) == kCGErrorSuccess) {
         for (uint32_t i = 0; i < count; i++) {
             if (isBuiltinDisplayID(list[i])) { did = list[i]; break; }
         }
     }
+    return did;
+}
+
+static uint32_t readLiveRefreshRateHz(void) {
+    CGDirectDisplayID did = builtinPanelID();
     if (did) {
         CGDisplayModeRef cur = CGDisplayCopyDisplayMode(did);
         if (cur) {
@@ -287,13 +317,8 @@ static BOOL writeRefreshRateHz(uint32_t hz) {
     if (hz != 60u && hz != 90u && hz != 120u && hz != 144u) return NO;
     // Prefer native CoreGraphics mode switch so WindowServer, CVDisplayLink,
     // IOMFBDisplayRefresh, and DPU DFPS (via setDigitalOutMode) stay in lockstep.
-    CGDirectDisplayID did = CGMainDisplayID();
-    CGDirectDisplayID list[8]; uint32_t count = 0;
-    if (CGGetOnlineDisplayList(8, list, &count) == kCGErrorSuccess) {
-        for (uint32_t i = 0; i < count; i++) {
-            if (isBuiltinDisplayID(list[i])) { did = list[i]; break; }
-        }
-    }
+    CGDirectDisplayID did = builtinPanelID();
+    if (!did || !displayIsActuallyActive(did)) return NO;
     BOOL cgApplied = NO;
     if (did) {
         NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
@@ -675,7 +700,7 @@ static AudioDeviceID findShengDevice(void) {
 
 // 3. Modern Glowing Progress / Level Bar (replaces retro NSProgressIndicator & NSLevelIndicator)
 @interface PadGlowBar : NSView
-@property (assign) double progress; // 0.0 .. 1.0
+@property (nonatomic, assign) double progress; // 0.0 .. 1.0
 @property (strong) NSColor *startColor;
 @property (strong) NSColor *endColor;
 @end
@@ -711,8 +736,8 @@ static AudioDeviceID findShengDevice(void) {
 // 4. Modern Floating Glass Pill Segmented Selector (replaces retro NSSegmentedControl)
 @interface PadPillSelector : NSControl
 @property (strong) NSArray<NSString *> *items;
-@property (assign) NSInteger selectedIndex;
-@property (assign) BOOL dimmed;
+@property (nonatomic, assign) NSInteger selectedIndex;
+@property (nonatomic, assign) BOOL dimmed;
 @end
 @implementation PadPillSelector
 - (instancetype)initWithFrame:(NSRect)f items:(NSArray<NSString *> *)items {
@@ -767,8 +792,8 @@ static AudioDeviceID findShengDevice(void) {
 
 // 5. Modern iOS/macOS 27 Capsule Toggle Switch (replaces legacy checkboxes!)
 @interface PadCapsuleSwitch : NSControl
-@property (assign) BOOL on;
-@property (assign) BOOL dimmed;
+@property (nonatomic, assign) BOOL on;
+@property (nonatomic, assign) BOOL dimmed;
 @property (strong) NSColor *onColor;
 @end
 @implementation PadCapsuleSwitch
@@ -803,8 +828,8 @@ static AudioDeviceID findShengDevice(void) {
 @interface PadEqFader : NSControl
 @property (assign) double minVal;
 @property (assign) double maxVal;
-@property (assign) double val;
-@property (assign) BOOL dimmed;
+@property (nonatomic, assign) double val;
+@property (nonatomic, assign) BOOL dimmed;
 @property (assign) NSInteger bandIndex;
 @end
 @implementation PadEqFader
@@ -889,10 +914,10 @@ static AudioDeviceID findShengDevice(void) {
 @interface PadHorizSlider : NSControl
 @property (assign) double minVal;
 @property (assign) double maxVal;
-@property (assign) double val;
+@property (nonatomic, assign) double val;
 @property (assign) double defaultVal;
 @property (assign) double step;
-@property (assign) BOOL dimmed;
+@property (nonatomic, assign) BOOL dimmed;
 @end
 @implementation PadHorizSlider
 - (void)setVal:(double)v { _val = fmax(_minVal, fmin(_maxVal, v)); [self setNeedsDisplay:YES]; }
@@ -1483,7 +1508,7 @@ static void stopPointerHidObserver(void) {
 @property (strong) NSTextField *cpuMFreq; @property (strong) NSTextField *cpuMTemp; @property (strong) PadGlowBar *cpuMBar;
 @property (strong) NSTextField *cpuPFreq; @property (strong) NSTextField *cpuPTemp; @property (strong) PadGlowBar *cpuPBar;
 @property (strong) NSTextField *gpuFreq;  @property (strong) NSTextField *gpuTemp;  @property (strong) PadGlowBar *gpuBar;
-@property (strong) NSTextField *gpu3dFreq; @property (strong) NSTextField *gpu3dBadge; @property (strong) PadGlowBar *gpu3dBar;
+@property (strong) NSTextField *gpuCapLabel; @property (strong) NSTextField *gpuCapBadge; @property (strong) PadGlowBar *gpuCapBar;
 @property (strong) NSTextField *vpuFreq;  @property (strong) NSTextField *vpuState; @property (strong) PadGlowBar *vpuBar;
 @property (strong) NSTextField *thermalUnlockLabel; @property (strong) PadCapsuleSwitch *thermalUnlockSwitch;
 @property (strong) NSTextField *perfModeLabel; @property (strong) PadPillSelector *perfModeSelector;
@@ -1567,7 +1592,8 @@ static void stopPointerHidObserver(void) {
 @end
 
 static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryFlags f, void *ctx) {
-    (void)d; (void)f;
+    (void)d;
+    if (f & kCGDisplayBeginConfigurationFlag) return;
     PadConsoleDelegate *del = (__bridge PadConsoleDelegate *)ctx;
     if (!del) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1575,7 +1601,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
         if (liveHz && liveHz != del.targetRefreshHz) {
             del.targetRefreshHz = liveHz;
             if (del.refreshRateSelector) del.refreshRateSelector.selectedIndex = hzToSelectorIndex(liveHz);
-            [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)liveHz forKey:@"IcelandRefreshHz"];
+            if (del.wHzSelector) del.wHzSelector.selectedIndex = hzToSelectorIndex(liveHz);
         }
         [del syncExternalClamshell];
         [del refreshHardware];
@@ -1674,13 +1700,13 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     [v addSubview:[self makeLabel:@"硬件监控与快充电源" font:[NSFont systemFontOfSize:20 weight:NSFontWeightBold] color:[NSColor labelColor] frame:NSMakeRect(22, ph - 40, 320, 26)]];
     [v addSubview:[self makeLabel:@"SM8850P · Adreno 840 · Iris VPU 4.0 · SuperVOOC 双泵 · UFS 4.0 · Wi-Fi 7" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular] color:[NSColor secondaryLabelColor] frame:NSMakeRect(22, ph - 60, 560, 16)]];
 
-    // Card 1: CPU, GPU, 3D Performance, VPU, 4-Mode Scheduler & Thermal Wall Unlock
+    // Card 1: CPU, GPU, frequency cap, VPU, 4-Mode Scheduler & Thermal Wall Unlock
     CGFloat gap = 10.0;
     CGFloat c0H = 330.0, y1 = ph - 68.0 - c0H;
     NSView *c0 = [self makeGlassCard:NSMakeRect(20, y1, fullW, c0H)];
     [v addSubview:c0];
     CGFloat cw = c0.bounds.size.width;
-    [c0 addSubview:[self makeLabel:@"CPU / GPU / 3D / VPU 实时性能监控" font:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold] color:[NSColor secondaryLabelColor] frame:NSMakeRect(16, 304, 260, 16)]];
+    [c0 addSubview:[self makeLabel:@"CPU / GPU / VPU 实时性能监控" font:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold] color:[NSColor secondaryLabelColor] frame:NSMakeRect(16, 304, 260, 16)]];
     self.socBadge = [self makeLabel:@"SM8850P" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightBold] color:[NSColor systemGreenColor] frame:NSMakeRect(cw - 260, 304, 244, 16)];
     self.socBadge.alignment = NSTextAlignmentRight;
     [c0 addSubview:self.socBadge];
@@ -1711,14 +1737,14 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     self.gpuBar.startColor = [NSColor systemTealColor]; self.gpuBar.endColor = [NSColor systemGreenColor];
     [c0 addSubview:self.gpuBar];
 
-    self.gpu3dFreq = [self makeLabel:@"GPU 3D 性能:    -.-- / 3.69 TFLOPS   实时算力 --%" font:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, 146, cw - 115, 16)];
-    [c0 addSubview:self.gpu3dFreq];
-    self.gpu3dBadge = [self makeLabel:@"待机" font:[NSFont systemFontOfSize:12 weight:NSFontWeightBold] color:[NSColor systemOrangeColor] frame:NSMakeRect(cw - 96, 145, 80, 18)];
-    self.gpu3dBadge.alignment = NSTextAlignmentRight;
-    [c0 addSubview:self.gpu3dBadge];
-    self.gpu3dBar = [[PadGlowBar alloc] initWithFrame:NSMakeRect(16, 134, cw - 32, 6)];
-    self.gpu3dBar.startColor = [NSColor systemOrangeColor]; self.gpu3dBar.endColor = [NSColor systemPinkColor];
-    [c0 addSubview:self.gpu3dBar];
+    self.gpuCapLabel = [self makeLabel:@"GPU 调频上限   等待内核遥测" font:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, 146, cw - 115, 16)];
+    [c0 addSubview:self.gpuCapLabel];
+    self.gpuCapBadge = [self makeLabel:@"待机" font:[NSFont systemFontOfSize:12 weight:NSFontWeightBold] color:[NSColor systemOrangeColor] frame:NSMakeRect(cw - 96, 145, 80, 18)];
+    self.gpuCapBadge.alignment = NSTextAlignmentRight;
+    [c0 addSubview:self.gpuCapBadge];
+    self.gpuCapBar = [[PadGlowBar alloc] initWithFrame:NSMakeRect(16, 134, cw - 32, 6)];
+    self.gpuCapBar.startColor = [NSColor systemOrangeColor]; self.gpuCapBar.endColor = [NSColor systemPinkColor];
+    [c0 addSubview:self.gpuCapBar];
 
     self.vpuFreq = [self makeLabel:@"VPU Iris 4.0:   检测中..." font:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, 102, cw - 115, 16)];
     [c0 addSubview:self.vpuFreq];
@@ -1989,7 +2015,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     self.refreshRateBadge.alignment = NSTextAlignmentRight;
     [c1 addSubview:self.refreshRateBadge];
 
-    [c1 addSubview:[self makeLabel:@"独立刷新率（支持各性能模式手动覆写）" font:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, c1H - 60, cw - 300, 16)]];
+    [c1 addSubview:[self makeLabel:@"屏幕刷新率（独立设置，日常建议 90 Hz）" font:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, c1H - 60, cw - 300, 16)]];
     self.refreshRateSelector = [[PadPillSelector alloc] initWithFrame:NSMakeRect(cw - 276, c1H - 66, 260, 28) items:@[@"60 Hz", @"90 Hz", @"120 Hz", @"144 Hz"]];
     NSInteger savedHz = [ud integerForKey:@"IcelandRefreshHz"];
     self.targetRefreshHz = (savedHz == 60 || savedHz == 90 || savedHz == 120 || savedHz == 144) ? (uint32_t)savedHz : 120u;
@@ -2032,20 +2058,20 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     self.autoPowerBadge.alignment = NSTextAlignmentRight;
     [c2 addSubview:self.autoPowerBadge];
 
-    [c2 addSubview:[self makeLabel:@"插拔充电器自动切换调度模式与刷新率" font:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, c2H - 58, cw - 82, 16)]];
+    [c2 addSubview:[self makeLabel:@"插拔充电器时只切换调度模式" font:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium] color:[NSColor labelColor] frame:NSMakeRect(16, c2H - 58, cw - 82, 16)]];
     self.autoPowerSwitch = [[PadCapsuleSwitch alloc] initWithFrame:NSMakeRect(cw - 56, c2H - 61, 40, 22)];
     self.autoPowerSwitch.on = [ud boolForKey:@"AutoPowerProfile"];
     self.autoPowerSwitch.target = self; self.autoPowerSwitch.action = @selector(onAutoPowerChanged:);
     [c2 addSubview:self.autoPowerSwitch];
 
-    [c2 addSubview:[self makeLabel:@"插电时自动切至（+144 Hz）" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular] color:[NSColor secondaryLabelColor] frame:NSMakeRect(16, c2H - 98, cw - 270, 16)]];
+    [c2 addSubview:[self makeLabel:@"插电时的调度模式" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular] color:[NSColor secondaryLabelColor] frame:NSMakeRect(16, c2H - 98, cw - 270, 16)]];
     self.acModeSelector = [[PadPillSelector alloc] initWithFrame:NSMakeRect(cw - 246, c2H - 104, 230, 26) items:@[@"均衡", @"性能", @"极致"]];
     NSInteger acIdx = ([ud objectForKey:@"AutoAcModeIdx"] != nil) ? [ud integerForKey:@"AutoAcModeIdx"] : 0;
     self.acModeSelector.selectedIndex = (acIdx >= 0 && acIdx < 3) ? acIdx : 0;
     self.acModeSelector.target = self; self.acModeSelector.action = @selector(onAutoPowerChanged:);
     [c2 addSubview:self.acModeSelector];
 
-    [c2 addSubview:[self makeLabel:@"拔电时自动切至（省电自动 120 Hz）" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular] color:[NSColor secondaryLabelColor] frame:NSMakeRect(16, c2H - 138, cw - 270, 16)]];
+    [c2 addSubview:[self makeLabel:@"使用电池时的调度模式" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular] color:[NSColor secondaryLabelColor] frame:NSMakeRect(16, c2H - 138, cw - 270, 16)]];
     self.battModeSelector = [[PadPillSelector alloc] initWithFrame:NSMakeRect(cw - 246, c2H - 144, 230, 26) items:@[@"省电", @"均衡"]];
     NSInteger battIdx = ([ud objectForKey:@"AutoBattModeIdx"] != nil) ? [ud integerForKey:@"AutoBattModeIdx"] : 0;
     self.battModeSelector.selectedIndex = (battIdx >= 0 && battIdx < 2) ? battIdx : 0;
@@ -2282,11 +2308,23 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
         NSInteger savedMode = [udInit integerForKey:@"IcelandPerfMode"];
         if (savedMode >= 0 && savedMode <= 3) writePerfMode((uint32_t)savedMode);
     }
-    if ([udInit objectForKey:@"IcelandRefreshHz"] != nil) {
-        NSInteger savedHz = [udInit integerForKey:@"IcelandRefreshHz"];
-        if (savedHz == 60 || savedHz == 90 || savedHz == 120 || savedHz == 144) {
-            writeRefreshRateHz((uint32_t)savedHz);
-        }
+    // Preserve a saved selection. Apply the balanced daily default only on
+    // first launch at stock 120 Hz, never when an external display is primary.
+    uint32_t liveHz = readLiveRefreshRateHz();
+    NSInteger savedHz = [udInit integerForKey:@"IcelandRefreshHz"];
+    BOOL firstRun = ![udInit objectForKey:@"IcelandRefreshHz"] &&
+                    ![udInit objectForKey:@"IcelandPerfMode"] &&
+                    ![udInit boolForKey:@"IcelandPanelInitialized"];
+    if (firstRun && liveHz == 120 && CGMainDisplayID() == builtinPanelID()) savedHz = 90;
+    if (liveHz) [udInit setBool:YES forKey:@"IcelandPanelInitialized"];
+    if ((savedHz == 60 || savedHz == 90 || savedHz == 120 || savedHz == 144) &&
+        savedHz != liveHz && writeRefreshRateHz((uint32_t)savedHz)) {
+        liveHz = readLiveRefreshRateHz() ?: (uint32_t)savedHz;
+        if (firstRun && liveHz == savedHz) [udInit setInteger:savedHz forKey:@"IcelandRefreshHz"];
+    }
+    if (liveHz) {
+        self.targetRefreshHz = liveHz;
+        self.refreshRateSelector.selectedIndex = hzToSelectorIndex(liveHz);
     }
     [self syncTouchAuthHint];
     [self syncAutoHideCursor];
@@ -2694,12 +2732,6 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     if (idx < 0 || idx > 3) return;
     if (writePerfMode((uint32_t)idx)) {
         [[NSUserDefaults standardUserDefaults] setInteger:idx forKey:@"IcelandPerfMode"];
-        uint32_t nhz = (idx == 0) ? 120u : 144u;
-        writeRefreshRateHz(nhz);
-        self.targetRefreshHz = nhz;
-        self.refreshRateSelector.selectedIndex = hzToSelectorIndex(nhz);
-        if (self.wHzSelector) self.wHzSelector.selectedIndex = hzToSelectorIndex(nhz);
-        [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)nhz forKey:@"IcelandRefreshHz"];
     }
     [self refreshHardware];
 }
@@ -3131,13 +3163,14 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
         @"模式: %@ | 刷新率: %u Hz | 温度墙解锁: %@\n"
         @"电源: %@ | %d%% (%d/%d mAh) | %.3fV %lldmA (%@%.2fW) | 电池 %.1f°C\n"
         @"CPU: M=%uMHz(%u%% %.1f°C) P=%uMHz(%u%% %.1f°C)\n"
-        @"GPU: %uMHz(%u%% L%u·BW%u %.1f°C)\n"
+        @"GPU: %uMHz(%u%% L%u·BW%u %.1f°C) %@\n"
         @"PSCI: 核级掉电 %u 次 (失败 %u) | 深睡 %u 次 (%@)",
         modeStr, self.targetRefreshHz, t->thermalUnlock ? @"开" : @"关",
         t->externalConnected ? @"外接供电" : @"电池供电", t->soc, t->rawCap, t->maxCap,
         (double)t->voltageMv / 1000.0, t->amperageMa, battW >= 0 ? @"+" : @"", battW, t->tempC,
         t->cpuMMHz, t->cpuMUtilPct, t->cpuMTempC, t->cpuPMHz, t->cpuPUtilPct, t->cpuPTempC,
         t->gpuMHz, t->gpuBusyPct, t->gpuPerfLevel, t->gpuBwLevel, t->gpuTempC,
+        gpuCapDetail(t),
         t->psciIdleTotal, t->psciIdleFails, t->sleepPsciEntries, sleepDepthName(t->sleepPsciDepth)];
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb clearContents];
@@ -3314,28 +3347,12 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
     // 1) Plug / unplug automatic power profile switching
     int curExt = t.externalConnected ? 1 : 0;
     if (self.lastExternalState >= 0 && curExt != self.lastExternalState && self.autoPowerSwitch.on) {
-        if (curExt == 1) {
-            NSInteger acIdx = self.acModeSelector.selectedIndex; // 0=均衡(1), 1=性能(2), 2=极致(3)
-            uint32_t mode = (acIdx >= 0 && acIdx <= 2) ? (uint32_t)(acIdx + 1) : 1u;
-            if (writePerfMode(mode)) {
-                [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)mode forKey:@"IcelandPerfMode"];
-                writeRefreshRateHz(144u);
-                self.targetRefreshHz = 144u;
-                self.refreshRateSelector.selectedIndex = 3;
-                [[NSUserDefaults standardUserDefaults] setInteger:144 forKey:@"IcelandRefreshHz"];
-            }
-        } else {
-            NSInteger bIdx = self.battModeSelector.selectedIndex; // 0=省电(0), 1=均衡(1)
-            uint32_t mode = (bIdx == 1) ? 1u : 0u;
-            if (writePerfMode(mode)) {
-                [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)mode forKey:@"IcelandPerfMode"];
-                uint32_t nhz = (mode == 0u) ? 120u : 144u;
-                writeRefreshRateHz(nhz);
-                self.targetRefreshHz = nhz;
-                self.refreshRateSelector.selectedIndex = hzToSelectorIndex(nhz);
-                [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)nhz forKey:@"IcelandRefreshHz"];
-            }
-        }
+        NSInteger acIdx = self.acModeSelector.selectedIndex;
+        NSInteger battIdx = self.battModeSelector.selectedIndex;
+        uint32_t mode = curExt ? ((acIdx >= 0 && acIdx <= 2) ? (uint32_t)acIdx + 1u : 1u)
+                               : (battIdx == 1 ? 1u : 0u);
+        if (writePerfMode(mode))
+            [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)mode forKey:@"IcelandPerfMode"];
     }
     if (curExt == 0) self.chargeLimitAlerted = NO;
     self.lastExternalState = curExt;
@@ -3439,25 +3456,31 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
         self.cpuPTemp.textColor = t.cpuPTempValid ? socTempColor(t.cpuPTempC) : [NSColor secondaryLabelColor];
 
         self.gpuFreq.stringValue = [NSString stringWithFormat:@"GPU Adreno 840: %4u / %u MHz   占用 %2u%% (L%u·BW%u)", t.gpuMHz, gMax, t.gpuBusyPct, t.gpuPerfLevel, t.gpuBwLevel];
+        self.gpuFreq.toolTip = t.gpuCapMHz ? gpuCapDetail(&t) : nil;
         self.gpuBar.progress = (double)t.gpuMHz / (double)gMax;
         self.gpuTemp.stringValue = t.gpuTempValid ? [NSString stringWithFormat:@"%.1f°C", t.gpuTempC] : @"--.-°C";
         self.gpuTemp.textColor = t.gpuTempValid ? socTempColor(t.gpuTempC) : [NSColor secondaryLabelColor];
 
-        double gpu3dTf = ((double)t.gpuMHz / 1200.0) * 3.69;
-        double gpu3dPct = fmin(100.0, ((double)t.gpuMHz / (double)gMax) * 100.0);
-        NSString *gpu3dTier; NSColor *gpu3dCol;
-        if (t.gpuMHz >= 950u)      { gpu3dTier = @"满血 3D"; gpu3dCol = [NSColor systemPinkColor]; }
-        else if (t.gpuMHz >= 640u) { gpu3dTier = @"高能 3D"; gpu3dCol = [NSColor systemOrangeColor]; }
-        else if (t.gpuMHz >= 340u) { gpu3dTier = @"均衡 3D"; gpu3dCol = [NSColor systemCyanColor]; }
-        else                       { gpu3dTier = @"节能待机"; gpu3dCol = [NSColor systemGreenColor]; }
-        self.gpu3dFreq.stringValue = [NSString stringWithFormat:@"GPU 3D 性能:    %.2f / 3.69 TFLOPS   算力 %3.0f%% · 1536 ALU (3-Slice)", gpu3dTf, gpu3dPct];
-        self.gpu3dBadge.stringValue = gpu3dTier;
-        self.gpu3dBadge.textColor = gpu3dCol;
-        self.gpu3dBar.progress = gpu3dPct / 100.0;
+        // A clock ratio does not measure 3D throughput. Report the live
+        // policy cap separately from the current clock and busy percentage.
+        if (t.gpuCapMHz && t.gpuPanelHz) {
+            self.gpuCapLabel.stringValue = [NSString stringWithFormat:
+                @"GPU 调频上限   %u / %u MHz    内屏 %u Hz", t.gpuCapMHz, gMax, t.gpuPanelHz];
+            self.gpuCapBadge.stringValue = gpuCapReason(&t);
+            self.gpuCapBadge.toolTip = self.gpuCapLabel.toolTip = gpuCapDetail(&t);
+            self.gpuCapBadge.textColor = t.gpuCapReason >= 3 ? NSColor.systemOrangeColor : NSColor.systemGreenColor;
+            self.gpuCapBar.progress = fmin(1.0, (double)t.gpuCapMHz / gMax);
+        } else {
+            self.gpuCapLabel.stringValue = @"GPU 调频上限   暂无内核遥测";
+            self.gpuCapBadge.stringValue = @"—";
+            self.gpuCapBadge.toolTip = self.gpuCapLabel.toolTip = nil;
+            self.gpuCapBar.progress = 0;
+        }
 
         double peakSoc = fmax(maxCpuT, t.gpuTempValid ? t.gpuTempC : -100.0);
         NSString *uTag = t.thermalUnlock ? @" · 🔥已解锁" : @"";
-        if (peakSoc >= (t.thermalUnlock ? 98.0 : 88.0)) { self.socBadge.stringValue = [NSString stringWithFormat:@"温控保护中 (%.1f°C)%@", peakSoc, uTag]; self.socBadge.textColor = [NSColor systemRedColor]; }
+        if (t.gpuCapReason >= 3 && t.gpuCapReason <= 5) { self.socBadge.stringValue = [NSString stringWithFormat:@"%@ · %u 秒%@", gpuCapReason(&t), t.gpuThermalSeconds, uTag]; self.socBadge.textColor = NSColor.systemOrangeColor; }
+        else if (peakSoc >= (t.thermalUnlock ? 98.0 : 88.0)) { self.socBadge.stringValue = [NSString stringWithFormat:@"芯片高温 (%.1f°C)%@", peakSoc, uTag]; self.socBadge.textColor = [NSColor systemRedColor]; }
         else if (peakSoc >= 70.0) { self.socBadge.stringValue = [NSString stringWithFormat:@"高负载运行 (%.1f°C)%@", peakSoc, uTag]; self.socBadge.textColor = [NSColor systemOrangeColor]; }
         else if (peakSoc > 0.0) { self.socBadge.stringValue = [NSString stringWithFormat:@"凉爽省电 (%.1f°C)%@", peakSoc, uTag]; self.socBadge.textColor = [NSColor systemGreenColor]; }
         else { self.socBadge.stringValue = t.thermalUnlock ? @"SM8850P · 🔥软温控墙已解锁" : @"SM8850P 实时遥测"; self.socBadge.textColor = [NSColor systemCyanColor]; }
@@ -3469,7 +3492,7 @@ static void displayReconfigCallback(CGDirectDisplayID d, CGDisplayChangeSummaryF
             @"调度模式：省电（续航优先 · 低温限频）",
             @"调度模式：均衡（日常推荐 · 动态调频）",
             @"调度模式：性能（高频响应 · 满血带宽）",
-            @"调度模式：极致（全核+GPU+带宽拉满 · 自动解锁温度墙）"
+            @"极致模式（高负载优先，保留温控）"
         };
         NSColor *mCol = (t.perfMode == 0u) ? [NSColor systemGreenColor]
                       : (t.perfMode == 1u) ? [NSColor labelColor]

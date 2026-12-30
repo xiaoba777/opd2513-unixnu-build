@@ -636,19 +636,15 @@ public:
                 if (c && c[0] >= '0' && c[0] <= '3') val = (uint32_t)(c[0] - '0');
             }
             if (val > 3u) val = 3u;
+            // Refresh is owned by the display mode. Do not reset the panel or
+            // opt into relaxed thermal limits on a manual / AC profile change.
+            if (&iceland_thermal_unlock != nullptr) {
+                __atomic_store_n(&iceland_thermal_unlock, 0u, __ATOMIC_RELEASE);
+                setProperty("thermal-unlock-res", "0");
+            }
             if (&iceland_perf_mode != nullptr) {
                 __atomic_store_n(&iceland_perf_mode, val, __ATOMIC_RELEASE);
                 iceland_power_log("[perf] mode=%u\n", val);
-            }
-            if (iceland_dpu_dfps_set) {
-                (void)iceland_dpu_dfps_set((val == 0u) ? 120u : 144u);
-            }
-            // Extreme mode (3) automatically unlocks CPU/GPU soft thermal wall;
-            // switching back to 0/1/2 restores standard thermal wall automatically.
-            if (&iceland_thermal_unlock != nullptr) {
-                const uint32_t tu = (val >= 3u) ? 1u : 0u;
-                __atomic_store_n(&iceland_thermal_unlock, tu, __ATOMIC_RELEASE);
-                setProperty("thermal-unlock-res", tu ? "1" : "0");
             }
             char buf[4] = { (char)('0' + val), '\0', '\0', '\0' };
             setProperty("perf-mode-res", buf);

@@ -36,6 +36,7 @@
   - 支持 USB-C DisplayPort 外接显示输出与双路 `KTZ8869` 原生背光控制。
 - **CPU / GPU 调频、温控曲线与深睡功耗优化**
   - 重构 `IcelandCpuFreqProbe.cpp` 与 `IcelandGpuPower.cpp` 的 DVFS 与温控降频曲线，新增 **4 档性能模式**（`perf-mode`）与**温控解锁开关**（`thermal-unlock`）。
+  - 集成日用调频 V2 策略（`IcelandCpuPolicy.h`、`IcelandGpuPolicy.h`）、内屏 DPU 确认翻页与刷新率反馈、SM8850P PDP-SCMI v4 描述符解析及 `PadMonitor` 限频原因/时长遥测；主机回归测试见 `bash scripts/test-gpu-policy.sh`，说明与验收清单见 [docs/gpu-daily.md](docs/gpu-daily.md)。
   - 修复开机与休眠亮屏瞬间功耗飙升问题；配合 `ArmCpu` 的 PSCI 单核 C4 空闲与 OSI 深睡级联，在 `IcelandBatteryProbe.cpp` 中新增 `PerfMode`、`ThermalUnlock`、`PsciIdleTotal`、`PsciIdleFails`、`SleepPsciEntries`、`SleepPsciDepth` 等实时遥测项。
   - 支持原生 SOCCP 电池监控、SuperVOOC 67W 息屏待机快充与 PSCI 开关机（避免 OnePlus XBL 900E）。
 - **显卡、音频、无线与外设**
@@ -185,7 +186,7 @@ Source-only UniXNU Format 2 device repository for **OnePlus Pad 3 Pro** (`OPD251
 
 - **Memory & XNU 12377 Patches (18 active in `series`)**: Added `iceland-vm16k.patch` (`ICELAND_VM16K=1`, ~`15 GiB` usable with `uefi-iceland`), `iceland-ccidx-cache-info.patch`, `iceland-edge-prefer-p-cluster.patch`, and `iceland-armv8-crypto-ext.patch` alongside the existing 4K 39-bit VA, PAC, dynamic `unixnu` GPT, Slot B switch, sleep, and shutdown patches.
 - **Display & DFPS**: Added DPU 13.0 **4-layer hardware composition**, UBWC 6.0 direct scanout, and live **60 / 90 / 120 / 144 Hz** DFPS switching (`dpu-dfps-set` in `IcelandBacklight.cpp`), plus USB-C DisplayPort and dual `KTZ8869` backlight.
-- **CPU/GPU DVFS, Thermal & Power**: Reworked CPU/GPU DVFS and thermal curves (`IcelandCpuFreqProbe.cpp`, `IcelandGpuPower.cpp`) with **4 performance modes** (`perf-mode`) and **thermal unlock** (`thermal-unlock`); fixed boot and wake-from-sleep power spikes; exposed `PerfMode`, `ThermalUnlock`, `PsciIdleTotal`, `PsciIdleFails`, `SleepPsciEntries`, and `SleepPsciDepth` telemetry in `IcelandBatteryProbe.cpp`.
+- **CPU/GPU DVFS, Thermal & Power**: Reworked CPU/GPU DVFS and thermal curves (`IcelandCpuFreqProbe.cpp`, `IcelandGpuPower.cpp`) with **4 performance modes** (`perf-mode`) and **thermal unlock** (`thermal-unlock`); integrated daily V2 policies (`IcelandCpuPolicy.h`, `IcelandGpuPolicy.h`), internal-panel DPU flip/refresh-rate feedback, SM8850P PDP-SCMI v4 descriptor decoding, and `PadMonitor` cap-reason telemetry (host tests: `bash scripts/test-gpu-policy.sh`, notes: [docs/gpu-daily.md](docs/gpu-daily.md)); fixed boot and wake-from-sleep power spikes; exposed `PerfMode`, `ThermalUnlock`, `PsciIdleTotal`, `PsciIdleFails`, `SleepPsciEntries`, and `SleepPsciDepth` telemetry in `IcelandBatteryProbe.cpp`.
 - **Companion Tools (`tools/`)**: Added pure source for `PadMonitor` (control panel for perf modes, thermal unlock, 60/90/120/144 Hz DFPS, live telemetry, and audio EQ), `PadAudio` (CoreAudio EQ plugin), `PadFpsHud` (FPS overlay), and `PadSwitchAndroid` (one-click reboot to Android Slot B).
 
 - **Pogo Keyboard & Trackpad (PR #2 / PR #10)**: Merged @takasugl's `package/pogo/` driver with opt-in keyboard/trackpad support (`pogo-kbd=4`) and lid cover sleep/wake, lighting restore, and IRQ fixes (`pogo-w=1`).
