@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Linux host tests for the vendored TurnipMetal kernel core. This mirrors the
+# upstream tests/host-tests.toml "kernel" and "page-tables" recipes: the fake
+# GPU model, sparse memory, and the ArmSmmu4K paged-table boundaries. Run it
+# on Linux; the test model's page accounting is not reliable on macOS hosts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tempdir="$(mktemp -d "${TMPDIR:-/tmp}/turnipmetal-kernel.XXXXXXXX")"
+cleanup() {
+    rm -rf "$tempdir"
+}
+trap cleanup EXIT
+
+mkdir -p "$tempdir/host/IOKit" "$tempdir/host/libkern/c++" "$tempdir/obj"
+for header in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOLib.h IOKit/IOBufferMemoryDescriptor.h libkern/c++/OSObject.h; do
+    printf '#include "GpuHost.h"\n' > "$tempdir/host/$header"
+done
+
+flags=(
+    -O1 -DGPU_HOST_TEST
+    -Wall -Wextra -Werror
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -isystem "$tempdir/host"
+    -Itests/kernel/fake -Itests/kernel -Ikernel -Ikernel/ArmSmmu4K -I.
+)
+
+for source in kernel/ArmSmmu4K/*.c; do
+    "${CC:-cc}" -std=c11 "${flags[@]}" -c "$source" -o "$tempdir/obj/$(basename "$source" .c).o"
+done
+for source in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp tests/kernel/HostSched.cpp; do
+    "${CXX:-c++}" -std=c++23 "${flags[@]}" -c "$source" -o "$tempdir/obj/$(basename "$source" .cpp).o"
+done
+
+for test in gpu-device sparse-memory; do
+    "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
+        -pthread -o "$tempdir/$test"
+    ASAN_OPTIONS=detect_leaks=0 "$tempdir/$test"
+    echo "ok   $test"
+done
+
+"${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Ikernel/ArmSmmu4K tests/kernel/paged-boundaries.c kernel/ArmSmmu4K/ArmSmmu4KPaged.c \
+    -o "$tempdir/page-tables"
+"$tempdir/page-tables"
+echo "ok   page-tables"
+echo "TurnipMetal kernel host tests passed"

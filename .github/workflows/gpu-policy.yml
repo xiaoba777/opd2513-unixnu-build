@@ -13,6 +13,8 @@ on:
       - 'tools/OpdTouchKeyboard/**'
       - 'package/touch/**'
       - 'package/build-iceland-adreno840.py'
+      - 'package/build-iceland-turnipmetal.py'
+      - 'scripts/build-iceland-turnipmetal.py'
       - 'configs/iceland_macos_defconfig'
       - 'patches/xnu-12377/iceland-vm16k.patch'
       - 'patches/xnu-12377/series'
@@ -44,3 +46,13 @@ jobs:
           persist-credentials: false
       - name: Test CPU, GPU, touch, display, OSK and Metal policies and build both monitors on macOS
         run: bash scripts/test-gpu-policy.sh
+
+  turnipmetal-kernel-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the vendored TurnipMetal kernel core
+        run: bash package/turnipmetal/tests/run-kernel-host.sh

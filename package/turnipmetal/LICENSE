@@ -1,0 +1,7 @@
+The files under kernel/, gpu_abi.h and tests/kernel/ come from TurnipMetal and
+keep the licence in each file's SPDX header.
+
+Most files are MIT. The ArmSmmu4K files under kernel/ArmSmmu4K/ are
+BSD-2-Clause-Patent. The texts are in LICENSES/MIT.txt and
+LICENSES/BSD-2-Clause-Patent.txt; ArmSmmu4K also carries its original licence
+beside its sources. See UPSTREAM for provenance.
