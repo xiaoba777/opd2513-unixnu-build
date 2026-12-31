@@ -120,10 +120,13 @@ selected object referencing `GpuStart`; the Y700 platform's own publish/start
 path was removed. The core `GpuStart` still rejects a repeated or concurrent
 start with `kIOReturnBusy`. The link gate also requires the Y700 archive to
 define `baldur_gpu_probe`. The OPD boot probe still calls the old C2 GPU probe
-and has not been switched to `baldur_gpu_probe`; the Y700 userspace firmware
-loader that delivers `AdrenoFirmware` is not part of this repository. The first GPU
-boot-argument profile and its deferred thermal/display options are in
-`../opd/y700/BOOT_ARGS.md`.
+by default, but `package/build-iceland-legacy-display.py --y700-gpu` now
+compiles it to call `baldur_gpu_probe` and writes its archive to
+`build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The final
+Y700 image builder must use that display archive and link this Y700 archive.
+The Y700 userspace firmware loader that delivers `AdrenoFirmware` is not part
+of this repository. The first GPU boot-argument profile and its deferred
+thermal/display options are in `../opd/y700/BOOT_ARGS.md`.
 
 OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
 old hand-written C2 A840 units under `../opd/` are still on the branch but are

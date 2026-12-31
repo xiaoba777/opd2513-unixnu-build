@@ -555,7 +555,11 @@ extern void minimal_appleacm_probe(void);
 extern void sheng_software_aes_probe(void);
 extern void sheng_ethernet_probe(void);
 extern void iceland_llcc_probe(void);
+#ifdef OPD_Y700_GPU_PROBE
+extern "C" void baldur_gpu_probe(void);
+#else
 extern void iceland_adreno840_probe(void);
+#endif
 extern void native_soft_gpu_probe(void);
 extern void iceland_hid_probe(void);
 extern void iceland_touch_probe(void);
@@ -793,8 +797,13 @@ void native_legacy_display_late_probe(void) {
     sheng_ethernet_probe();
     // 3b. Optional LLCC system cache activation must precede GPU GBIF_SCACHE bring-up.
     iceland_llcc_probe();
-    // 4. Native Adreno 840 GPU bring-up & AGXAccelerator (iceland-gpu=<1..11>, gpu-metal=1).
+    // 4. GPU bring-up. The default C2 image uses iceland-gpu=<1..11> and
+    // gpu-metal=1; the Y700 build uses baldur-gpu-platform=12 and gpu-metal=2.
+#ifdef OPD_Y700_GPU_PROBE
+    baldur_gpu_probe();
+#else
     iceland_adreno840_probe();
+#endif
     // 5. Optional software Metal accelerator stub (soft-gpu=1) for CPU compositing fallback without hardware GPU.
     native_soft_gpu_probe();
     // 6. Native HID digitizer/pointer + NT36536 SPI touchscreen (offline-hid-input=1, touch=<1..4>, touch-hid=1).

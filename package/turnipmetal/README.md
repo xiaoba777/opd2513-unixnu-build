@@ -68,8 +68,8 @@ includes `gpu-metal=2` for the OPD TurnipMetal display provider and is not
 applied to an image yet. The Turnip/metal2vulkan/Metal userland plugin
 bundle is not in this repository, so `MetalPluginName=TurnipMetal` has no
 loadable plugin until that is vendored. The final 4K XNU link and the OPD static
-startup backend are still pending. See `y700/PORTING.md` for the gate and port
-plan.
+startup backend (including the Y700 display probe mode and firmware loader) are
+still pending. See `y700/PORTING.md` for the gate and port plan.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is
@@ -338,9 +338,14 @@ Y700 firmware loader then delivers `AdrenoFirmware` through IOKit
 `setProperties`, and the service builds the session, loads the AOP catalog and
 calls `baldurGpuPlatform`. The service's display bridge is not compiled in this
 route, so a weak `baldurGpuDisplayCall` fallback returns false. The current OPD
-boot probe still calls the old C2 `iceland_adreno840_probe()` and does not call
-`baldur_gpu_probe()` yet, and the Y700 userspace firmware loader is not in this
-repository; those two pieces must be provided before the first bootable image.
+boot probe can now be selected for the Y700 route: the display gate's opt-in
+`--y700-gpu` mode compiles `IcelandLegacyDisplayProbe.cpp` to call
+`baldur_gpu_probe()`, checks that the object references `_baldur_gpu_probe` and
+not `_iceland_adreno840_probe`, and writes its archive to
+`build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The default
+display archive still calls the old C2 probe. The final Y700 image builder must
+use the Y700 display archive and link the Y700 A840 archive; the Y700 userspace
+firmware loader that delivers `AdrenoFirmware` is not in this repository.
 There is still no host test for the accelerator or the firmware service. The
 device-side behavior (class name/base, sandbox grants and timing against
 IOGraphicsFamily) still needs validation.
@@ -351,8 +356,9 @@ accelerator is the sole owner: the Y700 platform's native
 `NativeAdrenoGpuPublished` publish/start path has been removed, and the link
 gate now checks the caller statically. The boot bootstrap that supplies
 firmware and invokes the Y700 platform preparation is now in the static
-archive, but the OPD boot probe must call `baldur_gpu_probe()` and the userland
-firmware loader is still missing.
+archive and the display gate has an opt-in Y700 probe mode, but the final image
+builder must select that archive and the userland firmware loader is still
+missing.
 
 The following paragraph is the previous C2 decision and is superseded by the
 Y700 route at the top of this file (the user later chose the full Y700 GPU

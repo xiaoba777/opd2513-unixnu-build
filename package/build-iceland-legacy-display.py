@@ -3,6 +3,11 @@
 
 Produces build/native-legacy-display/libNativeLegacyDisplay.late.a and build-report.json
 consumed by build-xnu-4k-baseline.sh when CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y.
+
+With --y700-gpu the probe calls the Y700 A840 firmware/platform hook instead
+of the old C2 GPU probe, and the archive is written to
+build/native-legacy-display-y700/ so the current C2 image input is not
+overwritten.
 """
 import argparse
 import hashlib
@@ -174,12 +179,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tree', type=Path, default=Path.cwd())
     parser.add_argument('--device', type=Path, default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
+    parser.add_argument('--y700-gpu', action='store_true',
+                        help='probe the Y700 A840 static firmware/platform service instead of the old C2 GPU')
     args = parser.parse_args()
 
     tree = args.tree.resolve()
     device = args.device.resolve()
     pkg = device / 'package'
-    out = tree / 'build/native-legacy-display'
+    out = tree / ('build/native-legacy-display-y700' if args.y700_gpu else 'build/native-legacy-display')
     out.mkdir(parents=True, exist_ok=True)
 
     # Unify C-kit callback ptrauth schemas with C++ callers before compiling any
@@ -201,7 +208,7 @@ def main():
         pkg / 'power', pkg / 'dp', pkg / 'camera', pkg / 'usb', pkg / 'wifi',
         pkg / 'bluetooth', pkg / 'acm',
     ], label='legacy-display',
-       bridge_c_path=(tree / 'build/native-legacy-display/c_ptrauth_bridges_legacy.c'))
+       bridge_c_path=(out / 'c_ptrauth_bridges_legacy.c'))
 
     objcopy = shutil.which('llvm-objcopy') or next(
         (p for p in (
@@ -461,7 +468,15 @@ public:
 
     # 4. Compile IcelandLegacyDisplayProbe.cpp, IcelandDpuDirect.cpp & LegacyDisplaySupport27.cpp
     probe_src = pkg / 'IcelandLegacyDisplayProbe.cpp'
-    compile_cpp(probe_src, out / 'IcelandLegacyDisplayProbe.o')
+    probe_obj = out / 'IcelandLegacyDisplayProbe.o'
+    compile_cpp(probe_src, probe_obj, ('-DOPD_Y700_GPU_PROBE',) if args.y700_gpu else ())
+    probe_undef = {n for n, _, k in object_symbols(probe_obj.read_bytes()) if k == 1}
+    gpu_probe_symbol = '_baldur_gpu_probe' if args.y700_gpu else '_iceland_adreno840_probe'
+    other_gpu_probe_symbol = '_iceland_adreno840_probe' if args.y700_gpu else '_baldur_gpu_probe'
+    require(gpu_probe_symbol in probe_undef,
+            f'display probe does not reference {gpu_probe_symbol}')
+    require(other_gpu_probe_symbol not in probe_undef,
+            f'display probe unexpectedly references {other_gpu_probe_symbol}')
     dpu_src = pkg / 'IcelandDpuDirect.cpp'
     compile_cpp(dpu_src, out / 'IcelandDpuDirect.o', ('-Oz', '-I', str(pkg)))
 
@@ -790,6 +805,9 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
         kernelcache_sha256=abi['kernelcache_sha256'],
         compiled_object_sha256=sha(disp_obj),
         late_object_sha256=sha(disp_late),
+        gpu_probe='Y700 A840 (baldur_gpu_probe)' if args.y700_gpu else 'C2 Adreno 840 (iceland_adreno840_probe)',
+        gpu_probe_symbol=gpu_probe_symbol,
+        gpu_probe_symbol_verified=True,
         archive_sha256=sha(archive),
         bindings={n: hex(v) for n, v in bindings.items()},
         virtual_entries=len(slots),
@@ -799,7 +817,8 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
         original_instructions_modified=False,
     ), indent=2) + '\n')
     print(f'SUCCESS NativeLegacyDisplay+AKS+AES (26C5035r): {len(owned)} owned, {len(native)} native, '
-          f'{len(bindings)} Legacy + {len(aes_used)} AES bindings -> {archive} ({archive.stat().st_size} B)')
+          f'{len(bindings)} Legacy + {len(aes_used)} AES bindings, '
+          f'GPU probe {"Y700" if args.y700_gpu else "C2"} -> {archive} ({archive.stat().st_size} B)')
 
 
 if __name__ == '__main__':

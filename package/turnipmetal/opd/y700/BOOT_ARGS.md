@@ -101,11 +101,14 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   per object. The static Y700 archive now includes the firmware/platform
   service (`BaldurGpu.cpp`) and exports `baldur_gpu_probe()`, which registers
   the `BaldurGpu` service when `baldur-gpu-platform` is present. The current
-  OPD boot probe still calls the old C2 GPU probe and has not been switched to
-  `baldur_gpu_probe()`; the Y700 userspace firmware loader that delivers
-  `AdrenoFirmware` to that service is also not in this repository. Those two
-  attachments are still missing. These boot arguments do not provide the
-  firmware bytes or start the service.
+  OPD display gate has an opt-in `--y700-gpu` mode that calls
+  `baldur_gpu_probe()` and writes its archive to
+  `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`; the default
+  display build still calls the old C2 GPU probe. The final 4K image builder
+  must use the Y700 display archive, and the Y700 userspace firmware loader
+  that delivers `AdrenoFirmware` to the `BaldurGpu` service is still not in
+  this repository. These boot arguments do not provide the firmware bytes or
+  start the service.
 - The Turnip, metal2vulkan and Metal plugin bundle is absent. Until it is
   vendored, `MetalPluginName=TurnipMetal` has nothing to load and the desktop
   cannot render through TurnipMetal even if the KMD starts.

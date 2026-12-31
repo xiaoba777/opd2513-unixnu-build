@@ -140,9 +140,12 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `core/A840TurnipAccelerator.o` to be the only selected object referencing
   `GpuStart`, and requires the Y700 archive to define `baldur_gpu_probe`.
   `BaldurGpu.cpp` is now included and exports that probe, which registers the
-  `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD boot probe
-  still calls the old C2 entry and the Y700 userland firmware loader is still
-  missing, so the service is compiled but not started in a booted image yet.
+  `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD display
+  gate now has an opt-in `--y700-gpu` mode that selects `baldur_gpu_probe` and
+  writes its own archive; the default display build still calls the old C2
+  entry. The final Y700 image builder must use the Y700 display archive, and
+  the Y700 userland firmware loader is still missing, so the service is not
+  started in a booted image yet.
 - The current 4K output is a single `kernel.macho`; the baseline kernel already
   contains the old AGXAccelerator KMD symbols and there is no separate kext
   payload. The first Y700 link is in-kernel, so the 10 IOSurface symbols need an

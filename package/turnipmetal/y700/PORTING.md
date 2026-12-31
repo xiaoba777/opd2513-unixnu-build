@@ -269,6 +269,18 @@ this first-link pair. The link evidence is kept outside Git under
 `turnipmetal-opd/artifacts/c2-slice-y700-a840-link/` and
 `turnipmetal-opd/logs/c2-slice-y700-a840-link-*`.
 
+## Display boot probe selection
+
+`package/build-iceland-legacy-display.py --y700-gpu` compiles
+`IcelandLegacyDisplayProbe.cpp` with `-DOPD_Y700_GPU_PROBE`, so its GPU step
+calls `baldur_gpu_probe()` instead of the old C2 `iceland_adreno840_probe()`.
+The gate checks that the probe object references `_baldur_gpu_probe` and not
+`_iceland_adreno840_probe`, and writes
+`build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The default
+build still produces the C2 archive at `build/native-legacy-display/`. The
+final Y700 image builder must use the Y700 display archive and link the Y700
+A840 archive.
+
 ## GPU boot arguments
 
 The first static profile is `../opd/y700/gpu-bootargs-first.txt`; the argument
@@ -301,8 +313,9 @@ own command line.
   and firmware to be delivered before it runs in a booted image.
 - The first link pair (15 selected core + 46 Y700 objects) passes the
   relocatable gate, but the final XNU image link has not been attempted. The
-  16 allowlisted dependencies, the rest of the XNU archives, the OPD boot
-  probe call and the Y700 firmware loader must join it. The link gate must
+  16 allowlisted dependencies, the rest of the XNU archives, the Y700 display
+  archive (built with `--y700-gpu`) and the Y700 firmware loader must join it.
+  The link gate must
   remain clean and its allowlist must be trimmed to empty as dependencies are
   supplied.
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
@@ -316,11 +329,13 @@ own command line.
   `core/A840TurnipAccelerator.o` to be the only `GpuStart` caller. `GpuStart`
   also returns `kIOReturnBusy` on a repeated or concurrent start. The static
   archive now includes the Y700 firmware/platform service (`BaldurGpu.cpp`) and
-  exports `baldur_gpu_probe()`. What remains is to switch the OPD boot probe
-  from the old C2 `iceland_adreno840_probe()` to `baldur_gpu_probe()`, and to
-  provide the Y700 userspace firmware loader that sends `AdrenoFirmware` to the
-  `BaldurGpu` service; without those two attachments the service is never
-  started and the publish handoff is unreachable on the tablet.
+  exports `baldur_gpu_probe()`. The display gate now has an opt-in
+  `--y700-gpu` mode that selects `baldur_gpu_probe` and writes its own archive;
+  the default display archive still calls the old C2 probe. The final Y700
+  image builder must use the Y700 display archive and link the Y700 archive,
+  and the Y700 userspace firmware loader that sends `AdrenoFirmware` to the
+  `BaldurGpu` service is still missing; without that loader the service is
+  never started and the publish handoff is unreachable on the tablet.
 - The TurnipMetal userland plugin bundle (Turnip, metal2vulkan and the Metal
   front end) is not in this repository. `MetalPluginName=TurnipMetal` has no
   loadable bundle until that is vendored, so this KMD work alone cannot give
