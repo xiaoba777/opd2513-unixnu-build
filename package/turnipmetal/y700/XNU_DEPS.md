@@ -68,9 +68,9 @@ static link; the helper symbols and the GPU level-selection functions are
 compiled into `libY700A840.a`. They are KMD code, not XNU code. Do not also
 port them into XNU unless they are removed from the static stack.
 
-The link gate fails on any undefined symbol not in the allowlist and reports
-stale allowlist entries. The 21 entries are the exact current gap list; the
-gate should be clean with an empty allowlist once these are supplied.
+The link gate fails on any undefined symbol not in the allowlist and on stale
+allowlist entries. The 21 entries are the exact current gap list; the gate
+should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
 
@@ -116,9 +116,9 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
-- The link gate's first static selection is the 16 core objects left after
-  filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu and A840TurnipGpuContext
-  plus the 44 Y700 objects. The Y700 archive includes the imported
+- The link gate's first static selection is the 15 core objects left after
+  filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
+  A840GpuHangMonitor plus the 44 Y700 objects. The Y700 archive includes the imported
   `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c` helper
   sources. Keep the new ArmSmmu4KProgram/Context/Paged objects; Y700 references
   ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.

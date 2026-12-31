@@ -25,6 +25,7 @@ uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv")
 namespace {
 GpuDevice *gDevice;
 IOService *gSurfaceRoot;
+uint32_t gGpuStartClaim;
 
 bool callerIsRenderServer()
 {
@@ -260,14 +261,27 @@ IOReturn GpuNewUserClient(IOService *provider,task_t task,void *security,uint32_
     return kIOReturnSuccess;
 }
 
+/* One owner starts the GPU for a boot.  The static 4K route intends the OPD
+   runtime AGXAccelerator to be that owner; a second path that reaches GpuStart
+   fails with kIOReturnBusy instead of replacing gDevice and starting the
+   device twice.  A failed start releases the claim so the owner may retry. */
 IOReturn GpuStart(GpuDevice *device,IOService *service,GpuDeviceConfig config)
 {
-    if(!GpuWindowsStart())return kIOReturnNoMemory;
+    if(__atomic_load_n(&gDevice,__ATOMIC_ACQUIRE))return kIOReturnBusy;
+    uint32_t expected=0;
+    if(!__atomic_compare_exchange_n(&gGpuStartClaim,&expected,1u,false,
+                                    __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+        return kIOReturnBusy;
+    if(!GpuWindowsStart()) {
+        __atomic_store_n(&gGpuStartClaim,0u,__ATOMIC_RELEASE);
+        return kIOReturnNoMemory;
+    }
     GpuSurfaceCachesStart(device,service,&config.services);
     config.services.surface=findSurface;
     config.services.map=mapIn;config.services.unmap=unmap;config.services.page_done=pageDone;
     const IOReturn status=device->start(config);
     if(!status)__atomic_store_n(&gDevice,device,__ATOMIC_RELEASE);
+    else __atomic_store_n(&gGpuStartClaim,0u,__ATOMIC_RELEASE);
     return status;
 }
 GpuDevice *GpuStarted() {return __atomic_load_n(&gDevice,__ATOMIC_ACQUIRE);}

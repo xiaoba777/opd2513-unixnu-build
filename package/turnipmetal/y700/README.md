@@ -72,12 +72,13 @@ cross-checking.
 - Y700's private inputs, tests, scripts and binaries, and the legacy NativeMetal
   user path (`legacy/`, old user client/accelerator/publish sources). Some old
   A830/A840 platform code is needed by the GPU stack and is present.
+
 ## Current state
 
 The Y700 A840 static set compiles against the OPD 4 KiB XNU:
 `package/build-iceland-y700-a840.py` produces 44 source objects (35 C++, 9 C)
-with no warnings in `build/y700-a840/libY700A840.a` (3,594,648 bytes, SHA-256
-`ae77190f888d4e2e786eeca4f34ecc55b1d490789db4714e481e0d6ed2d6213b`). The gate
+with no warnings in `build/y700-a840/libY700A840.a` (3,594,648 bytes; the
+archive SHA-256 is in the compile report). The gate
 applies the shared C-ABI ptrauth annotations (25 declarations in 6 headers, no
 C-parameter bridges) to staged headers and keeps XNU's `-mkernel` for C
 objects. The native-kext service/accelerator/display/glue units are excluded;
@@ -86,11 +87,14 @@ The static set now includes the three Y700 GPU helper sources
 (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c`) that the
 native kext left to Y700's kernel; they supply the helper and GPU level-selection
 functions called by the Y700 hardware layer.
+The gate verifies every file in `UPSTREAM` against its SHA-256 (153 files at
+this run), requires all 48 `SOURCES` entries to be listed there, and validates
+the first GPU boot-argument profile.
 
 `package/link-iceland-y700-a840.py` combines the intended first static core
-selection (16 of the 20 core archive objects; the four old C2 A840GpuAdapter,
-A840GpuRing, A840GpuSmmu and A840TurnipGpuContext objects are filtered out)
-with the 44 Y700 objects. The 60-object relocatable link has no linker
+selection (15 of the 20 core archive objects; the five old C2 A840GpuAdapter,
+A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
+are filtered out) with the 44 Y700 objects. The 59-object relocatable link has no linker
 warnings; 476 symbols are undefined, 455 resolve against the current 4K XNU
 baseline, and 21 are expected dependencies in `LINK_UNRESOLVED.txt` (0
 unexpected; 0 stale). The remaining blockers are those 21 dependencies
@@ -98,6 +102,12 @@ unexpected; 0 stale). The remaining blockers are those 21 dependencies
 `armcpu_spi_set_enabled` export, and 13 IOSurface/AppleARMIODevice platform
 symbols), the real A840 CLX input, and the OPD static
 startup/accelerator/display wiring.
+
+The core `GpuStart` now rejects a repeated or concurrent start with
+`kIOReturnBusy`; the OPD runtime accelerator is the intended sole owner, but
+the bootstrap and its rings/space/power config are still missing. The first
+GPU boot-argument profile and its deferred thermal/display options are in
+`../opd/y700/BOOT_ARGS.md`.
 
 OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
 old hand-written C2 A840 units under `../opd/` are still on the branch but are

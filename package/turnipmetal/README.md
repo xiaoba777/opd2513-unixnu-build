@@ -29,7 +29,9 @@ board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
 input and the final XNU link are still pending. The static Y700 A840 source set
 has passed a 4K XNU compile-only gate: 44 source objects (35 C++, 9 C),
 3,594,648 B archive, no compiler warnings. That gate applies the shared C-ABI
-ptrauth annotations and keeps XNU's `-mkernel` for C objects. It is:
+ptrauth annotations, keeps XNU's `-mkernel` for C objects, verifies every file
+in `y700/UPSTREAM` against its SHA-256, and validates the first GPU
+boot-argument profile. It is:
 
 ```sh
 python3 package/build-iceland-y700-a840.py \
@@ -39,10 +41,12 @@ python3 package/build-iceland-y700-a840.py \
 It excludes the Y700 native-kext entry/accelerator/display/glue units and does
 not compile the TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
-16 selected core objects (the four retired C2 objects are filtered out) +
-44 Y700 objects = 60 objects, no linker warnings, 476 undefined symbols, 455
-resolved by the current 4K XNU baseline, and 21 allowlisted dependencies
-(0 unexpected). The allowlist dropped from 24 to 21 because `A830Votes.cpp`,
+15 selected core objects (the five retired C2 objects, including the old
+A840GpuHangMonitor, are filtered out) + 44 Y700 objects = 59 objects, no linker
+warnings, 476 undefined symbols, 455 resolved by the current 4K XNU baseline,
+and 21 allowlisted dependencies (0 unexpected). The link gate now also fails
+on a stale allowlist entry. The allowlist dropped from 24 to 21 because
+`A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c` are now imported into the
 static Y700 stack. The allowlist is `y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
@@ -52,8 +56,12 @@ python3 package/link-iceland-y700-a840.py \
   --tree "$TREE" --device "$DEVICE" --link-only
 ```
 
-The final 4K XNU link and the OPD static startup backend are still pending.
-See `y700/PORTING.md` for the gate and port plan.
+The first static GPU boot-argument profile is in `opd/y700/BOOT_ARGS.md`; it
+is not applied to an image yet. The Turnip/metal2vulkan/Metal userland plugin
+bundle is not in this repository, so `MetalPluginName=TurnipMetal` has no
+loadable plugin until that is vendored. The final 4K XNU link and the OPD static
+startup backend are still pending. See `y700/PORTING.md` for the gate and port
+plan.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is
@@ -308,6 +316,18 @@ compile-only gate compiles the new object. The future startup backend must call
 context/SMMU/ring are ready, and the final link must pull this object in. The
 device-side behavior (class name/base, sandbox grants and timing against
 IOGraphicsFamily) still needs validation.
+
+`GpuStart` now enforces that single-owner rule by returning `kIOReturnBusy` on
+a repeated or concurrent start. In the static 4K route the OPD runtime
+accelerator is the intended sole owner; the Y700 platform's own
+`NativeAdrenoGpu` publish/start path must not run alongside it. The bootstrap
+that supplies the rings/space/power `GpuDeviceConfig` is still missing.
+
+The following paragraph is the previous C2 decision and is superseded by the
+Y700 route at the top of this file (the user later chose the full Y700 GPU
+platform, including A840Platform's ICC/DRV-2). The accelerator and display
+provider remain in the active route; the old ring/SMMU/power units are not
+linked.
 
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget

@@ -7,8 +7,10 @@ the Y700 A840 stack (the source list in package/turnipmetal/y700/SOURCES,
 minus the native-kext service/accelerator/display/glue units), using the
 same OPD XNU compile record as the TurnipMetal core gate.  C headers shared
 between C and C++ get the same callback ptrauth annotations as the
-TurnipMetal core.  It never links the objects into XNU, creates a bootable
-image or touches the tablet.
+TurnipMetal core.  The gate verifies every file listed in y700/UPSTREAM
+against its SHA-256 and requires every SOURCES entry to be listed there.
+It also validates the OPD GPU boot-argument profile.  It never links the
+objects into XNU, creates a bootable image or touches the tablet.
 
 The TurnipMetal kernel core is deliberately not compiled here: the existing
 package/build-iceland-turnipmetal.py gate owns it.  The separate
@@ -54,6 +56,19 @@ PTRAUTH_HEADER_DIRS = (
     'y700/drivers/soc/gpu/baldur/smmu',
 )
 
+# The compile-only gate uses the CLX protocol fixture; a bootable build must
+# drop A840_OPD_COMPILE_ONLY and supply the locally generated A840ClxOpd.h.
+#
+# Y700's own builder sets a 4 ms fence-wait slice instead of the 16 ms default
+# in A830Regs.h. Its docs/baldur-gpu-arguments.md records the reason: a lost
+# completion interrupt then costs a wait at most 4 ms. This is a driver timing
+# choice, not an OPD hardware value.
+OPD_DEFINES = (
+    '-DA840_OPD_COMPILE_ONLY',
+    '-DA830_FENCE_WAIT_SLICE_US=4000',
+    '-DSM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"',
+)
+
 
 def require(cond, msg):
     if not cond:
@@ -82,6 +97,44 @@ def read_sources(path: Path) -> list[str]:
             raise SystemExit(f'FATAL: unexpected SOURCES entry {line!r}')
         sources.append(line)
     return sources
+
+
+def verify_upstream_manifest(y700: Path):
+    manifest = y700 / 'UPSTREAM'
+    require(manifest.is_file(), f'missing {manifest}')
+    lines = manifest.read_text().splitlines()
+    try:
+        start = lines.index('SHA-256:')
+    except ValueError:
+        raise SystemExit(f'FATAL: {manifest} has no SHA-256 section')
+    entries = {}
+    for lineno, raw in enumerate(lines[start + 1:], start + 2):
+        line = raw.strip()
+        if not line:
+            continue
+        if '  ' not in line:
+            raise SystemExit(f'FATAL: {manifest}:{lineno}: malformed SHA-256 line')
+        digest, rel = line.split('  ', 1)
+        digest = digest.lower()
+        rel = rel.strip()
+        require(len(digest) == 64 and all(c in '0123456789abcdef' for c in digest),
+                f'{manifest}:{lineno}: bad SHA-256 {digest!r}')
+        require(rel and not Path(rel).is_absolute() and '..' not in Path(rel).parts,
+                f'{manifest}:{lineno}: unsafe path {rel!r}')
+        require(rel not in entries, f'{manifest}:{lineno}: duplicate entry {rel}')
+        entries[rel] = digest
+    require(entries, f'{manifest} lists no files')
+    missing = []
+    mismatch = []
+    for rel, digest in entries.items():
+        path = y700 / rel
+        if not path.is_file():
+            missing.append(rel)
+        elif sha(path) != digest:
+            mismatch.append(rel)
+    require(not missing, 'UPSTREAM files missing: ' + ', '.join(missing))
+    require(not mismatch, 'UPSTREAM hash mismatch: ' + ', '.join(mismatch))
+    return entries, sha(manifest)
 
 
 def main():
@@ -127,6 +180,18 @@ def main():
     require(len(selected) == len(all_sources) - len(EXCLUDED), 'EXCLUDED contains a missing source')
     for rel in all_sources:
         require((y700 / rel).is_file(), f'missing source {rel}')
+    manifest_entries, upstream_manifest_sha = verify_upstream_manifest(y700)
+    unlisted = sorted(rel for rel in all_sources if rel not in manifest_entries)
+    require(not unlisted, 'SOURCES entries missing from UPSTREAM: ' + ', '.join(unlisted))
+    bootargs_profile = device / 'package/turnipmetal/opd/y700/gpu-bootargs-first.txt'
+    bootargs_validator = device / 'package/check-baldur-bootargs.py'
+    require(bootargs_profile.is_file(), f'missing boot-argument profile {bootargs_profile}')
+    require(bootargs_validator.is_file(), f'missing boot-argument validator {bootargs_validator}')
+    validation = subprocess.run([sys.executable, str(bootargs_validator), '--file', str(bootargs_profile)],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    require(validation.returncode == 0,
+            'boot-argument profile failed validation:\n' + validation.stdout[-4000:])
+    bootargs_output = [line for line in validation.stdout.splitlines() if line.strip()]
     stems = {}
     for rel in selected:
         stem = Path(rel).stem
@@ -210,8 +275,7 @@ def main():
                 '-Wno-unused-variable', '-Wno-unused-function', '-Wno-unused-const-variable',
                 '-Wno-unused-but-set-variable', '-Wno-unknown-warning-option', '-Wno-overloaded-virtual',
                 '-Wno-implicit-int-conversion',
-                '-DA840_OPD_COMPILE_ONLY', '-DA830_FENCE_WAIT_SLICE_US=4000',
-                '-DSM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"',
+                *OPD_DEFINES,
                 *common_includes, *extra]
         run(cmd, cwd=rec['directory'])
 
@@ -242,8 +306,7 @@ def main():
                 '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-unused-variable',
                 '-Wno-unused-function', '-Wno-unknown-warning-option', '-Wno-unused-command-line-argument',
                 '-Wno-implicit-int-conversion',
-                '-DA840_OPD_COMPILE_ONLY', '-DA830_FENCE_WAIT_SLICE_US=4000',
-                '-DSM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"',
+                *OPD_DEFINES,
                 *common_includes, *extra]
         # XNU compiles C with -mkernel; without it the C object gets the user
         # arm64e ABI and the link gate sees a user/kernel ABI mix.
@@ -297,6 +360,13 @@ def main():
         'xnu_compile_record_file': rec.get('file'),
         'xnu_compile_record_directory': rec.get('directory'),
         'iceland_vm16k_in_compile_record': False,
+        'upstream_manifest': str((y700 / 'UPSTREAM').relative_to(device)),
+        'upstream_manifest_sha256': upstream_manifest_sha,
+        'upstream_files_verified': len(manifest_entries),
+        'upstream_source_entries_verified': len(all_sources),
+        'bootargs_profile': str(bootargs_profile.relative_to(device)),
+        'bootargs_profile_sha256': sha(bootargs_profile),
+        'bootargs_validation': bootargs_output,
         'sources': source_hashes,
         'source_count': len(selected),
         'excluded_sources': sorted(excluded),
@@ -306,8 +376,7 @@ def main():
         'archive': str(archive.relative_to(tree)),
         'archive_sha256': sha(archive),
         'archive_bytes': archive.stat().st_size,
-        'defines': ['A840_OPD_COMPILE_ONLY', 'A830_FENCE_WAIT_SLICE_US=4000',
-                    'SM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"'],
+        'defines': [d[2:] for d in OPD_DEFINES],
         'ptrauth_c_abi_annotations_applied': True,
         'ptrauth_callback_declarations_annotated': ptrauth_annotated,
         'ptrauth_c_parameter_bridges': bridge_functions,

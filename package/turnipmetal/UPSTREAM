@@ -21,6 +21,11 @@ Local OPD C2 changes (not upstream):
 - GpuPlatform.h adds GpuMutex::tryLock. GpuDevice.h and GpuResidency.cpp add
   GpuSurfaceWait and the non-blocking snapshotSurface, surfaceWaitDone and
   releaseSurfaceWait API used by the display provider.
+- GpuUserClient.cpp's GpuStart now enforces a single starter: a repeated or
+  concurrent start returns kIOReturnBusy instead of replacing gDevice and
+  running device->start twice. The OPD runtime AGXAccelerator is the intended
+  owner of the static 4K GPU. The previous hash was
+  8dda7f589c5f3f74f9873f97811e0df828fdd9a1ea325f46c18c9d9450d1cf1b.
 - The hashes before those changes were GpuDevice.h
   ecb35649562c9fa70c238ea73eb5267cf8319592f3a5d52aeb6e07b94d48433f,
   GpuResidency.cpp
@@ -83,7 +88,7 @@ c587bd33932a5c2f6420c1c8ccb21af8c9259980f40a53a2ee83bcadf88eb269  kernel/GpuSpac
 ed9c69b40c5a3615d8f6b866c8d2e49ee7b9e722b3ff2908e26241e4bb8cd8ef  kernel/GpuSurfaceCache.cpp
 790776b786d2403bc194e42e4b7e5c5f3e7b021cff29df4114127eca10088a32  kernel/GpuSurfaceCache.h
 6c151c71c3b8f07a02059eb99699f0d5393a9bb149936ee49be0a56dca19da40  kernel/GpuTimeline.h
-8dda7f589c5f3f74f9873f97811e0df828fdd9a1ea325f46c18c9d9450d1cf1b  kernel/GpuUserClient.cpp
+09c4038f5be0d9eb41e95c87ebd1a83591082228f80940fe206e93e83a60efd4  kernel/GpuUserClient.cpp
 187aabeba29eccbb8e7bd18b198f3164748f0f12298714752d19255225046a87  kernel/GpuUserClient.h
 0a2e79160d092b684bd94f4f30a778eb07516689228aec36e203cf2e606c2ec7  kernel/GpuWindows.cpp
 75074d1de4015d708bb62a9276b9eb4e128fcb43c823303798b6f652ba2e281d  tests/kernel/GpuHost.h

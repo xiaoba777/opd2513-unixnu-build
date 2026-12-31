@@ -1,0 +1,108 @@
+# Y700 A840 GPU boot arguments for the OPD 4K first link
+
+Status 2026-12-31. This is the GPU-argument contract for the first static Y700
+link on OPD2513. The final 4K image builder must add this profile to the kernel
+command line and remove the old C2 GPU arguments (`iceland-gpu=11`,
+`gpu-metal=1`, `gpu-addon=1`, `gpu-bundle-system=1`). This repository does not
+write these arguments to an image, a boot argument store or `boot_a` yet; the
+16 KiB NativeMetal fallback keeps its own command line unchanged.
+
+The driver defaults are all off. Without `baldur-gpu-platform` the Y700
+platform does not start; if it starts without idle it holds its 826 MHz start
+row and the launch bandwidth vote. The rules here mirror the Y700 source at
+`c542ef4`: `BaldurGpuWatch.h` (`parts()`), `BaldurGpuIdle.cpp`,
+`BaldurGpuPlatform.cpp`, and `A840Catalog.cpp` for the OPD AOP database.
+
+## First static profile
+
+The profile is [gpu-bootargs-first.txt](gpu-bootargs-first.txt):
+
+```text
+baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1
+```
+
+| Argument | What it does | Why in this profile |
+| --- | --- | --- |
+| `baldur-gpu-platform=12` | Runs the Y700 platform provider through publish. Level 13 adds the probe report; levels 5-9 are refused. | Without it `platformSteps` returns null. Level 12 is the Y700 daily value; level 13 is only for a probe session. |
+| `baldur-gpu-db=1` | `A840Catalog` loads the live OPD AOP command DB (`requested()` requires exactly 1). | OPD's rails/BCMs come from that database; the catalog must load it. |
+| `baldur-gpu-idle=300` | Starts the idle worker (300 ms). It drops the GMU row and host bandwidth vote when the GPU has nothing to do. | Y700 daily value. Without it the GPU stays at the start row, which is the overheating pattern the review called out. |
+| `baldur-gpu-idle-host=1` | Lets the host bandwidth vote follow the idle worker. | Needed for the low-row/low-bandwidth idle behaviour; requires `baldur-gpu-idle`. |
+| `baldur-gpu-irq=1` | Uses the CP completion interrupt for fences instead of polling. | The review asked for it in the default set; it requires `baldur-gpu-idle`. It still needs OPD validation. |
+| `baldur-gpu-active=1` | While the GPU works, its row follows load between 461 and 826 MHz. | Reduces power under light work without raising the 826 MHz ceiling; requires `baldur-gpu-idle`. It still needs OPD validation. |
+
+The Y700 board's daily `data_args` at this commit has platform=12, db=1,
+idle=300, idle-host=1, dark-bw=1, restart=20 and `baldur-heat=1`; it does not
+have irq/active in that string. This OPD first profile adds irq/active as the
+review requested and leaves dark-bw/restart/heat off for the reasons below.
+The values are copied from Y700 policy and are not yet OPD-validated.
+
+## Deferred arguments
+
+| Argument | Why it stays off for the first static profile |
+| --- | --- |
+| `baldur-gpu-top=MHz` | Goes above the 826 MHz boot row (902/1000/1050/1200 in Y700). It needs idle and, for sustained use, a GPU heat input. The imported stack has no BaldurCpu equivalent feeding `gHeatMilliC`, and real A840 CLX limits are still missing. Enabling top without those would remove the thermal guard. |
+| `baldur-gpu-recover=1`, `baldur-gpu-restart=5..600` | Recovery needs the interrupt and a restart value; the first static path leaves automatic recovery off. A reboot-loop policy on OPD needs its own validation. |
+| `baldur-gpu-dark-bw=1` | Low bandwidth with the display dark needs idle, idle-host and a display signal that the timing engines are stopped. The OPD display provider's dark/timing wiring is not validated. |
+| `baldur-gpu-dark-off=1` | Needs recover, idle-host and dark-bw; it inherits all of their open items. |
+| `baldur-gpu-need=1`, `baldur-gpu-storage=1` | Need idle and idle-host. The bandwidth policy still uses Y700 measurements; see the bandwidth note below. |
+| `baldur-gpu-rings=2` | Needs the interrupt; one ring is enough for the first bring-up. |
+| `baldur-gpu-usb-bw=1/2` | Needs dark-bw and `baldur-usb-rest=1`; the USB rest integration is not part of this first profile. |
+| `baldur-heat=1` / BaldurCpu | The CPU/GPU thermal component is not imported; this is required before enabling top. |
+| `baldur-metal`, Turnip userland | The Turnip/metal2vulkan/Metal plugin bundle is not in this repository. The KMD is not the full user-mode stack. |
+
+## Combination rules
+
+The checker encodes the Y700 source dependencies:
+
+- `baldur-gpu-irq=1` and `baldur-gpu-active=1` need `baldur-gpu-idle=<ms>`
+  with ms > 0.
+- `baldur-gpu-idle-host=1` needs the idle worker; `baldur-gpu-dark-bw=1`,
+  `baldur-gpu-need=1` and `baldur-gpu-storage=1` need idle and idle-host.
+- `baldur-gpu-top` needs idle; the OPD profile leaves it off until a heat
+  input is wired.
+- `baldur-gpu-recover=1` needs `baldur-gpu-irq=1` and
+  `baldur-gpu-restart=5..600`; `baldur-gpu-rings=2` needs the interrupt.
+- `baldur-gpu-dark-off=1` needs recover, idle-host and dark-bw.
+- `baldur-gpu-usb-bw=1` or `2` needs dark-bw and `baldur-usb-rest=1`.
+- Platform levels are 0-4 and 10-13; this first profile requires 12 or 13.
+  `baldur-gpu-db` must be exactly 1.
+- Duplicate GPU arguments are rejected. Old C2/NativeMetal arguments are
+  reported as warnings.
+
+The driver only logs these missing needs through `parts()` and keeps running.
+The OPD compile gate runs the checker against the profile and fails the build
+if the profile violates an error rule.
+
+## Validation
+
+```sh
+python3 package/check-baldur-bootargs.py
+python3 package/check-baldur-bootargs.py --file package/turnipmetal/opd/y700/gpu-bootargs-first.txt
+python3 package/check-baldur-bootargs.py "baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1"
+```
+
+The command prints `OK` or `FAILED`, with warnings and errors. The OPD first
+profile is validated by `package/build-iceland-y700-a840.py`.
+
+## Outstanding integration
+
+- `GpuStart` now enforces a single owner: the core returns
+  `kIOReturnBusy` on a repeated or concurrent start. The OPD runtime
+  `AGXAccelerator` is the intended owner of the static 4K GPU; the Y700
+  platform's own `NativeAdrenoGpu` publish/start path must not run alongside
+  it. The OPD bootstrap that calls `A840TurnipAcceleratorPublish(device,
+  config)` and supplies the rings/space/power configuration is still missing.
+  These boot arguments do not provide that configuration.
+- The Turnip, metal2vulkan and Metal plugin bundle is absent. Until it is
+  vendored, `MetalPluginName=TurnipMetal` has nothing to load and the desktop
+  cannot render through TurnipMetal even if the KMD starts.
+- The current ICC bandwidth constants are Y700 measurements (`kIdleAvgKbps`
+  4,728,793 including 3,728,793 display; `kWorkPeakKbps` 5,414,400). OPD's
+  3392x2400@144 panel has about 22% more pixels/s than Y700's
+  3040x1904@165 panel. They need OPD measurement or underrun validation.
+- Real A840 CLX limits are missing; the compile-only gate uses the protocol
+  fixture. A bootable build must generate `A840ClxOpd.h` locally from an A6XX
+  catalog and compile without `A840_OPD_COMPILE_ONLY`.
+- The old C2 GPU arguments in the current 4K command line belong to the
+  retired path. The final Y700 image builder must replace them with this
+  profile; the 16 KiB fallback stays as it is.

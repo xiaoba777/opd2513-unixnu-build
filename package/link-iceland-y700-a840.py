@@ -4,11 +4,12 @@
 
 The gate loads the intended first static core selection and the Y700 compile
 gate archive into one arm64e relocatable object with `ld -r`.  The retired C2
-A840GpuAdapter, A840GpuRing, A840GpuSmmu and A840TurnipGpuContext objects are
-removed from the core archive before linking.  It never links the objects
-into an XNU image, builds a bootable image or touches the tablet.  The
-existing 4K XNU kernel image is read only as a symbol reference for
-unresolved-symbol classification.
+A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
+A840GpuHangMonitor objects are removed from the core archive before linking.
+The old hang monitor is retired with them: the Y700 BaldurGpuWatch path owns
+hang sampling in this route.  It never links the objects into an XNU image,
+builds a bootable image or touches the tablet.  The existing 4K XNU kernel
+image is read only as a symbol reference for unresolved-symbol classification.
 
 Checks:
 - both archive reports match the archive contents and record the C-ABI
@@ -19,8 +20,9 @@ Checks:
 - ld -r succeeds with no warnings (including arm64e ABI mismatches or duplicate
   strong symbols);
 - every undefined symbol not defined by the 4K XNU baseline is in
-  package/turnipmetal/y700/LINK_UNRESOLVED.txt.  A new unexpected unresolved
-  symbol fails the gate; stale allowlist entries are reported for trimming.
+  package/turnipmetal/y700/LINK_UNRESOLVED.txt.  Both a new unexpected
+  unresolved symbol and a stale allowlist entry fail the gate; trim the
+  allowlist when a dependency is resolved.
 
 Usage:
     python3 package/link-iceland-y700-a840.py --tree "$TREE" --device "$DEVICE" --link-only
@@ -59,13 +61,15 @@ EXCLUDED_SOURCES = (
 
 # The first Y700 static link keeps the core Gpu*/ArmSmmu4K objects, OPD's
 # runtime accelerator and the display provider.  The old C2 GPU hardware layer
-# may stay in the core compile archive for reference/host tests, but it must
-# not share the link with the Y700 hardware layer.
+# and its A840GpuHangMonitor may stay in the core compile archive for
+# reference/host tests, but they must not share the link with the Y700 hardware
+# layer.  Y700's BaldurGpuWatch owns hang sampling in this route.
 EXCLUDED_CORE_OBJECTS = (
     'A840GpuAdapter.o',
     'A840GpuRing.o',
     'A840GpuSmmu.o',
     'A840TurnipGpuContext.o',
+    'A840GpuHangMonitor.o',
 )
 REQUIRED_CORE_OBJECTS = (
     'A840TurnipAccelerator.o',
@@ -221,7 +225,8 @@ def main():
     filtered_core = out / 'libTurnipMetal-y700-core.a'
     report_path = out / 'build-report.json'
     for stale in (combined, out / 'undefined.txt', out / 'unresolved.txt',
-                  out / 'unexpected.txt', out / 'allowlisted.txt', filtered_core, report_path):
+                  out / 'unexpected.txt', out / 'allowlisted.txt', out / 'stale.txt',
+                  filtered_core, report_path):
         stale.unlink(missing_ok=True)
 
     require(set(EXCLUDED_CORE_OBJECTS) <= set(core_members),
@@ -276,6 +281,7 @@ def main():
     (out / 'unresolved.txt').write_text('\n'.join(missing) + ('\n' if missing else ''))
     (out / 'unexpected.txt').write_text('\n'.join(unexpected) + ('\n' if unexpected else ''))
     (out / 'allowlisted.txt').write_text('\n'.join(allowlisted) + ('\n' if allowlisted else ''))
+    (out / 'stale.txt').write_text('\n'.join(stale_allowlist) + ('\n' if stale_allowlist else ''))
 
     report = {
         'schema_version': 1,
@@ -327,15 +333,22 @@ def main():
     }
     report_path.write_text(json.dumps(report, indent=2) + '\n')
 
-    print(f'{"SUCCESS" if not unexpected else "FAILED"} Y700 A840 link-only: '
+    failed = bool(unexpected or stale_allowlist)
+    print(f'{"FAILED" if failed else "SUCCESS"} Y700 A840 link-only: '
           f'{len(selected_core_objects)} selected core ({len(core_members)} in archive, '
           f'{len(EXCLUDED_CORE_OBJECTS)} retired) + {len(y700_members)} Y700 objects -> '
           f'{combined} ({combined.stat().st_size} B); ld -r clean; '
           f'{len(undefined)} undefined, {len(missing)} not in baseline kernel '
-          f'({len(allowlisted)} allowlisted, {len(unexpected)} unexpected); '
+          f'({len(allowlisted)} allowlisted, {len(unexpected)} unexpected, '
+          f'{len(stale_allowlist)} stale); '
           f'report: {report_path}; no XNU link')
-    if unexpected:
-        raise SystemExit('FATAL: unexpected unresolved symbols:\n' + '\n'.join(unexpected))
+    if failed:
+        problems = []
+        if unexpected:
+            problems.append('unexpected unresolved symbols:\n' + '\n'.join(unexpected))
+        if stale_allowlist:
+            problems.append('stale allowlist entries:\n' + '\n'.join(stale_allowlist))
+        raise SystemExit('FATAL: ' + '\n'.join(problems))
 
 
 if __name__ == '__main__':
