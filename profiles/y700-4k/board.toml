@@ -1,4 +1,4 @@
-# Opt-in OPD2513 Y700 A840 4K TurnipMetal-only kernel profile.
+# Opt-in OPD2513 Y700 A840 4K TurnipMetal-only host profile.
 # Materialize with scripts/build-iceland-y700-kernel.py; it substitutes the
 # external CLX header path from --clx-header. The repository root board.toml and
 # configs/iceland_macos_defconfig stay on the default 16 KiB NativeMetal route.
@@ -128,10 +128,15 @@ text_fixups = [
   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
   "dyld_shared_cache_arm64e.03,5b6ce84,8a782036,2a062036",
 ]
+# DarwinBoot copies the kernel command line into a 1024-byte buffer and
+# rejects more than 1000 bytes. The nine Y700 GPU arguments take this profile
+# over that limit, so the full-image profile drops no-lc=1 (unused by the
+# current bootloader/kernel), msgbuf=1048576, debug=0x14e and
+# opd2513-panic-reboot=1 (no automatic reboot on panic). Keep the Y700 GPU,
+# use_contiguous_hint and machine-timeout debug-mode arguments below.
 kernel_args = [
   "-v",
   "serial=3",
-  "debug=0x14e",
   "timebase-hz=19200000",
   "timebase-user=1",
   "data-persist=2",
@@ -152,13 +157,11 @@ kernel_args = [
   "ethernet=1",
   "fb-half=2",
   "fb-bgra=1",
-  "no-lc=1",
   "ca-triple-buffer=1",
   "ca-free-wakeup=1",
   "ci-mps=0",
   "vsync=120",
   "dpu-direct=1",
-  "msgbuf=1048576",
   "iceland-llcc=3",
   "gpu-metal=2",
   "gpu-addon=1",
@@ -194,7 +197,6 @@ kernel_args = [
   "use_contiguous_hint=0",
   "interrupt-masked-debug-mode=0",
   "sched_preemption_disable_debug_mode=0",
-  "opd2513-panic-reboot=1",
 ]
 
 [payload.adt]
@@ -221,7 +223,11 @@ confirm_titles = ["Cancel (normal boot)", "Reset Data and boot"]
 confirm_args = ["", "data-reset=1"]
 
 [payload.runtime]
-gpu_addon = false
+# Full-image builds use the runtime GPU/boot-shims addon. Pass the external
+# TurnipMetal bundle and GPU firmware directories so the runtime strips the
+# NativeMetal base GPU entries and installs the Y700 stack; the kernel-only
+# build below does not invoke the runtime step.
+gpu_addon = true
 tool = "scripts/build-opd2513-runtime.py"
 target = "macos27"
 build = "26C5035r"

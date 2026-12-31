@@ -1,18 +1,19 @@
 # Y700 A840 GPU boot arguments for the OPD 4K first link
 
-Status 2026-12-31 (R39). This is the GPU-argument contract for the first static
-Y700 link on OPD2513. The R39 host profile has this profile in
+Status 2026-12-31 (R41). This is the GPU-argument contract for the first static
+Y700 link on OPD2513. The R41 host profile has this profile in
 `payload.kernel_args` and removes the old C2 GPU arguments (`iceland-gpu=11`,
-`gpu-metal=1`, `fb-gpu=1`), but no full host payload or boot image has been
-packed. The next full 4K image builder must keep this profile on the kernel
-command line and keep the old arguments out. The profile's `gpu-metal=2`
+`gpu-metal=1`, `fb-gpu=1`). The R41 host boot images were built from the R40
+kernel with this profile and a TurnipMetal-only addon; no device was touched.
+Future full 4K images must keep this profile on the kernel command line and
+keep the old arguments out. The profile's `gpu-metal=2`
 replaces mode 1 and selects the OPD TurnipMetal surface-fence provider. The old
 C2 GPU-addon flags (`gpu-addon=1`, `gpu-bundle-system=1`) are kept: the GPU
 addon delivers `GPUBundles/TurnipMetal.bundle`, and the system union exposes it
-under `/System/Library/Extensions`. The R39 final kernel candidate is linked; no
-host boot image or boot argument store has been produced. This repository does
-not write these arguments to an image, a boot argument store or `boot_a` yet;
-the 16 KiB NativeMetal fallback keeps its own command line unchanged.
+under `/System/Library/Extensions`. The R41 host boot image is recorded in the
+host evidence; this repository's committed scripts do not write these arguments
+to a device, a boot argument store or `boot_a`. The 16 KiB NativeMetal fallback
+keeps its own command line unchanged.
 
 The driver defaults are all off. Without `baldur-gpu-platform` the Y700
 platform does not start; if it starts without idle it holds its 826 MHz start
@@ -32,7 +33,7 @@ gpu-metal=2 gpu-addon=1 gpu-bundle-system=1 baldur-gpu-platform=12 baldur-gpu-db
 | Argument | What it does | Why in this profile |
 | --- | --- | --- |
 | `gpu-metal=2` | `NativeLegacyDisplay` selects the OPD TurnipMetal surface-fence provider. Mode 1 or the default keeps the old NativeMetal path. | The TurnipMetal route needs the fixed provider; the old C2 command line's `gpu-metal=1` must be removed rather than kept. |
-| `gpu-addon=1` | Installs the boot payload's GPU addon under `/Library/GPUBundles` and enables its owner shader-cache view. | The first Y700 image delivers `GPUBundles/TurnipMetal.bundle` and the GPU firmware helper/images through this addon; without it neither the plugin nor the firmware loader is installed. The next full image builder must generate the addon and stage both. OPD2513's 16 KiB NativeMetal boot uses the same flag. |
+| `gpu-addon=1` | Installs the boot payload's GPU addon under `/Library/GPUBundles` and enables its owner shader-cache view. | The R41 host image delivers `GPUBundles/TurnipMetal.bundle` and the GPU firmware helper/images through a 66-entry addon; without it neither the plugin nor the firmware loader is installed. OPD2513's 16 KiB NativeMetal boot uses the same flag. |
 | `gpu-bundle-system=1` | Shows the addon bundles as a read-only union over `/System/Library/Extensions` and covers `/Library/GPUBundles` with an empty directory. | `libsystem_sandbox` allows code mapping only from `/System/Library/Extensions` for WebKit's GPU process and replayd. The 16 KiB boot log records the union and reaches WindowServer with NativeMetal; the TurnipMetal plugin and compiler through this view still need device validation. |
 | `baldur-gpu-platform=12` | Runs the Y700 platform provider through publish. Level 13 adds the probe report; levels 5-9 are refused. | Without it `platformSteps` returns null. Level 12 is the Y700 daily value; level 13 is only for a probe session. |
 | `baldur-gpu-db=1` | `A840Catalog` loads the live OPD AOP command DB (`requested()` requires exactly 1). | OPD's rails/BCMs come from that database; the catalog must load it. |
@@ -51,10 +52,9 @@ The macOS addon-ready probe in the profile patches only accepted NativeMetal's
 `Info.plist`, so a TurnipMetal-only addon would stay at `GPUBundles stage 1`
 and skip the union. The device patch
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch` now also accepts
-`TurnipMetal.bundle/Contents/Info.plist`. It is built into the R39 final kernel,
-whose compiled `kern_exec.c` accepts the TurnipMetal bundle probe. The next full
-boot image must use that kernel; the runtime behavior still needs device
-validation.
+`TurnipMetal.bundle/Contents/Info.plist`. It is built into the R40 kernel used by
+the R41 host image, whose compiled `kern_exec.c` accepts the TurnipMetal bundle
+probe. The runtime behavior still needs device validation.
 
 The Y700 board's daily `data_args` at this commit has platform=12, db=1,
 idle=300, idle-host=1, dark-bw=1, restart=20 and `baldur-heat=1`; it does not
@@ -107,6 +107,19 @@ The driver only logs these missing needs through `parts()` and keeps running.
 The OPD compile gate runs the checker against the profile and fails the build
 if the profile violates an error rule.
 
+## Command-line budget
+
+DarwinBoot copies the kernel command line into a 1024-byte buffer and rejects
+more than 1000 bytes. The Y700 arguments took this profile to 1049 bytes, so
+the R41 full-image profile removes `no-lc=1` (no consumer found in the current
+bootloader/kernel sources), `msgbuf=1048576`, `debug=0x14e` and
+`opd2513-panic-reboot=1` (automatic PSCI reset on panic). The resulting line is
+991 bytes. The nine Y700 GPU arguments, `use_contiguous_hint=0`,
+`interrupt-masked-debug-mode=0`, `sched_preemption_disable_debug_mode=0`,
+`window-auto=0`, `-no_slto_panic`, `-v` and `serial=3` are retained.
+`tests/Y700ProfileTest.py` enforces the 1000-byte limit; any new argument must
+be balanced by removing another one.
+
 ## Validation
 
 ```sh
@@ -132,14 +145,14 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   gate has an opt-in `--y700-gpu` mode that calls `baldur_gpu_probe()` and
   writes its archive to
   `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`; the default
-  display build still calls the old C2 GPU probe. The R39 final kernel uses the
-  Y700 display archive. The OPD-adapted `adreno-firmware` helper and its launchd
+  display build still calls the old C2 GPU probe. The R40 kernel used by the
+  R41 host image uses the Y700 display archive. The OPD-adapted
+  `adreno-firmware` helper and its launchd
   plist are in `package/turnipmetal/opd/y700/firmware/`;
   `scripts/build-opd2513-runtime.py` builds/signs it, verifies and stages the
   four gen80200 files when `OPD_GPU_FIRMWARE_DIR` is set, and adds its CDHash to
-  trust. No full host payload/GPU addon has been built; the next full image
-  builder must set the environment, generate the addon and verify delivery on
-  device.
+  trust. The R41 host image contains the GPU firmware helper and images in the
+  TurnipMetal-only addon; device delivery still needs a boot test.
 - The prebuilt Turnip, metal2vulkan and Metal plugin bundle is still not
   vendored. `scripts/build-opd2513-runtime.py` can stage an external bundle
   when `OPD_TURNIPMETAL_BUNDLE` is set: it checks `gpu_abi=2`,
@@ -149,31 +162,29 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   runtime addon this removed 314 NativeMetal entries, added 5 TurnipMetal files
   and one trust module, took the addon from 11,952,448 B to 13,492,144 B
   (60 entries), and preserved 55 unrelated entries. A second pass is
-  byte-identical and adds no trust module. The R39 final kernel already uses the
-  Y700 display archive with the Y700 A840 archive and has
-  `iceland-turnipmetal-gpu-addon-probe.patch` built in, so
-  `gpu-bundle-system=1` can see a TurnipMetal plugin. No full GPU addon has been
-  generated; the next full image builder must set the environment and generate
-  it. Device-side loading of the
+  byte-identical and adds no trust module. The R40 kernel used by the R41 host
+  image has the Y700 display archive, the Y700 A840 archive and
+  `iceland-turnipmetal-gpu-addon-probe.patch`. The R41 addon contains five
+  TurnipMetal entries and zero NativeMetal entries, so `gpu-bundle-system=1`
+  can see the TurnipMetal plugin. Device-side loading of the
   TurnipMetal plugin and compiler through the addon union is still unverified;
   the 16 KiB NativeMetal boot with the same addon/union flags reached
   WindowServer but does not prove the TurnipMetal compiler path. See
   `../../y700/PORTING.md`.
-- The current `payload.img` is 200 MiB (`size_mib = 200`). In the staging
-  test, TurnipMetal plus the GPU firmware helper took the addon from
-  11,952,448 B to 13,644,632 B, a 1,692,184 B (1.61 MiB) increase. The next
-  full-image builder must check that the packed payload fits; any `size_mib`
-  increase must stay within OPD2513P's 224 MiB trailer limit.
+- The R41 host `payload.img` is 200 MiB (`size_mib = 200`), `boot.img` is
+  210,612,224 B and the embedded image's internal size field is 212,861,152 B,
+  below OPD2513P's 224 MiB trailer limit. Any future payload increase must still
+  be checked against that limit.
 - The current ICC bandwidth constants are Y700 measurements (`kIdleAvgKbps`
   4,728,793 including 3,728,793 display; `kWorkPeakKbps` 5,414,400). OPD's
   3392x2400@144 panel has about 22% more pixels/s than Y700's
   3040x1904@165 panel. They need OPD measurement or underrun validation.
 - The A840 CLX operating-limit header can be generated locally with
   `package/turnipmetal/opd/y700/gen_clx.py` and the Y700 archive builder's
-  `--bootable --clx-header` mode; the R39 final kernel used it and completed the
-  XNU link/prelink. The generated header is kept outside Git. Device validation
-  remains.
+  `--bootable --clx-header` mode; the R40 kernel used by the R41 host image was
+  built with it and completed the XNU link/prelink. The generated header is kept
+  outside Git. Device validation remains.
 - The old C2 GPU arguments (`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`) must
-  not appear in the next full 4K boot command line. The R39 host profile already
-  uses this profile with `gpu-addon=1` and `gpu-bundle-system=1`; `boot_a` was not
-  touched, and the 16 KiB fallback stays as it is.
+  not appear in the 4K boot command line. The R41 host boot image uses this
+  profile and contains none of them; `boot_a` was not touched, and the 16 KiB
+  fallback stays as it is.

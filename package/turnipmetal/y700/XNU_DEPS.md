@@ -1,21 +1,23 @@
 # Y700 GPU platform: XNU dependencies for OPD 4K XNU
 
-Status 2026-12-31 (R39). The user chose the full Y700 GPU platform, including
+Status 2026-12-31 (R41). The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
 OPD 4K XNU tree. The GPU platform's ArmCpu, CPU-idle, IOSurface and RPMh/QMP
 names are now supplied by core bridges/adapters and OPD's shared owner-lock
-changes; no XNU source change was needed for the RPMh/QMP closure. The R39 4K
-Y700 kernel candidate is linked and prelinked (145,883,136 B, SHA-256
-`3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`), and both
+changes; no XNU source change was needed for the RPMh/QMP closure. The R40 4K
+Y700 kernel used by the R41 host boot images is linked and prelinked
+(145,883,136 B, SHA-256
+`60633425a6650f50f05a8b697c8ba54893e1cb1ae7aa64eb604e387716202b43`), and both
 device patches (GPU addon probe and cpuidle hold mask) are compiled into it.
 The final prelink reports `mapping_complete=true`, 10/10 IOSurface `.original`
 redirects to `com.apple.iokit.IOSurface` and 817 native original branches. The
 relocatable gate resolves 464/464 and
 `package/turnipmetal/y700/LINK_UNRESOLVED.txt` is empty. The final link does not
 use the gate's `ld -r` combined object: it force-loads the filtered core and
-Y700 archives and adds the legacy compat archive. This is still only a kernel;
-no full host payload or boot image, GPU addon, or device validation. The gate
+Y700 archives and adds the legacy compat archive. R41 built full host boot
+images with the R40 kernel and a TurnipMetal-only addon; no device validation
+has run. The gate
 reads the 4K XNU kernel image only as a symbol reference; no XNU source was
 changed for it. The reproducible profile overlays are tracked under
 `profiles/y700-4k/` and materialized by
@@ -147,7 +149,7 @@ The link gate fails on any undefined symbol not in the allowlist and on stale
 allowlist entries. The allowlist is empty now and must remain empty for the
 final link. The full host suite passes, including `QcomOwnerLockTest`,
 `A840ClxHeaderTest`, `Y700CompatContractTest` and `Y700ProfileTest`; the latest
-log is `turnipmetal-opd/logs/y700-profile-host-tests.log`.
+log is `turnipmetal-opd/logs/y700-full-image-host-tests.log`.
 
 ## Candidate Y700 XNU patches
 
@@ -235,11 +237,11 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD display
   gate now has an opt-in `--y700-gpu` mode that selects `baldur_gpu_probe` and
   writes its own archive; the default display build still calls the old C2
-  entry. The R39 final kernel uses the rebuilt Y700 display archive and links
-  the core owner-word objects and the Y700 archive. The OPD-adapted firmware
-  helper is staged by the runtime wrapper when `OPD_GPU_FIRMWARE_DIR` is set;
-  the next full image builder must set that variable, generate the addon and
-  verify delivery on device.
+  entry. The R40 kernel and R41 host images use the rebuilt Y700 display archive
+  and link the core owner-word objects and the Y700 archive. The OPD-adapted
+  firmware helper is staged by the runtime wrapper when `OPD_GPU_FIRMWARE_DIR`
+  is set; the R41 host addon contains it. Device delivery still needs a boot
+  test.
 - The macOS GPU addon code in the 27.3 profile patches declares the addon ready
   only after finding
   `/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist`; a
@@ -283,9 +285,10 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `.cache/xnu-work` sources. OPD's power/audio sources were modified for the
   shared owner words and wait-bit clearing; those are OPD device-driver sources,
   not XNU source.
-- The R39 Y700 profile overlays are checked in as `profiles/y700-4k/`, with
-  `scripts/build-iceland-y700-kernel.py` materializing them in a separate board
+- The R41 Y700 profile is checked in as `profiles/y700-4k/`, with
+  `scripts/build-iceland-y700-kernel.py` materializing it in a separate board
   worktree and running the kernel build. The root 16 KiB NativeMetal board and
-  defconfig stay the default. The link gate still needs an existing native
-  kernel baseline in the selected output root; the next step is a full host GPU
-  addon, payload and boot image, then device validation.
+  defconfig stay the default. R41 built the full host payload, TurnipMetal-only
+  addon and boot images; a committed full-image wrapper and device validation
+  (requiring explicit user approval) remain. The link gate still needs an
+  existing native kernel baseline in the selected output root.

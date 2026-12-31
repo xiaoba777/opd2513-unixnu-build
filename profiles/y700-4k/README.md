@@ -1,4 +1,4 @@
-# Y700 A840 4K TurnipMetal-only kernel profile
+# Y700 A840 4K TurnipMetal-only host profile
 
 This is an opt-in host profile for the Y700 A840 hardware stack on OPD2513. It
 uses 4 KiB XNU pages, disables the old Adreno740/NativeMetal KMD, and links the
@@ -7,10 +7,18 @@ archive. The repository root `board.toml` and
 `configs/iceland_macos_defconfig` remain on the default 16 KiB NativeMetal
 route; the 16 KiB image and fusion experiments stay as the fallback.
 
-The profile is a kernel candidate builder, not a bootable image builder:
-`payload.runtime.gpu_addon` is still false, and this profile does not pack a
-payload, GPU addon or `boot.img`. No command here accesses the tablet, uses
-`adb`/`fastboot`, or writes `boot_a` or `/data/adb/macos`.
+Two host stages have been exercised:
+
+- the kernel-only stage through `scripts/build-iceland-y700-kernel.py`;
+- the full host image stage (payload, firmware, runtime addon, boot image and AVB
+  wrapper) through UniXNU's `payload`/`firmware`/`bootimg` steps and
+  `scripts/pack-opd2513-bootimg.py`. R41 built the first complete
+  TurnipMetal-only host images; a dedicated wrapper for this stage is not in
+  this repository yet.
+
+No command here accesses the tablet, uses `adb`/`fastboot`, or writes `boot_a`
+or `/data/adb/macos`. The R41 images are host-only and carry
+`hardware_tested=false`.
 
 ## Prerequisites
 
@@ -43,6 +51,21 @@ payload, GPU addon or `boot.img`. No command here accesses the tablet, uses
 - Optional prebuilt Ath12k objects for the OPD legacy display archive. On the
   Mac mini build host these are outside the repository at
   `<UniXNUBuild>/ath12k-objs`; pass that path with `--ath12k-objs`.
+- For a full host image: a Mu-Silicium/UEFI checkout, a preserved Data seed,
+  the cached IPSW/OS image, the external TurnipMetal bundle and metadata, the
+  gen80200 GPU firmware directory, and the host tools used by UniXNU and the
+  packer (`dtc`, `mformat`, `mcopy`, `zstd`, `ipsw`). The optional
+  `wrap-opd2513-avb96.py` wrapper is also kept outside this repository.
+- The profile sets `payload.runtime.gpu_addon = true` for the full-image stage;
+  the kernel-only builder does not invoke the runtime step. A full-image run
+  must export `OPD_TURNIPMETAL_BUNDLE` (and `OPD_TURNIPMETAL_METADATA` when
+  `TurnipMetal.json` is not beside the bundle) and `OPD_GPU_FIRMWARE_DIR`.
+  Without them a native runtime build would produce NativeMetal entries.
+  Verify that the final addon has zero `GPUBundles/NativeAdrenoMetal.bundle`
+  entries. The R41 full image used the previously built 4K runtime base
+  addon/trust as an explicit input so it also kept the ShengAudio HAL entries;
+  that base contains NativeMetal entries, and the runtime staging removed all
+  of them from the final addon.
 
 ## Build
 
@@ -100,6 +123,104 @@ After the build, remove the board worktree with:
 git worktree remove <board-dir>
 ```
 
+## Full host image (R41)
+
+The kernel-only wrapper above stops after the kernel. A full host image needs
+the runtime/payload and firmware stages as well. The R41 image reused the R40
+kernel (`60633425...`) and an already-built package, then rebuilt payload and
+firmware with the final runtime inputs:
+
+- `BOARD`: the materialized board worktree printed by the kernel builder;
+- `CORE`: the UniXNU checkout;
+- `UEFI`: the Mu-Silicium checkout;
+- `SEED`: the preserved Data seed (`data-seed.dbr`);
+- `RUNTIME_BASE`: the prebuilt 4K runtime base addon/trust. The R41 inputs were
+  3,572,136 B base addon (SHA-256 `a1786df4...`) and 451,752 B base trust
+  (SHA-256 `5a2e21bc...`). That base contains the bootshims and ShengAudio HAL
+  entries and NativeMetal GPU entries; the runtime staging below removed all
+  NativeMetal GPU entries and installed TurnipMetal. Without `--gpu-addon` and
+  `--owner-trust-cache`, UniXNU builds a fresh NativeMetal base from source
+  (requiring the NativeMetal/Rust build inputs) before stripping it.
+
+Set the external runtime inputs:
+
+```sh
+export OPD_TURNIPMETAL_BUNDLE=/absolute/path/TurnipMetal.bundle
+export OPD_TURNIPMETAL_METADATA=/absolute/path/TurnipMetal.json
+export OPD_GPU_FIRMWARE_DIR=/absolute/path/gpu-fw
+```
+
+Then, with the kernel and package outputs present in the same output root:
+
+```sh
+# OUT is a new directory for the packed host images.
+OUT=/absolute/path/to/y700-full-image-output
+mkdir -p "$OUT"
+cd "$CORE"
+python3 ./unixnu ipsw fetch -D "$BOARD" --out "$CORE/out" --target DEBUG
+python3 ./unixnu build payload firmware -D "$BOARD" --out "$CORE/out" \
+  --target DEBUG --uefi "$UEFI" --data-ramdisk "$SEED" \
+  --unique-chip-id 25130001 \
+  --gpu-addon "$RUNTIME_BASE/base-gpu-addon.bin" \
+  --owner-trust-cache "$RUNTIME_BASE/base-owner-trust.bundle"
+python3 ./unixnu bootimg -D "$BOARD" --out "$CORE/out" --uefi "$UEFI" --target DEBUG
+python3 "$BOARD/scripts/pack-opd2513-bootimg.py" \
+  --core "$CORE" --uefi "$UEFI" --board "$BOARD" --target DEBUG \
+  --output "$OUT/boot-opd2513-embedded.img"
+python3 /absolute/path/to/wrap-opd2513-avb96.py \
+  "$OUT/boot-opd2513-embedded.img" "$OUT/boot-macos-opd2513-local.img"
+```
+
+On a clean output root, build the kernel and package first. The R41 image
+reused the R40 kernel and package; payload/firmware and the boot images were
+rebuilt with the final runtime settings. A dedicated wrapper for the full
+image stage is still to be added.
+
+R41 checks:
+
+- final addon: 66 entries, 13,644,632 B, zero NativeMetal entries, five
+  TurnipMetal entries, three ShengAudio entries, one bootshim, six GPU-firmware
+  entries and eleven `apps/` entries; SHA-256 `13cfa8ec...`;
+- owner trust: 451,880 B, 7 modules, valid loader format, containing both
+  TurnipMetal CDHashes and the `adreno-firmware` helper CDHash;
+- runtime reports `gpu_abi=2`, chip `0x44050a31`;
+- payload: 200 MiB, SHA-256 `d46ec71a...`, kernel SHA-256 `60633425...`;
+- `boot.img`: 210,612,224 B, SHA-256 `807b1874...`;
+- embedded boot image: 66,744,320 B, SHA-256 `d04c4065...`, 4096-byte pages;
+- 96 MiB AVB image: 100,663,296 B, SHA-256 `a7788b18...`, verified by the AVB
+  wrapper;
+- the DarwinBoot command line is 991 bytes; both the 210,612,224 B boot image
+  and the embedded image size field (212,861,152 B) stay below the 224 MiB
+  trailer limit;
+- all boot-image metadata records `hardware_tested=false`; no tablet access,
+  `adb`/`fastboot`, or `/data/adb/macos` write was performed.
+
+The host suite including `Y700ProfileTest` passes; the latest log is
+`turnipmetal-opd/logs/y700-full-image-host-tests.log` (`PreemptA840Test` remains
+skipped for the missing upstream checkout).
+
+The R41 artifacts are preserved under
+`turnipmetal-opd/artifacts/y700-4k-full-image-r41/` and on the Mac mini at
+`.../UniXNUBuild/backups/y700-4k-full-image-r41/`.
+
+### Boot-argument budget
+
+DarwinBoot rejects a kernel command line longer than 1000 bytes. The original
+Y700 profile was 1049 bytes, so the full-image profile drops `no-lc=1` (no
+current bootloader/kernel consumer found), `msgbuf=1048576`, `debug=0x14e` and
+`opd2513-panic-reboot=1`; the resulting line is 991 bytes. The first three are
+diagnostic/buffer-size settings. Removing `opd2513-panic-reboot=1` disables
+automatic PSCI reset on panic for this candidate, consistent with the rule
+that tablet reboots require explicit user consent.
+
+The Y700 GPU arguments (`gpu-metal=2`, `gpu-addon=1`, `gpu-bundle-system=1`,
+`baldur-gpu-platform=12`, `baldur-gpu-db=1`, `baldur-gpu-idle=300`,
+`baldur-gpu-idle-host=1`, `baldur-gpu-irq=1`, `baldur-gpu-active=1`),
+`use_contiguous_hint=0`, `interrupt-masked-debug-mode=0`,
+`sched_preemption_disable_debug_mode=0`, `window-auto=0`, `-no_slto_panic`,
+`-v` and `serial=3` are retained. `tests/Y700ProfileTest.py` enforces the
+1000-byte limit and these retained flags.
+
 ## Output and limits
 
 The default output kernel is:
@@ -128,7 +249,8 @@ under `y700-4k-kernel-r40-profile` in the host backups and the local
 The compatibility archive's 17 old C2/NativeMetal hooks are inactive: OPD
 thermal leveling sees no GPU temperature, and the Y700 GPU heat input
 (`gHeatMilliC`) is still unwired. Do not treat this kernel candidate as a
-finished thermal/power policy. A full host GPU addon, payload and boot image
-are still to be built, and any device validation requires explicit user
-approval first. See `package/turnipmetal/y700/PORTING.md` for the full porting
-state and evidence.
+finished thermal/power policy. The R41 host images now contain the GPU addon,
+payload and boot images, but no device validation has run and the image
+metadata records `hardware_tested=false`. Any device validation requires
+explicit user approval first. See `package/turnipmetal/y700/PORTING.md` for the
+full porting state and evidence.

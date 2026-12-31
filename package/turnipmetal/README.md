@@ -34,9 +34,11 @@ host gates. The R39 final 4K Y700 kernel was then linked and prelinked
 (145,883,136 B, SHA-256
 `3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`;
 `mapping_complete=true`, 10/10 IOSurface redirects to
-`com.apple.iokit.IOSurface`). It is still only a kernel: no full host boot
-payload/addon and no device validation. The reproducible opt-in overlays are
-now tracked in `profiles/y700-4k/` and materialized by
+`com.apple.iokit.IOSurface`). R41 then built the first complete host boot
+payload and boot images using the R40 kernel and a 66-entry TurnipMetal-only
+addon (zero NativeMetal entries, with audio and GPU firmware); the images are
+host-only and no device validation has run. The reproducible opt-in overlays
+are tracked in `profiles/y700-4k/` and materialized by
 `scripts/build-iceland-y700-kernel.py`; the root board/defconfig remain the
 default 16 KiB NativeMetal route. The static Y700 A840 source set has also
 passed a 4K XNU compile-only gate: 46 source objects (37 C++, 9 C),
@@ -130,9 +132,9 @@ CDHashes, removes the NativeMetal GPU entries, installs
 runtime can also build/sign the OPD-adapted Y700 `adreno-firmware` helper and
 stage it with the four verified gen80200 images when `OPD_GPU_FIRMWARE_DIR` is
 set, adding the helper CDHash to the owner trust cache. The R39 final 4K XNU
-kernel link/prelink is complete, but a full host boot payload/GPU addon and
+kernel link/prelink and the R41 full host boot payload/GPU addon are complete;
 device validation of the firmware service and TurnipMetal plugin/compiler
-through the addon are still pending. The device series now includes
+through the addon is still pending. The device series now includes
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
 macOS addon-ready probe accept `TurnipMetal.bundle/Contents/Info.plist` as well
 as NativeMetal's; it is built into the R39 final kernel, whose compiled
@@ -430,9 +432,10 @@ accelerator is the sole owner: the Y700 platform's native
 `NativeAdrenoGpuPublished` publish/start path has been removed, and the link
 gate now checks the caller statically. The boot bootstrap that supplies
 firmware and invokes the Y700 platform preparation is now in the static
-archive and the display gate has an opt-in Y700 probe mode. The R39 final kernel
-uses the Y700 archive and display probe; a full host boot payload/GPU addon and
-firmware-helper staging through `OPD_GPU_FIRMWARE_DIR` are still pending.
+archive and the display gate has an opt-in Y700 probe mode. The R40 kernel and
+R41 host images use the Y700 archive and display probe; the R41 addon includes
+firmware-helper staging through `OPD_GPU_FIRMWARE_DIR`. Device validation
+remains.
 
 ## SMMU split in the R39 Y700 final link
 

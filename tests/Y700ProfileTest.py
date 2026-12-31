@@ -33,6 +33,19 @@ Y700_GPU_ARGS = [
     "baldur-gpu-irq=1",
     "baldur-gpu-active=1",
 ]
+Y700_REMOVED_BASE_ARGS = {
+    "no-lc=1",
+    "msgbuf=1048576",
+    "debug=0x14e",
+    "opd2513-panic-reboot=1",
+}
+KEEP_BASE_ARGS = {
+    "use_contiguous_hint=0",
+    "interrupt-masked-debug-mode=0",
+    "sched_preemption_disable_debug_mode=0",
+    "-no_slto_panic",
+    "window-auto=0",
+}
 
 
 def parse_defconfig(text):
@@ -64,6 +77,7 @@ def main():
     default_cfg = parse_defconfig(DEFAULT_DEFCONFIG.read_text(encoding="utf-8"))
     assert default_cfg["CONFIG_XNU_NATIVE_ADRENO"] == "y"
     assert "-DICELAND_VM16K=1" in default_cfg["CONFIG_XNU_EXTRA_CFLAGS"]
+    assert default_board["payload"]["runtime"]["gpu_addon"] is False
 
     # The profile is the same board, with only the GPU archive/argument changes.
     expected = copy.deepcopy(default_board)
@@ -81,12 +95,19 @@ def main():
     for arg in default_args:
         if arg == "iceland-gpu-dcvs=1":
             expected_args.extend(Y700_GPU_ARGS)
+        elif arg in Y700_REMOVED_BASE_ARGS:
+            continue
         else:
             expected_args.append(arg)
     expected["payload"]["kernel_args"] = expected_args
+    expected["payload"]["runtime"]["gpu_addon"] = True
     assert profile == expected, "profiles/y700-4k/board.toml is out of sync with board.toml"
     assert all(arg not in profile["payload"]["kernel_args"]
                for arg in ("iceland-gpu=11", "gpu-metal=1", "fb-gpu=1"))
+    assert not (Y700_REMOVED_BASE_ARGS & set(profile["payload"]["kernel_args"]))
+    assert KEEP_BASE_ARGS.issubset(profile["payload"]["kernel_args"])
+    command_line = " ".join(profile["payload"]["kernel_args"])
+    assert len(command_line.encode()) <= 1000, "DarwinBoot command line exceeds 1000 bytes"
 
     # The only defconfig changes are removing the 16 KiB define and the old KMD.
     expected_cfg = dict(default_cfg)
