@@ -146,6 +146,17 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   entry. The final Y700 image builder must use the Y700 display archive, and
   the Y700 userland firmware loader is still missing, so the service is not
   started in a booted image yet.
+- The macOS GPU addon code in the 27.3 profile patches declares the addon ready
+  only after finding
+  `/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist`; a
+  TurnipMetal-only addon would therefore never reach `GPUBundles stage 5` and
+  `gpu-bundle-system=1` would not mount the `/System/Library/Extensions` union.
+  The device patch
+  `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, now in
+  `patches/xnu-12377/series`, also accepts
+  `/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist`. It dry-run
+  applies to the current 4K `kern_exec.c`; no XNU image has been rebuilt with
+  it yet, so the final builder must apply the device series.
 - The current 4K output is a single `kernel.macho`; the baseline kernel already
   contains the old AGXAccelerator KMD symbols and there is no separate kext
   payload. The first Y700 link is in-kernel, so the 10 IOSurface symbols need an

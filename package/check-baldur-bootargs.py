@@ -13,6 +13,10 @@ The rules mirror the Y700 drivers under package/turnipmetal/y700/:
   database.
 - NativeLegacyDisplay.cpp: only gpu-metal=2 selects the OPD TurnipMetal
   surface-fence provider; the old C2/NativeMetal mode 1 and the default do not.
+- The first Y700 image delivers TurnipMetal.bundle through the OPD GPU addon,
+  so gpu-addon=1 and gpu-bundle-system=1 are required. fb-gpu is the retired
+  C2 display GPU hand-off and is refused; the TurnipMetal fence provider
+  replaces it.
 
 This is a build-time/profile check. It does not modify an image, kernel command
 line, boot_a or the tablet.
@@ -42,14 +46,16 @@ INT_ARGS = (
     'baldur-gpu-usb-bw',
     'baldur-usb-rest',
     'gpu-metal',
-)
-# Old C2/NativeMetal GPU arguments that the Y700 static 4K profile replaces.
-# gpu-metal is not listed here: the OPD display needs mode 2 for its TurnipMetal
-# provider, while the old C2 mode 1 is rejected by the mode check below.
-OLD_GPU_ARGS = (
-    'iceland-gpu',
     'gpu-addon',
     'gpu-bundle-system',
+    'fb-gpu',
+)
+# Retired C2 GPU arguments. gpu-metal is not listed here: the OPD display needs
+# mode 2 for its TurnipMetal provider, while the old C2 mode 1 is rejected by
+# the mode check below. gpu-addon and gpu-bundle-system are not retired: the
+# OPD GPU addon carries TurnipMetal.bundle, so both are required.
+OLD_GPU_ARGS = (
+    'iceland-gpu',
 )
 
 
@@ -105,6 +111,19 @@ def validate(values):
         errors.append('missing baldur-gpu-db=1; A840Catalog needs it to load the live AOP command DB')
     elif ints.get('baldur-gpu-db') != 1:
         errors.append('baldur-gpu-db must be 1; A840Catalog only accepts enabled == 1')
+    for name, reason in (
+        ('gpu-addon', 'the OPD GPU addon must mount to deliver GPUBundles/TurnipMetal.bundle'),
+        ('gpu-bundle-system', 'the GPU addon bundles must be visible to the system and its sandboxes'),
+    ):
+        if name not in values:
+            errors.append(f'missing {name}=1; {reason}')
+        elif ints.get(name) != 1:
+            errors.append(f'{name} must be 1; {reason}')
+    if 'fb-gpu' in values:
+        errors.append(
+            'fb-gpu is the retired C2 display GPU hand-off; the Y700 TurnipMetal '
+            'route uses gpu-metal=2 and must not pass fb-gpu (remove fb-gpu=1)'
+        )
 
     idle = ints.get('baldur-gpu-idle')
     idle_on = isinstance(idle, int) and idle > 0

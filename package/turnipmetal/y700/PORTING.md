@@ -288,11 +288,119 @@ rationale, deferred options and combination rules are in
 `../opd/y700/BOOT_ARGS.md`. It enables the Y700 platform (level 12), the OPD
 AOP database, the idle worker, host bandwidth votes, the completion interrupt
 and the active row, plus `gpu-metal=2` for the OPD TurnipMetal display
-provider. `package/check-baldur-bootargs.py` checks the source-level
-combinations, and the Y700 compile gate runs it against the profile. The
-profile is not applied to any image or `boot_a` yet; the final 4K image builder
-must add it and remove the old C2 GPU arguments. The 16 KiB fallback keeps its
-own command line.
+provider and `gpu-addon=1 gpu-bundle-system=1` for the GPU addon that delivers
+TurnipMetal.bundle. It refuses `fb-gpu=1`, the old C2 display GPU hand-off.
+`package/check-baldur-bootargs.py` checks the source-level combinations, and
+the Y700 compile gate runs it against the profile. The profile is not applied
+to any image or `boot_a` yet; the final 4K image builder must add it, keep the
+addon flags, and remove the old C2 arguments (`iceland-gpu=11`, `gpu-metal=1`,
+`fb-gpu=1`). The 16 KiB fallback keeps its own command line.
+
+## TurnipMetal userland addon staging
+
+The prebuilt A840 bundle is kept outside Git under
+`turnipmetal-opd/build-a840/TurnipMetal.bundle` with `TurnipMetal.json`. At this
+run it had 5 files and 16,327,547 raw bytes (5,094,705 zlib-compressed bytes):
+`Contents/Info.plist`, `Contents/MacOS/TurnipMetal` (arm64e, 4 KiB pages,
+CDHash `8ba0c498e7f6db32aadb4bbd2267b24cd35a019f`),
+`Contents/Resources/compiler.identity`,
+`Contents/Resources/libAdrenoCompiler.dylib` (arm64e, 4 KiB pages, CDHash
+`acddd78b32e58ed3ea2fc1f32decdb60ff56c8ae`) and
+`Contents/_CodeSignature/CodeResources`. The metadata pins TurnipMetal
+`20f51840c8c2849e208c6e60def9065c5ec51d14` (marked dirty for its local A840
+changes), Mesa
+`410402205e4a54f6b596f30afbfa48903b2a574b`, LLVM 21.1.8, `gpu_abi=2` and chips
+`["0x44050a31u"]`; all file hashes and both code signatures verify.
+
+`scripts/build-opd2513-runtime.py` accepts `OPD_TURNIPMETAL_BUNDLE` (bundle
+directory) and optional `OPD_TURNIPMETAL_METADATA` (default: sibling
+`TurnipMetal.json`). The KMD contract comes from
+`package/turnipmetal/gpu_abi.h` and
+`package/turnipmetal/opd/y700/BaldurGpuBoard.h`. When set, after the companion
+apps/trust step the wrapper:
+
+- requires the runtime to have generated a GPU addon or the boot-shims addon
+  plus a trust cache; otherwise it fails rather than silently skipping;
+- verifies the metadata file set and SHA-256 values, the Info.plist principal
+  class (`TurnipMetalDevice`) and executable (`TurnipMetal`), every Mach-O's
+  arm64e architecture and 4 KiB code-signing page, and the bundle seal;
+- removes the NativeMetal GPU entries and installs the 5 bundle files under
+  `GPUBundles/TurnipMetal.bundle/`;
+- appends the plugin and compiler CDHashes to the owner trust cache if
+  missing, verifies the loader's trust format, and writes
+  `opd2513-turnipmetal.json` into the runtime output.
+
+NativeMetal's `.publish` file, caches and launch jobs are removed. The final
+builder must set both environment variables and generate an addon (the
+boot-shims addon with `gpu_addon=false`/`boot_shims=true`, or the GPU addon
+with NativeMetal stripped). The final image's boot arguments must include
+`gpu-addon=1 gpu-bundle-system=1`; see `../opd/y700/BOOT_ARGS.md`.
+
+The active macOS addon code in the 4K profile (the OS patches
+`macos-gpu-bundles.patch` and `gpubundle-system-extensions-view.patch`) marks
+the addon ready only when it finds
+`/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist`; otherwise
+it leaves `GPUBundles stage 1` and skips the `/System/Library/Extensions` union.
+The device patch
+`patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, now the last
+entry of the board's `patches/xnu-12377/series`, makes the probe also accept
+`/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist` (NativeMetal is
+still tried first). The patch applied and reverse-applied cleanly to the current
+4K `kern_exec.c` in a dry run; the 4K XNU image has not been rebuilt with it
+yet. The final image builder must apply the device series; without this patch a
+TurnipMetal-only addon never reaches stage 5 and `gpu-bundle-system=1` has no
+effect. The apply log is
+`turnipmetal-opd/logs/y700-turnipmetal-gpu-addon-probe.log`.
+
+Host validation against the real OPD 4K runtime addon (2026-12-31):
+
+- input addon: 369 entries, 11,952,448 B;
+- output addon: 60 entries, 13,492,144 B, SHA-256
+  `6d8b74e4b8d73c003c3ceae8a9f35aa673583e8a423147ad6e6913f545eb4cdd`;
+  314 NativeMetal entries removed, 5 TurnipMetal files added and 55 unrelated
+  entries preserved; no NativeMetal entry remains;
+- trust bundle: 5 modules / 18,814 CDHashes / 451,752 B -> 6 modules /
+  18,816 CDHashes / 451,828 B, SHA-256
+  `29d3478c25e698a3af0b1565368ad17e838b584631109b5a96f9b1ac114c3ddf`; both
+  CDHashes present and `valid_like_the_loader` true;
+- the output was read by the upstream `scripts/addon-add-dir.py` reader; a
+  second pass removed the 5 old TurnipMetal entries, added 5 and no trust
+  module, and produced identical addon and trust bytes; an in-place third pass
+  did not rewrite the trust cache.
+
+The base trust cache holds NativeMetal's executable CDHash
+`bf346b53c6590fd50fa0e154984a43fe7a1cfa51` (the 14,976,240-byte Mach-O in the
+addon), and the staged output trust cache holds both TurnipMetal code CDHashes.
+The staging therefore uses the same executable/CDHash method as the working GPU
+addon path. The cross-check is in
+`turnipmetal-opd/logs/y700-turnipmetal-addon-trust-method.log`.
+
+The artifacts are in
+`turnipmetal-opd/artifacts/y700-turnipmetal-runtime-addon/` and the test log is
+`turnipmetal-opd/logs/y700-turnipmetal-runtime-stage-idempotence.log`.
+
+The owner trust cache is append-only: the two TurnipMetal CDHashes are added
+while existing hashes (including NativeMetal's) remain, though the NativeMetal
+addon files are no longer staged. The kernel's addon installer writes files but
+does not delete files omitted from a new addon, so a first TurnipMetal device
+image should start with a clean `/Library/GPUBundles` on Data or remove old
+`NativeAdrenoMetal.bundle` files there. Stage 5 still runs the existing owner
+`NativeAdrenoMetal.cache` view; TurnipMetal's shader-cache wiring is not
+validated.
+
+The existing 16 KiB OPD NativeMetal boot log uses `gpu-addon=1
+gpu-bundle-system=1` and records `GPU bundles over /System/Library/Extensions:
+0, /Library/GPUBundles covered: 0`, `GPU addon 10 files ... GPUBundles stage 5`,
+`AGXAccelerator ... NativeAdrenoMetal`, and WindowServer submitting GPU work.
+That shows the OPD addon/union path works for NativeMetal; it does not validate
+TurnipMetal plugin or compiler loading. The working Y700 route installs
+TurnipMetal through its boot project image under `/System/Library/Extensions`
+and records that the compiler service accepts the compiler only from the image
+and refuses `/Library/GPUBundles`. The OPD GPU addon union is the main
+device-side risk for TurnipMetal. A Sheng record reports `gpu-bundle-system=1`
+failing IOGPU's trusted-bundle check, while OPD2513's 16K NativeMetal boot with
+this flag loads the addon and WindowServer; the difference still needs a device
+check. The tablet has not been touched.
 
 ## Still open
 
@@ -318,6 +426,10 @@ own command line.
   The link gate must
   remain clean and its allowlist must be trimmed to empty as dependencies are
   supplied.
+- The addon-probe device patch is in the board series and dry-run applies to
+  the current 4K `kern_exec.c`, but no 4K XNU image has been rebuilt with it.
+  The final builder must apply the device series so that
+  `gpu-bundle-system=1` works with a TurnipMetal-only addon.
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
   Y700 GPU platform, so `XNU_DEPS.md` lists the remaining XNU RPMh/QMP
   dependencies to port. The GCC/SCM shared words are now owned by
@@ -336,16 +448,22 @@ own command line.
   and the Y700 userspace firmware loader that sends `AdrenoFirmware` to the
   `BaldurGpu` service is still missing; without that loader the service is
   never started and the publish handoff is unreachable on the tablet.
-- The TurnipMetal userland plugin bundle (Turnip, metal2vulkan and the Metal
-  front end) is not in this repository. `MetalPluginName=TurnipMetal` has no
-  loadable bundle until that is vendored, so this KMD work alone cannot give
-  the desktop the TurnipMetal renderer.
+- The external TurnipMetal plugin bundle (Turnip, metal2vulkan and the Metal
+  front end) is staged by the runtime wrapper when `OPD_TURNIPMETAL_BUNDLE` is
+  set, as above, but the bundle itself is still not vendored here and the
+  plugin/compiler loading through the addon union is not device-validated.
+  The final builder must set the environment and generate an addon.
 - The GPU ICC bandwidth constants are Y700 measurements (idle average 4,728,793
   kBps including a 3,728,793 kBps display share; work peak 5,414,400 kBps).
   OPD's 3392x2400@144 panel has about 22% more pixels/s than Y700's
   3040x1904@165 panel; these values need OPD underrun validation or scaling.
   The GPU heat input (`gHeatMilliC` from the BaldurCpu equivalent) is not wired,
   so `baldur-gpu-top` stays off in the first profile.
+- The current `payload.img` is 200 MiB (`size_mib = 200`). The staged
+  TurnipMetal addon is 1,539,696 B (1.47 MiB) larger than the 4K NativeMetal
+  addon. The final builder must check the packed payload and keep any
+  `size_mib` increase within OPD2513P's 224 MiB trailer limit.
 - The GPU boot-argument profile in `../opd/y700/BOOT_ARGS.md` is validated by
   the compile gate but is not applied to a 4K image or `boot_a` yet. The final
-  image builder must add it and remove the old C2 GPU arguments.
+  image builder must add it, keep `gpu-addon=1` and `gpu-bundle-system=1`, and
+  remove the old C2 arguments (`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`).

@@ -6,6 +6,7 @@ import plistlib
 import runpy
 import struct
 import subprocess
+import tempfile
 from unittest.mock import patch
 
 source = Path('scripts/build-opd2513-runtime.py')
@@ -65,6 +66,39 @@ for n in range(len(bundle)):
     assert not validate(bundle[:n]), f'Truncated trust cache accepted at {n} bytes'
 assert not validate(struct.pack('<II', 2, 12))
 print('Keyboard TCC, virtual HID, signature page and trust cache checks passed')
+
+# The Y700 GPU addon path: the build contract must agree with the bundle
+# metadata, NativeMetal entries must be stripped, and the NGPUADD2 codec must
+# round-trip without changing entry order, modes or bodies.
+abi, chip = runtime['turnipmetal_contract'](Path('.'))
+assert (abi, chip) == (2, 0x44050a31), (abi, chip)
+for name in (
+    'GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist',
+    'Library/LaunchAgents/org.unixnu.ShaderCache.register.plist',
+    'bin/adrenoprobed',
+):
+    assert runtime['is_native_metal_entry'](name), name
+for name in (
+    'GPUBundles/TurnipMetal.bundle/Contents/Info.plist',
+    'GPUBundles/TurnipMetal.bundle/Contents/MacOS/TurnipMetal',
+):
+    assert not runtime['is_native_metal_entry'](name), name
+    assert runtime['is_turnipmetal_entry'](name), name
+assert not runtime['is_turnipmetal_entry']('GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist')
+
+with tempfile.TemporaryDirectory() as td:
+    addon = Path(td) / 'gpu-addon.bin'
+    entries = [
+        ('GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist', 0o644, b'plist'),
+        ('apps/中文.app/Contents/MacOS/tool', 0o755, b'\x00' * 37),
+        ('bin/odd.bin', 0o600, b'x' * 8),
+    ]
+    runtime['write_gpu_addon'](addon, entries)
+    assert runtime['read_gpu_addon'](addon) == entries
+    must_reject(runtime['write_gpu_addon'], Path(td) / 'dupe.bin', entries + [entries[0]])
+    runtime['write_gpu_addon'](Path(td) / 'empty.bin', [])
+    assert runtime['read_gpu_addon'](Path(td) / 'empty.bin') == []
+print('TurnipMetal build contract, NativeMetal filter and GPU addon codec checks passed')
 
 for needle in ('com.apple.private.tcc.allow', 'kTCCServicePostEvent'):
     assert needle in runtime_text, f'Missing {needle} in {source}'
@@ -141,6 +175,10 @@ for ready in (1, 3, 6):
 
 series = Path('patches/xnu-12377/series').read_text().splitlines()
 assert 'iceland-vm16k.patch' in series
+assert 'iceland-turnipmetal-gpu-addon-probe.patch' in series
+probe_patch = Path('patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch').read_text()
+assert '/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist' in probe_patch
+assert '/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist' in probe_patch
 assert '-DICELAND_VM16K=1' in Path('configs/iceland_macos_defconfig').read_text()
 assert "a840_dir / 'IcelandAdrenoCpu.cpp'" in Path('package/build-iceland-adreno840.py').read_text()
 print('Runtime stage script syntax, metal-boot snapshot, VM16K wiring, and critical invariants passed')

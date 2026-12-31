@@ -1,1 +1,1 @@
-gpu-metal=2 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1
+gpu-metal=2 gpu-addon=1 gpu-bundle-system=1 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1

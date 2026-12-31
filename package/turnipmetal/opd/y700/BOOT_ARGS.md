@@ -3,11 +3,13 @@
 Status 2026-12-31. This is the GPU-argument contract for the first static Y700
 link on OPD2513. The final 4K image builder must add this profile to the kernel
 command line and remove the old C2 GPU arguments (`iceland-gpu=11`,
-`gpu-metal=1`, `gpu-addon=1`, `gpu-bundle-system=1`). The profile's
-`gpu-metal=2` replaces mode 1 and selects the OPD TurnipMetal surface-fence
-provider. This repository does not write these arguments to an image, a boot
-argument store or `boot_a` yet; the 16 KiB NativeMetal fallback keeps its own
-command line unchanged.
+`gpu-metal=1`, `fb-gpu=1`). The profile's `gpu-metal=2` replaces mode 1 and
+selects the OPD TurnipMetal surface-fence provider. The old C2 GPU-addon flags
+(`gpu-addon=1`, `gpu-bundle-system=1`) are kept: the GPU addon delivers
+`GPUBundles/TurnipMetal.bundle`, and the system union exposes it under
+`/System/Library/Extensions`. This repository does not write these arguments to
+an image, a boot argument store or `boot_a` yet; the 16 KiB NativeMetal fallback
+keeps its own command line unchanged.
 
 The driver defaults are all off. Without `baldur-gpu-platform` the Y700
 platform does not start; if it starts without idle it holds its 826 MHz start
@@ -21,18 +23,34 @@ display provider uses `NativeLegacyDisplay.cpp`'s `gpu-metal=2` selection.
 The profile is [gpu-bootargs-first.txt](gpu-bootargs-first.txt):
 
 ```text
-gpu-metal=2 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1
+gpu-metal=2 gpu-addon=1 gpu-bundle-system=1 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1
 ```
 
 | Argument | What it does | Why in this profile |
 | --- | --- | --- |
 | `gpu-metal=2` | `NativeLegacyDisplay` selects the OPD TurnipMetal surface-fence provider. Mode 1 or the default keeps the old NativeMetal path. | The TurnipMetal route needs the fixed provider; the old C2 command line's `gpu-metal=1` must be removed rather than kept. |
+| `gpu-addon=1` | Installs the boot payload's GPU addon under `/Library/GPUBundles` and enables its owner shader-cache view. | The first Y700 image delivers `GPUBundles/TurnipMetal.bundle` through this addon; without it the plugin has no source. The final builder must generate the addon and stage the bundle into it. OPD2513's 16 KiB NativeMetal boot uses the same flag. |
+| `gpu-bundle-system=1` | Shows the addon bundles as a read-only union over `/System/Library/Extensions` and covers `/Library/GPUBundles` with an empty directory. | `libsystem_sandbox` allows code mapping only from `/System/Library/Extensions` for WebKit's GPU process and replayd. The 16 KiB boot log records the union and reaches WindowServer with NativeMetal; the TurnipMetal plugin and compiler through this view still need device validation. |
 | `baldur-gpu-platform=12` | Runs the Y700 platform provider through publish. Level 13 adds the probe report; levels 5-9 are refused. | Without it `platformSteps` returns null. Level 12 is the Y700 daily value; level 13 is only for a probe session. |
 | `baldur-gpu-db=1` | `A840Catalog` loads the live OPD AOP command DB (`requested()` requires exactly 1). | OPD's rails/BCMs come from that database; the catalog must load it. |
 | `baldur-gpu-idle=300` | Starts the idle worker (300 ms). It drops the GMU row and host bandwidth vote when the GPU has nothing to do. | Y700 daily value. Without it the GPU stays at the start row, which is the overheating pattern the review called out. |
 | `baldur-gpu-idle-host=1` | Lets the host bandwidth vote follow the idle worker. | Needed for the low-row/low-bandwidth idle behaviour; requires `baldur-gpu-idle`. |
 | `baldur-gpu-irq=1` | Uses the CP completion interrupt for fences instead of polling. | The review asked for it in the default set; it requires `baldur-gpu-idle`. It still needs OPD validation. |
 | `baldur-gpu-active=1` | While the GPU works, its row follows load between 461 and 826 MHz. | Reduces power under light work without raising the 826 MHz ceiling; requires `baldur-gpu-idle`. It still needs OPD validation. |
+
+The old C2 command line's `iceland-gpu=11`, `gpu-metal=1` and `fb-gpu=1` are
+not part of this profile: `iceland-gpu` is reported as a legacy warning,
+`gpu-metal=1` and `fb-gpu` are errors. `fb-gpu=1` is the old C2 display GPU
+hand-off; the Y700 TurnipMetal fence provider is selected by `gpu-metal=2`,
+and the 16 KiB fallback's `fb-gpu=1` must not be copied here.
+
+The macOS addon-ready probe in the profile patches only accepted NativeMetal's
+`Info.plist`, so a TurnipMetal-only addon would stay at `GPUBundles stage 1`
+and skip the union. The device patch
+`patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch` now also accepts
+`TurnipMetal.bundle/Contents/Info.plist`. The final image must apply that device
+series; the patch has been dry-run applied to the current 4K `kern_exec.c`, but
+it is not yet built into an image.
 
 The Y700 board's daily `data_args` at this commit has platform=12, db=1,
 idle=300, idle-host=1, dark-bw=1, restart=20 and `baldur-heat=1`; it does not
@@ -52,7 +70,7 @@ The values are copied from Y700 policy and are not yet OPD-validated.
 | `baldur-gpu-rings=2` | Needs the interrupt; one ring is enough for the first bring-up. |
 | `baldur-gpu-usb-bw=1/2` | Needs dark-bw and `baldur-usb-rest=1`; the USB rest integration is not part of this first profile. |
 | `baldur-heat=1` / BaldurCpu | The CPU/GPU thermal component is not imported; this is required before enabling top. |
-| `baldur-metal`, Turnip userland | The Turnip/metal2vulkan/Metal plugin bundle is not in this repository. The KMD is not the full user-mode stack. |
+| TurnipMetal userland bundle | Not a boot argument. The runtime wrapper can stage an external prebuilt bundle from `OPD_TURNIPMETAL_BUNDLE` and add its CDHashes to the owner trust cache. The bundle is not vendored in this repository, and its plugin/compiler loading through the addon union is still not validated on OPD. |
 
 ## Combination rules
 
@@ -60,6 +78,11 @@ The checker encodes the Y700 source dependencies:
 
 - The profile requires `gpu-metal=2`; mode 1 or the default leaves the
   display on the old NativeMetal path.
+- The profile requires `gpu-addon=1` and `gpu-bundle-system=1`; both must be
+  exactly 1. They mount the GPU addon and expose its bundles to IOGPU and the
+  sandboxed processes.
+- `fb-gpu` is refused: it is the retired C2 display GPU hand-off. The old
+  `iceland-gpu` is reported as a warning; `gpu-metal=1` is an error.
 - `baldur-gpu-irq=1` and `baldur-gpu-active=1` need `baldur-gpu-idle=<ms>`
   with ms > 0.
 - `baldur-gpu-idle-host=1` needs the idle worker; `baldur-gpu-dark-bw=1`,
@@ -72,8 +95,9 @@ The checker encodes the Y700 source dependencies:
 - `baldur-gpu-usb-bw=1` or `2` needs dark-bw and `baldur-usb-rest=1`.
 - Platform levels are 0-4 and 10-13; this first profile requires 12 or 13.
   `baldur-gpu-db` must be exactly 1.
-- Duplicate GPU arguments are rejected. Old C2/NativeMetal arguments are
-  reported as warnings.
+- Duplicate GPU arguments are rejected. `iceland-gpu` is reported as a legacy
+  warning; `gpu-metal=1` and `fb-gpu` are errors. `gpu-addon` and
+  `gpu-bundle-system` are required, not retired.
 
 The driver only logs these missing needs through `parts()` and keeps running.
 The OPD compile gate runs the checker against the profile and fails the build
@@ -84,7 +108,7 @@ if the profile violates an error rule.
 ```sh
 python3 package/check-baldur-bootargs.py
 python3 package/check-baldur-bootargs.py --file package/turnipmetal/opd/y700/gpu-bootargs-first.txt
-python3 package/check-baldur-bootargs.py "gpu-metal=2 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1"
+python3 package/check-baldur-bootargs.py "gpu-metal=2 gpu-addon=1 gpu-bundle-system=1 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1"
 ```
 
 The command prints `OK` or `FAILED`, with warnings and errors. The OPD first
@@ -109,9 +133,28 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   that delivers `AdrenoFirmware` to the `BaldurGpu` service is still not in
   this repository. These boot arguments do not provide the firmware bytes or
   start the service.
-- The Turnip, metal2vulkan and Metal plugin bundle is absent. Until it is
-  vendored, `MetalPluginName=TurnipMetal` has nothing to load and the desktop
-  cannot render through TurnipMetal even if the KMD starts.
+- The prebuilt Turnip, metal2vulkan and Metal plugin bundle is still not
+  vendored. `scripts/build-opd2513-runtime.py` can stage an external bundle
+  when `OPD_TURNIPMETAL_BUNDLE` is set: it checks `gpu_abi=2`,
+  chip `0x44050a31`, the file hashes and 4 KiB arm64e signatures, strips the
+  NativeMetal GPU entries, installs `GPUBundles/TurnipMetal.bundle`, and adds
+  the plugin/compiler CDHashes to the owner trust cache. On the real OPD 4K
+  runtime addon this removed 314 NativeMetal entries, added 5 TurnipMetal files
+  and one trust module, took the addon from 11,952,448 B to 13,492,144 B
+  (60 entries), and preserved 55 unrelated entries. A second pass is
+  byte-identical and adds no trust module. The final image builder must set
+  the environment, generate a GPU addon (or the boot-shims addon), and use the
+  Y700 display archive with the Y700 A840 archive, and apply
+  `iceland-turnipmetal-gpu-addon-probe.patch` in the device series so
+  `gpu-bundle-system=1` sees the TurnipMetal plugin. Device-side loading of the
+  TurnipMetal plugin and compiler through the addon union is still unverified;
+  the 16 KiB NativeMetal boot with the same addon/union flags reached
+  WindowServer but does not prove the TurnipMetal compiler path. See
+  `../../y700/PORTING.md`.
+- The current `payload.img` is 200 MiB (`size_mib = 200`). The staged
+  TurnipMetal addon is 1,539,696 B (1.47 MiB) larger than the 4K NativeMetal
+  addon. The final builder must check that the packed payload fits; any
+  `size_mib` increase must stay within OPD2513P's 224 MiB trailer limit.
 - The current ICC bandwidth constants are Y700 measurements (`kIdleAvgKbps`
   4,728,793 including 3,728,793 display; `kWorkPeakKbps` 5,414,400). OPD's
   3392x2400@144 panel has about 22% more pixels/s than Y700's
@@ -120,5 +163,6 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   fixture. A bootable build must generate `A840ClxOpd.h` locally from an A6XX
   catalog and compile without `A840_OPD_COMPILE_ONLY`.
 - The old C2 GPU arguments in the current 4K command line belong to the
-  retired path. The final Y700 image builder must replace them with this
-  profile; the 16 KiB fallback stays as it is.
+  retired path (`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`). The final Y700
+  image builder must replace them with this profile while keeping
+  `gpu-addon=1` and `gpu-bundle-system=1`; the 16 KiB fallback stays as it is.

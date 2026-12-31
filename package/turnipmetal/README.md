@@ -64,12 +64,22 @@ python3 package/link-iceland-y700-a840.py \
 ```
 
 The first static GPU boot-argument profile is in `opd/y700/BOOT_ARGS.md`; it
-includes `gpu-metal=2` for the OPD TurnipMetal display provider and is not
-applied to an image yet. The Turnip/metal2vulkan/Metal userland plugin
-bundle is not in this repository, so `MetalPluginName=TurnipMetal` has no
-loadable plugin until that is vendored. The final 4K XNU link and the OPD static
-startup backend (including the Y700 display probe mode and firmware loader) are
-still pending. See `y700/PORTING.md` for the gate and port plan.
+includes `gpu-metal=2` for the OPD TurnipMetal display provider, keeps
+`gpu-addon=1 gpu-bundle-system=1` for the GPU addon and refuses the old C2
+display hand-off `fb-gpu=1`. The Turnip/metal2vulkan/Metal plugin bundle is not
+vendored in this repository, but `scripts/build-opd2513-runtime.py` can stage
+an external prebuilt A840 bundle from `OPD_TURNIPMETAL_BUNDLE` into the runtime
+GPU addon and owner trust cache: it validates the metadata, signatures and
+CDHashes, removes the NativeMetal GPU entries, installs
+`GPUBundles/TurnipMetal.bundle` and writes `opd2513-turnipmetal.json`. The final
+4K XNU link, the Y700 userland firmware loader and device validation of the
+TurnipMetal plugin/compiler through the addon are still pending. The device
+series now includes
+`patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
+macOS addon-ready probe accept `TurnipMetal.bundle/Contents/Info.plist` as well
+as NativeMetal's; it has been dry-run applied to the current 4K `kern_exec.c`
+but is not yet built into an image. See `y700/PORTING.md` and
+`opd/y700/BOOT_ARGS.md`.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is

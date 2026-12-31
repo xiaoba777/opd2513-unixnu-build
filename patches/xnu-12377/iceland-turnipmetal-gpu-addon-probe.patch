@@ -1,0 +1,34 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9863,14 +9863,24 @@
+ 		return;
+ 	}
+ 	native_gpu_addon_install(p, scratch);
+-	/* The plugin is a file of the Data volume's /Library/GPUBundles (GPUBundles/ files of the addon), not a union view. */
++	/* The plugin is a file of the Data volume's /Library/GPUBundles (GPUBundles/ files of the addon), not a union view.
++	 * The stage accepts the original NativeMetal plugin and the Y700 TurnipMetal
++	 * plugin; the latter is the OPD 4K route. */
++	static const char *const plugin_info[] = {
++		"/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist",
++		"/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist",
++	};
+ 	vnode_t probe = NULLVP;
+ 	native_gpu_addon_stage = 1;
+-	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist", 0, &probe,
+-	    vfs_context_current());
+-	if (!native_gpu_addon_status) {
+-		vnode_put(probe);
+-		native_gpu_addon_stage = 5;
++	for (unsigned int plugin = 0; plugin < sizeof(plugin_info) / sizeof(plugin_info[0]); plugin++) {
++		probe = NULLVP;
++		native_gpu_addon_status = vnode_lookup(plugin_info[plugin], 0, &probe, vfs_context_current());
++		if (!native_gpu_addon_status) {
++			vnode_put(probe);
++			probe = NULLVP;
++			native_gpu_addon_stage = 5;
++			break;
++		}
+ 	}
+ 	/*
+ 	 * gpu-bundle-system=1: the bundles are shown over /System/Library/Extensions as a union, and /Library/GPUBundles is covered by
