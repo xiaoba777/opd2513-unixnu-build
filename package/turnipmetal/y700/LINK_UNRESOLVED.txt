@@ -25,19 +25,9 @@ _sm8750_qmp_owner y700-rpmh-qmp
 # armcpu_spi_set_enabled is supplied by package/turnipmetal/opd/ArmCpuBridge.cpp
 # (OPD's armcpu_spi_mask with the enabled/masked polarity inverted).
 #
-# IOSurface platform symbols.  The TurnipMetal surface cache and the imported
-# Y700 GPU sources use IOSurfaceRoot, IOSurfaceDeviceCache,
-# IOSurfaceSharedEvent and IOSurface accessors; the current OPD 4K XNU
-# baseline image has none of these definitions.  The Y700 platform now uses
-# OPD's runtime accelerator instead of NativeAdrenoGpuPublished, so the three
-# AppleARMIODevice constructor/metaclass symbols are no longer needed.
-__ZN13IOSurfaceRoot13lookupSurfaceEjP4task iosurface-platform
-__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj iosurface-platform
-__ZN20IOSurfaceDeviceCache10setCurrentEv iosurface-platform
-__ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE iosurface-platform
-__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb iosurface-platform
-__ZN20IOSurfaceSharedEvent15signalCompletedEy iosurface-platform
-__ZN9IOSurface25deviceCacheForAcceleratorEPvjj iosurface-platform
-__ZNK9IOSurface12getAllocSizeEv iosurface-platform
-__ZNK9IOSurface14getAllocOffsetEv iosurface-platform
-__ZNK9IOSurface19getMemoryDescriptorEv iosurface-platform
+# The 10 IOSurface symbols consumed by the TurnipMetal core and the imported
+# Y700 GPU sources are supplied by OPD fixed-address binding stubs generated
+# from package/turnipmetal/opd/iosurface-bindings-26C5035r.json.  XnuPrelink
+# retargets those N_ABS .original adapters to the retained
+# com.apple.iokit.IOSurface kext in the final 4K MH_FILESET.  Do not add them
+# back here.

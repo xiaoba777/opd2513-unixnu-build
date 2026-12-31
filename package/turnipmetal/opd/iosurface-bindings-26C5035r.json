@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "os_profile": "macos-27.3-26C5035r",
+  "kernelcache_sha256": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+  "collection_slide": "0x1f000000000",
+  "source": "Original kernelcache global symbols; XnuPrelink retargets the N_ABS .original adapters to the retained com.apple.iokit.IOSurface kext in the final 4K MH_FILESET.",
+  "bindings": {
+    "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task": "0xfffffe000aef3e80",
+    "__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj": "0xfffffe000aef40b4",
+    "__ZN20IOSurfaceDeviceCache10setCurrentEv": "0xfffffe000aeee298",
+    "__ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE": "0xfffffe000aeee280",
+    "__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb": "0xfffffe000aeee2cc",
+    "__ZN20IOSurfaceSharedEvent15signalCompletedEy": "0xfffffe000aed67c8",
+    "__ZN9IOSurface25deviceCacheForAcceleratorEPvjj": "0xfffffe000aedff28",
+    "__ZNK9IOSurface12getAllocSizeEv": "0xfffffe000aedf3d8",
+    "__ZNK9IOSurface14getAllocOffsetEv": "0xfffffe000aee27bc",
+    "__ZNK9IOSurface19getMemoryDescriptorEv": "0xfffffe000aee2648"
+  }
+}

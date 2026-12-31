@@ -104,19 +104,21 @@ this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
 
 `package/link-iceland-y700-a840.py` combines the intended first static core
-selection (17 of the 22 core archive objects; the five old C2 A840GpuAdapter,
+selection (19 of the 24 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 46 Y700 objects. The 63-object relocatable link has
-no linker warnings; 475 symbols are undefined, 462 resolve against the current
-4K XNU baseline, and 13 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). The remaining blockers are those 13 dependencies
-(RPMh/QMP owners and 10 IOSurface platform symbols), the real
-A840 CLX input, and the OPD static
+are filtered out) with the 46 Y700 objects. The 65-object relocatable link has
+no linker warnings; 465 symbols are undefined, 462 resolve against the current
+4K XNU baseline, and 3 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). The remaining blockers are those 3 dependencies
+(the RPMh/QMP owners), the real A840 CLX input, and the OPD static
 startup/accelerator/display wiring.
 
-The core's `ArmCpuBridge.o` and `CpuIdleBridge.o` supply the Y700 ArmCpu and
-cpuidle names; the CPU-idle hold becomes effective in OPD's idle path only
-after the new `iceland-cpuidle-honor-hold-mask.patch` is built into XNU.
+The core's `ArmCpuBridge.o`, `CpuIdleBridge.o` and the two generated IOSurface
+binding objects supply the Y700 ArmCpu, cpuidle and IOSurface names. The
+CPU-idle hold becomes effective in OPD's idle path only after the new
+`iceland-cpuidle-honor-hold-mask.patch` is built into XNU. The IOSurface
+adapters are retargeted by XnuPrelink to the retained
+`com.apple.iokit.IOSurface` kext; no final Y700 prelink has been run yet.
 
 The link gate now requires `core/A840TurnipAccelerator.o` to be the only
 selected object referencing `GpuStart`; the Y700 platform's own publish/start
@@ -147,7 +149,9 @@ is still pending; see `PORTING.md`.
 
 OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
 old hand-written C2 A840 units under `../opd/` are still on the branch but are
-not in the first Y700 link. The current 4K output is a single `kernel.macho`;
-the baseline already contains the old AGXAccelerator KMD symbols and no
-separate kext payload, so the Y700 hardware layer's final link is in-kernel.
-Nothing here is linked into an XNU image and the tablet has not been touched.
+not in the first Y700 link. The current 4K output is a single prelinked
+MH_FILESET `kernel.macho`: the rebuilt native kernel entry plus retained Apple
+kexts, including `com.apple.iokit.IOSurface`. The Y700 hardware layer still
+links into the kernel entry, not as a separate kext; its calls to retained
+kexts use XnuPrelink N_ABS adapters. No XNU image has been built with the Y700
+core or its IOSurface bindings, and the tablet has not been touched.

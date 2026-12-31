@@ -3,9 +3,11 @@
 Status 2026-12-31. The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
-OPD 4K XNU tree. None of the remaining Y700 dependencies here is built into an
-OPD 4K XNU image yet; the device series carries two dry-run patches (GPU addon
-probe and cpuidle hold mask), but no image has been rebuilt with them. The current
+OPD 4K XNU tree. The three RPMh/QMP dependencies here are still not built into
+an OPD 4K XNU image; the ArmCpu and CPU-idle names are supplied by core bridges
+and the IOSurface methods by fixed-address adapters to the retained Apple kext.
+The device series carries two dry-run patches (GPU addon probe and cpuidle hold
+mask); no image has been rebuilt with the Y700 stack or them. The current
 relocatable link gate records the exact current closure in
 `package/turnipmetal/y700/LINK_UNRESOLVED.txt`; this file explains owners and
 porting paths. The gate read the current 4K XNU kernel image only as a symbol
@@ -42,10 +44,10 @@ imported tree.
 
 ## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has 13 expected unresolved
-symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Three are missing
-entries in the table above (the RPMh/QMP owners); the other 10 are IOSurface
-platform symbols not shown in the table.
+The combined core + Y700 relocatable gate currently has 3 expected unresolved
+symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`; all three are the
+RPMh/QMP entries in the table above. The 10 IOSurface names are now supplied by
+generated adapters in the core archive (see below).
 
 - `armcpu_spi_set_enabled` is supplied by the OPD bridge
   `package/turnipmetal/opd/ArmCpuBridge.cpp`. OPD's ArmCpu exports
@@ -70,24 +72,24 @@ platform symbols not shown in the table.
   rebuilt with it. `tests/CpuIdleBridgeTest.cpp` covers refcounting, slot
   exhaustion and invalid handles. The core gate compiles the bridge as
   `CpuIdleBridge.o`, and the link gate selects it.
-- 10 IOSurface symbols: `IOSurfaceRoot` lookups, `IOSurface` accessors,
-  `IOSurfaceDeviceCache` and `IOSurfaceSharedEvent`. The retained TurnipMetal
-  core user client and surface cache use them. The current 4K XNU kernel image
-  has none of these definitions. The three `AppleARMIODevice`
-  constructor/metaclass symbols disappeared when the Y700 level-12 publish
-  moved to OPD's runtime accelerator instead of creating
-  `NativeAdrenoGpuPublished`; IOSurface is now the only platform dependency in
-  this group. The final image must supply these symbols through platform
-  support or a compatible layer. The current route plan is a static in-kernel
-  first link, so the first image needs a compatible in-kernel source for these
-  symbols (or a named static component that supplies them); a loadable-kext
-  integration would instead need explicit IOSurface dependencies. The Y700 GPU
-  kext declares `com.apple.iokit.IOSurface` in its `OSBundleLibraries`; its
-  working route uses Apple's IOSurface kext, which this static kernel does not
-  provide. Any
-  IOSurface callback shim must match the kernel's ptrauth ABI; the core's
-  `GpuSurfaceCache.cpp` already has a compile-time check for its
-  `IOSurfaceDeviceCache` callback discriminator.
+- The 10 IOSurface methods (`IOSurfaceRoot` lookups, `IOSurface` accessors,
+  `IOSurfaceDeviceCache` and `IOSurfaceSharedEvent`) are supplied by OPD
+  fixed-address `.original` adapters generated from
+  `package/turnipmetal/opd/iosurface-bindings-26C5035r.json`. The core build
+  gate writes separate stub and N_ABS target objects; XnuPrelink retargets them
+  to the retained `com.apple.iokit.IOSurface` kext in the final 4K MH_FILESET,
+  the same mechanism the display already uses for its IOMobileFramebufferLegacy
+  methods. The JSON pins kernelcache SHA-256
+  `d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9` and
+  collection slide `0x1f000000000`. All 10 original addresses were checked
+  against that kernelcache, and all 10 final targets were checked in the
+  IOSurface `__TEXT_EXEC` segment. The link gate passes with the adapters
+  selected, but the final Y700 prelink is still unbuilt, so XnuPrelink has not
+  yet validated the 10 new redirects. `tests/IOSurfaceBindingsTest.py` and
+  `turnipmetal-opd/logs/y700-iosurface-bindings-verification.log` record the pin
+  and checks. The TurnipMetal user client and surface cache use these methods;
+  the `IOSurfaceDeviceCache` callback still has the compile-time ptrauth
+  discriminator check in `GpuSurfaceCache.cpp`.
 
 The previously expected Y700 GPU helper functions are now supplied by the
 static Y700 stack. `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and
@@ -99,7 +101,7 @@ port them into XNU unless they are removed from the static stack. Likewise,
 shared words and must not be duplicated.
 
 The link gate fails on any undefined symbol not in the allowlist and on stale
-allowlist entries. The 13 entries are the exact current gap list; the gate
+allowlist entries. The 3 entries are the exact current gap list; the gate
 should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
@@ -148,11 +150,13 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
-- The link gate's first static selection is the 17 core objects left after
+- The link gate's first static selection is the 19 core objects left after
   filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
   A840GpuHangMonitor plus the 46 Y700 objects. The selected core includes OPD's
-  `ArmCpuBridge.o` and `CpuIdleBridge.o`, which supply the Y700
-  `armcpu_spi_set_enabled` and cpuidle hold/release names. The
+  `ArmCpuBridge.o`, `CpuIdleBridge.o` and generated
+  `IOSurfaceBindingsStubs.generated.o` /
+  `IOSurfaceBindingsAddresses.generated.o` adapters, which supply the Y700
+  ArmCpu, cpuidle and IOSurface names. The
   Y700 archive includes the
   imported `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c`
   helper sources, `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` and the
@@ -191,10 +195,12 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   in WFI instead of PSCI CPU_SUSPEND. It dry-run applies to the current 4K
   `iceland_cpuidle.c`; no XNU image has been rebuilt with it. Both the OPD USB
   hold (mask 1u) and the Y700 GPU hold (mask 2u) need it.
-- The current 4K output is a single `kernel.macho`; the baseline kernel already
-  contains the old AGXAccelerator KMD symbols and there is no separate kext
-  payload. The first Y700 link is in-kernel, so the 10 IOSurface symbols need an
-  in-kernel provider.
+- The current 4K output is a prelinked MH_FILESET `kernel.macho`: the native
+  kernel entry plus retained Apple kexts, including
+  `com.apple.iokit.IOSurface`. The native kernel has the old AGXAccelerator KMD
+  symbols and there is no separate Y700 GPU kext. The Y700 link stays in the
+  kernel entry; its 10 IOSurface calls use XnuPrelink fixed-address adapters.
+  The final Y700 prelink still has to run and validate those redirects.
 - OPD XNU patches live under `patches/xnu-12377/` and its `series`. The ArmCpu
   component (`drivers/ArmCpu`, built as `libArmCpu.a`) is a UniXNU driver, not
   an XNU patch. OPD ArmCpu already exports `armcpu_spi_mask`; the Y700 name is

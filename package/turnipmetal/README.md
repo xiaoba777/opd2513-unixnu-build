@@ -42,15 +42,15 @@ It excludes the Y700 native-kext accelerator/display/glue units, includes the
 firmware/platform service (`BaldurGpu.cpp`) and does not compile the
 TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
-17 selected core objects (the five retired C2 objects, including the old
-A840GpuHangMonitor, are filtered out; the OPD ArmCpu and CPU-idle bridges are
-two of the selected objects) + 46 Y700 objects = 63 objects, no linker
-warnings, 475 undefined symbols, 462 resolved by the current 4K XNU baseline,
-and 13 allowlisted dependencies (0 unexpected). The link gate now also fails
-on a stale allowlist entry and enforces that only
+19 selected core objects (the five retired C2 objects, including the old
+A840GpuHangMonitor, are filtered out; the OPD ArmCpu, CPU-idle and IOSurface
+binding objects are among the selected objects) + 46 Y700 objects = 65
+objects, no linker warnings, 465 undefined symbols, 462 resolved by the
+current 4K XNU baseline, and 3 allowlisted dependencies (0 unexpected). The
+link gate now also fails on a stale allowlist entry and enforces that only
 `A840TurnipAccelerator.o` references `GpuStart`, and that the Y700 archive
-defines the `baldur_gpu_probe` boot entry. The allowlist dropped from 24
-to 13: `A830Votes.cpp`,
+defines the `baldur_gpu_probe` boot entry. The allowlist has dropped from 24
+to 3 over these steps: `A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
 `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
 Y700 stack, and the Y700 platform's native `NativeAdrenoGpuPublished` service
@@ -65,8 +65,16 @@ through OPD's `armcpu_psci_idle_hold(2u, ...)`, keeping OPD's USB hold bit
 `patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch` is built into the
 4K XNU; the base OPD PSCI patch stored the mask but did not check it. The new
 patch is in the device series and dry-run applies to the current 4K source,
-but no XNU image has been rebuilt with it. The allowlist is
-`y700/LINK_UNRESOLVED.txt`; see
+but no XNU image has been rebuilt with it. The 10 IOSurface names are supplied
+by OPD fixed-address N_ABS adapter stubs generated from
+`opd/iosurface-bindings-26C5035r.json`. The final 4K `kernel.macho` is a
+prelinked MH_FILESET that retains Apple's `com.apple.iokit.IOSurface` kext;
+XnuPrelink retargets the adapters to it, as it already does for the display's
+IOMobileFramebufferLegacy adapters. The binding table pins the 26C5035r
+kernelcache and collection slide, and the 10 targets were checked against the
+original kernelcache and final fileset. No final Y700 prelink has been built
+yet. The host test `tests/IOSurfaceBindingsTest.py` checks the pin. The
+allowlist is `y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 
 ```sh

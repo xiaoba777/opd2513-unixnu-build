@@ -27,6 +27,8 @@ trap cleanup_policy_tests EXIT
     tests/CpuIdleBridgeTest.cpp -o "$tempdir/CpuIdleBridgeTest"
 "$tempdir/CpuIdleBridgeTest"
 
+python3 tests/IOSurfaceBindingsTest.py
+
 for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest TapAutoPolicyTest TurnipMetalDisplayTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
         "tests/$suite.cpp" -o "$tempdir/$suite"
