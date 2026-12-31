@@ -21,8 +21,8 @@ _sm8750_qmp_owner y700-rpmh-qmp
 _sm8750_cpuidle_latency_hold y700-cpuidle
 _sm8750_cpuidle_latency_release y700-cpuidle
 #
-# OPD ArmCpu has armcpu_spi_attach/count but not the Y700 set_enabled export.
-_armcpu_spi_set_enabled armcpu-spi
+# armcpu_spi_set_enabled is supplied by package/turnipmetal/opd/ArmCpuBridge.cpp
+# (OPD's armcpu_spi_mask with the enabled/masked polarity inverted).
 #
 # IOSurface platform symbols.  The TurnipMetal surface cache and the imported
 # Y700 GPU sources use IOSurfaceRoot, IOSurfaceDeviceCache,

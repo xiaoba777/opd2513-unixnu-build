@@ -23,6 +23,8 @@ on:
       - 'tests/*PolicyTest.cpp'
       - 'tests/DcvsLoopTest.cpp'
       - 'tests/TurnipMetalDisplayTest.cpp'
+      - 'tests/ArmCpuBridgeTest.cpp'
+      - 'tests/stubs/**'
       - 'tests/RuntimeStageTest.py'
       - 'scripts/build-opd2513-runtime.py'
       - 'scripts/test-gpu-policy.sh'

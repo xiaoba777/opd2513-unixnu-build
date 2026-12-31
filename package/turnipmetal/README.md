@@ -42,19 +42,23 @@ It excludes the Y700 native-kext accelerator/display/glue units, includes the
 firmware/platform service (`BaldurGpu.cpp`) and does not compile the
 TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
-15 selected core objects (the five retired C2 objects, including the old
-A840GpuHangMonitor, are filtered out) + 46 Y700 objects = 61 objects, no linker
-warnings, 476 undefined symbols, 460 resolved by the current 4K XNU baseline,
-and 16 allowlisted dependencies (0 unexpected). The link gate now also fails
+16 selected core objects (the five retired C2 objects, including the old
+A840GpuHangMonitor, are filtered out; the OPD ArmCpu bridge is one of the
+selected objects) + 46 Y700 objects = 62 objects, no linker warnings, 476
+undefined symbols, 461 resolved by the current 4K XNU baseline, and 15
+allowlisted dependencies (0 unexpected). The link gate now also fails
 on a stale allowlist entry and enforces that only
 `A840TurnipAccelerator.o` references `GpuStart`, and that the Y700 archive
 defines the `baldur_gpu_probe` boot entry. The allowlist dropped from 24
-to 16 because `A830Votes.cpp`,
+to 15: `A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
 `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
 Y700 stack, and the Y700 platform's native `NativeAdrenoGpuPublished` service
 and `GpuStart` call were replaced by the OPD runtime accelerator, removing the
-three `AppleARMIODevice` dependencies. The allowlist is
+three `AppleARMIODevice` dependencies. `opd/ArmCpuBridge.cpp` now supplies the
+Y700 `armcpu_spi_set_enabled` name by mapping it to OPD ArmCpu's
+`armcpu_spi_mask`; the host test checks the enabled/masked polarity. The
+allowlist is
 `y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 

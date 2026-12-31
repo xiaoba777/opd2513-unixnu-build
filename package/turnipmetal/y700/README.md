@@ -104,14 +104,13 @@ this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
 
 `package/link-iceland-y700-a840.py` combines the intended first static core
-selection (15 of the 20 core archive objects; the five old C2 A840GpuAdapter,
+selection (16 of the 21 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 46 Y700 objects. The 61-object relocatable link has no linker
-warnings; 476 symbols are undefined, 460 resolve against the current 4K XNU
-baseline, and 16 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). The remaining blockers are those 16 dependencies
-(RPMh/QMP owners, cpuidle latency holds, the ArmCpu
-`armcpu_spi_set_enabled` export, and 10 IOSurface platform symbols), the real
+are filtered out) with the 46 Y700 objects. The 62-object relocatable link has
+no linker warnings; 476 symbols are undefined, 461 resolve against the current
+4K XNU baseline, and 15 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). The remaining blockers are those 15 dependencies
+(RPMh/QMP owners, cpuidle latency holds, and 10 IOSurface platform symbols), the real
 A840 CLX input, and the OPD static
 startup/accelerator/display wiring.
 

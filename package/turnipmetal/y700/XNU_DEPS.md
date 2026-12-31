@@ -20,7 +20,7 @@ reference; no XNU source was changed for it.
 | `sm8750_scm_owner` | Y700 board/driver shared word: `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (also `Sm8750Gpu/board/Sm8750Gpu.cpp` on other boards), not an XNU patch | present in static Y700 stack (`SharedWords.cpp`) |
 | `sm8750_cpuidle_latency_hold` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` holds the CPU idle latency | missing |
 | `sm8750_cpuidle_latency_release` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` releases it | missing |
-| `armcpu_spi_set_enabled` | Y700 ArmCpu export; Y700 IRQ enable/disable paths and A840Irq use it | missing |
+| `armcpu_spi_set_enabled` | Y700 ArmCpu export; Y700 IRQ enable/disable paths and A840Irq use it | supplied by `package/turnipmetal/opd/ArmCpuBridge.cpp` via OPD's `armcpu_spi_mask` (`enabled` maps to `!masked`) |
 | `arm_vm_outside_range` | Y700 DRAM-outside patch | present |
 | `pmap_has_managed_page` | XNU `pmap.h`; Y700 A840Catalog uses it | present |
 | `ml_memory_probe` | XNU machine routines | present |
@@ -40,19 +40,21 @@ imported tree.
 
 ## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has 16 expected unresolved
-symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Six are missing
-entries in the table above (three RPMh/QMP owners, two CPU idle latency symbols
-and the ArmCpu export); the other 10 are IOSurface platform
-symbols not shown in the table.
+The combined core + Y700 relocatable gate currently has 15 expected unresolved
+symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Five are missing
+entries in the table above (three RPMh/QMP owners and two CPU idle latency
+symbols); the other 10 are IOSurface platform symbols not shown in the table.
 
-- `armcpu_spi_set_enabled`: OPD's `drivers/ArmCpu/ArmCpu.cpp` exports
-  `armcpu_spi_attach` and `armcpu_spi_count` but not this enable/disable
-  helper. Y700's ArmCpu exports it and Y700's A840Irq wrappers call it. The
-  Y700 tree carries
-  `kernel/patches/xnu-12377.121.6/platform/armcpu-spi-counts.patch` for ArmCpu
-  SPI diagnostics; the set_enabled export is not in the OPD 4K source. It must
-  be added to or ported into OPD's ArmCpu.
+- `armcpu_spi_set_enabled` is supplied by the OPD bridge
+  `package/turnipmetal/opd/ArmCpuBridge.cpp`. OPD's ArmCpu exports
+  `armcpu_spi_mask(uint32_t, bool)` (`masked=true` writes the distributor mask
+  bit; `armcpu_spi_attach` must have established the SPI route), while Y700's
+  IRQ path calls the platform-12377 name `armcpu_spi_set_enabled(id, enabled)`.
+  The bridge calls `armcpu_spi_mask(id, !enabled)` and preserves the return
+  value. `tests/ArmCpuBridgeTest.cpp` checks the polarity and failure
+  propagation; the core build gate compiles the bridge as `ArmCpuBridge.o` and
+  the Y700 link gate selects it. If OPD ArmCpu later exports
+  `armcpu_spi_set_enabled`, remove the bridge to avoid a duplicate definition.
 - 10 IOSurface symbols: `IOSurfaceRoot` lookups, `IOSurface` accessors,
   `IOSurfaceDeviceCache` and `IOSurfaceSharedEvent`. The retained TurnipMetal
   core user client and surface cache use them. The current 4K XNU kernel image
@@ -64,7 +66,10 @@ symbols not shown in the table.
   support or a compatible layer. The current route plan is a static in-kernel
   first link, so the first image needs a compatible in-kernel source for these
   symbols (or a named static component that supplies them); a loadable-kext
-  integration would instead need explicit IOSurface dependencies. Any
+  integration would instead need explicit IOSurface dependencies. The Y700 GPU
+  kext declares `com.apple.iokit.IOSurface` in its `OSBundleLibraries`; its
+  working route uses Apple's IOSurface kext, which this static kernel does not
+  provide. Any
   IOSurface callback shim must match the kernel's ptrauth ABI; the core's
   `GpuSurfaceCache.cpp` already has a compile-time check for its
   `IOSurfaceDeviceCache` callback discriminator.
@@ -79,7 +84,7 @@ port them into XNU unless they are removed from the static stack. Likewise,
 shared words and must not be duplicated.
 
 The link gate fails on any undefined symbol not in the allowlist and on stale
-allowlist entries. The 16 entries are the exact current gap list; the gate
+allowlist entries. The 15 entries are the exact current gap list; the gate
 should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
@@ -126,9 +131,11 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
-- The link gate's first static selection is the 15 core objects left after
+- The link gate's first static selection is the 16 core objects left after
   filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
-  A840GpuHangMonitor plus the 46 Y700 objects. The Y700 archive includes the
+  A840GpuHangMonitor plus the 46 Y700 objects. The selected core includes OPD's
+  `ArmCpuBridge.o`, which supplies the Y700 `armcpu_spi_set_enabled` name. The
+  Y700 archive includes the
   imported `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c`
   helper sources, `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` and the
   firmware/platform service `BaldurGpu.cpp`. Keep the new
@@ -164,7 +171,8 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   in-kernel provider.
 - OPD XNU patches live under `patches/xnu-12377/` and its `series`. The ArmCpu
   component (`drivers/ArmCpu`, built as `libArmCpu.a`) is a UniXNU driver, not
-  an XNU patch; the Y700 `armcpu_spi_set_enabled` export needs a component
-  update or local driver patch.
+  an XNU patch. OPD ArmCpu already exports `armcpu_spi_mask`; the Y700 name is
+  supplied by the core ArmCpu bridge above, so no ArmCpu component update is
+  needed for the link.
 - No XNU source was modified for these gates; the current 4K kernel image is
   read only for unresolved-symbol classification.
