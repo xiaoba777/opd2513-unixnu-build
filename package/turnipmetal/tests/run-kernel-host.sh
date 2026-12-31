@@ -50,6 +50,11 @@ echo "ok   display-provider"
     -pthread -o "$tempdir/a840-adapter"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-adapter"
 echo "ok   a840-adapter"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-scheduler.cpp \
+    "$tempdir/obj/GpuScheduler.o" "$tempdir/obj/HostSched.o" "$tempdir/a840.o" \
+    -pthread -o "$tempdir/a840-scheduler"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-scheduler"
+echo "ok   a840-scheduler"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \

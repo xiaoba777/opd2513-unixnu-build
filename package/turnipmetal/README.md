@@ -72,11 +72,15 @@ yet.
 
 ## Slice 3b: A840 adapter skeleton (host-only)
 
-`A840GpuAdapter.h/.cpp` defines pure forwarding `GpuRings`/`GpuWalker`/`GpuPower`
-wrappers over `A840RingOps` (7 callbacks), `A840WalkerOps` (5) and
-`A840PowerOps` (7). `switches()` is local; null callbacks fail closed or become
-no-ops for notifications. No register is touched and no OPD backend is linked
-yet.
+`A840GpuAdapter.h/.cpp` defines the A840 ring/walker/power wrappers.
+`A840WalkerOps` (5 callbacks) and `A840PowerOps` (7) are forwarded; the chosen
+first ring policy is one physical ring. `A840RingOps` carries only the hardware
+`submit`/`completed`/`look` callbacks; `A840GpuRings` keeps a 64-entry
+sequence-to-logical-lane queue, returns the physical head's lane from
+`current()`, returns the shared physical completion number for every logical
+lane, and manages `enter`/`used`/`stop`/`switches` locally. The board must call
+`restart()` after a CP/ring reset. No register is touched and no OPD backend is
+linked yet.
 
 `A840GpuInfo.h` holds OPD2513's A840 values. The stock live.dts supplies the
 base chip id (`0x44050a01`, `qcom,ubwc-mode=6`); OPD's slice popcount produces
@@ -86,12 +90,20 @@ the budget and the 1.5 GiB render reserve still need an OPD policy/fuse check.
 The referenced `evidence/phase0/HARDWARE_BASELINE.md` was not present in this
 checkout.
 
-The host gate is `tests/kernel/a840-adapter.cpp` (run by `run-kernel-host.sh`).
-The physical-ring policy, OPD ring/SMMU/power backend, 39-bit GpuSpace, budget/
-render reserve and link mode are explicit decisions still open; the adapter is
-not yet safe for a scheduler until its single/multi-ring contract is built and
-tested.
+The host gates are `tests/kernel/a840-adapter.cpp` and
+`tests/kernel/a840-scheduler.cpp` (run by `run-kernel-host.sh`). The scheduler
+fixture covers shared sequence/completion, `current()` returning the head's
+lane, `rewind()` blame and `restart()` replay; a Y700-style external Hangcheck
+is still required around the core scheduler.
+
+The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
+A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
+with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the
+same 4K XNU image. Those are the adopted targets for host-side integration;
+the backend, GpuSpace/link integration and device validation remain to be
+built. The A840GpuInfo candidate values are approved for host use only until
+the missing hardware baseline is checked.
 
 The archive produced by this gate is not device-tested and is not sufficient
-for a bootable image: the OPD A840 backend, ring policy, GpuSpace/link
+for a bootable image: the OPD A840 backend, external Hangcheck, GpuSpace/link
 integration and device-side validation are still to be built.

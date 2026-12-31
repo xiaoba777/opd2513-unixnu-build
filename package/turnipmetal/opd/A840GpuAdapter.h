@@ -1,32 +1,28 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Pure forwarding A840 adapter for TurnipMetal's GpuRings/GpuWalker/GpuPower. The board layer supplies the
-// callbacks; this file touches no MMIO and can be compiled and tested on the host. The physical-ring policy
-// (single ring, preemption and lane-to-seq mapping) is deliberately not decided here yet; ring callbacks
-// receive the core's logical ring index unchanged.
+// A840 adapter for TurnipMetal's GpuRings/GpuWalker/GpuPower. The chosen first ring policy is one physical
+// ring: A840GpuRings records each submit's logical lane and returns the head lane from current(); completed()
+// returns the shared physical completion for every logical lane. An external A840 Hangcheck is still required
+// around the core scheduler, and the board must call restart() when the CP/ring is reset. No MMIO is touched.
 #pragma once
 #include "A840GpuInfo.h"
 #include "GpuHardware.h"
 
 namespace a840 {
 
-// The A840 ring/driver callbacks. The adapter forwards the core's logical ring index unchanged; how many physical
-// rings exist and how lanes map to them is a separate scheduler-contract step. Bind submit/completed to OPD's gRing
-// (its DCVS counters must remain authoritative) and the rest to the A840 ring/IRQ/timer paths. switches() is local.
-// Null callbacks are treated as unavailable/fail-closed.
+// Hardware-facing A840 ring callbacks. A840GpuRings tracks logical lanes and owns current/enter/used/stop/switches
+// locally; bind submit/completed to OPD's gRing (its DCVS counters must remain authoritative) and look to the
+// A840 ring/IRQ/timer housekeeping. Null submit/completed leave jobs unsubmitted/uncompleted.
 struct A840RingOps {
     void *context = nullptr;
-    IOReturn (*submit)(void *context, unsigned ring, uint32_t gpuContext, const GpuIb *ibs,
-                       unsigned count, uint32_t *seq) = nullptr;
-    uint32_t (*completed)(void *context, unsigned ring) = nullptr;
+    IOReturn (*submit)(void *context, uint32_t gpuContext, const GpuIb *ibs, unsigned count, uint32_t *seq) = nullptr;
+    uint32_t (*completed)(void *context) = nullptr;
     void (*look)(void *context) = nullptr;
-    unsigned (*current)(void *context) = nullptr;
-    void (*enter)(void *context, unsigned ring, uint64_t used) = nullptr;
-    uint64_t (*used)(void *context, unsigned ring) = nullptr;
-    void (*stop)(void *context) = nullptr;
 };
 
 class A840GpuRings final : public ::GpuRings {
 public:
+    static constexpr unsigned QueueCapacity = 64;
+
     explicit A840GpuRings(const A840RingOps &ops);
     A840GpuRings(const A840GpuRings &) = delete;
     A840GpuRings &operator=(const A840GpuRings &) = delete;
@@ -40,8 +36,25 @@ public:
     void stop() override;
     GpuTimes &switches() override;
 
+    // The board calls this after a CP/ring reset before any new submission. It drops the old sequence/lane
+    // records, clears the local stopped flag and the per-lane used values.
+    void restart();
+
 private:
+    struct Entry {
+        uint32_t sequence = 0;
+        unsigned lane = 0;
+    };
+
+    static bool passed(uint32_t done, uint32_t sequence) { return int32_t(done - sequence) >= 0; }
+    void advanceLocked(uint32_t done) const;
     A840RingOps ops_{};
+    mutable GpuSpin lock_;
+    bool ready_ = false;
+    mutable Entry entries_[QueueCapacity]{};
+    mutable unsigned head_ = 0, tail_ = 0, count_ = 0;
+    mutable uint64_t used_[::GpuRings::Count]{};
+    bool stopped_ = false;
     GpuTimes times_{};
 };
 
@@ -114,8 +127,8 @@ struct A840GpuOps {
     A840PowerOps power{};
 };
 
-// One A840 board layer supplies all three callback sets. The ring policy is a separate decision; smmuRoot is the
-// root of the SMMU tables that walk this GpuSpace. The ops' context pointers must outlive this object.
+// One A840 board layer supplies all three callback sets. smmuRoot is the root of the SMMU tables that walk this
+// GpuSpace. The ops' context pointers must outlive this object.
 class A840GpuAdapter final {
 public:
     A840GpuAdapter(const A840GpuOps &ops, uint64_t smmuRoot);

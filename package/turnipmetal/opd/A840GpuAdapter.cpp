@@ -7,18 +7,52 @@ namespace {
 void noLog(const char *) {}
 }
 
-A840GpuRings::A840GpuRings(const A840RingOps &ops) : ops_(ops) {}
+A840GpuRings::A840GpuRings(const A840RingOps &ops) : ops_(ops)
+{
+    ready_ = lock_.init();
+}
+
+void A840GpuRings::advanceLocked(uint32_t done) const
+{
+    while (count_ && passed(done, entries_[head_].sequence)) {
+        head_ = (head_ + 1) % QueueCapacity;
+        --count_;
+    }
+}
 
 IOReturn A840GpuRings::submit(unsigned ring, uint32_t context, const GpuIb *ibs, unsigned count, uint32_t *seq)
 {
     if (seq) *seq = 0;
+    if (!ready_) return kIOReturnNoMemory;
+    if (ring >= unsigned(::GpuRings::Count)) return kIOReturnBadArgument;
     if (!ops_.submit) return kIOReturnUnsupported;
-    return ops_.submit(ops_.context, ring, context, ibs, count, seq);
+    {
+        GpuHeld held(lock_);
+        if (stopped_) return kIOReturnNotReady;
+        if (count_ >= QueueCapacity) return kIOReturnBusy;
+    }
+    uint32_t issued = 0;
+    const IOReturn status = ops_.submit(ops_.context, context, ibs, count, &issued);
+    if (status) return status;
+    {
+        GpuHeld held(lock_);
+        /* GpuRings::submit allows one submitting thread; concurrent current/completed only remove entries. */
+        entries_[tail_] = {issued, ring};
+        tail_ = (tail_ + 1) % QueueCapacity;
+        ++count_;
+    }
+    if (seq) *seq = issued;
+    return kIOReturnSuccess;
 }
 
 uint32_t A840GpuRings::completed(unsigned ring) const
 {
-    return ops_.completed ? ops_.completed(ops_.context, ring) : 0;
+    (void)ring;
+    if (!ready_ || !ops_.completed) return 0;
+    const uint32_t done = ops_.completed(ops_.context);
+    GpuHeld held(lock_);
+    advanceLocked(done);
+    return done;
 }
 
 void A840GpuRings::look()
@@ -28,27 +62,48 @@ void A840GpuRings::look()
 
 unsigned A840GpuRings::current() const
 {
-    return ops_.current ? ops_.current(ops_.context) : 0u;
+    if (!ready_) return 0;
+    uint32_t done = 0;
+    const bool known = ops_.completed != nullptr;
+    if (known) done = ops_.completed(ops_.context);
+    GpuHeld held(lock_);
+    if (known) advanceLocked(done);
+    return count_ ? entries_[head_].lane : unsigned(::GpuRings::Desktop);
 }
 
 void A840GpuRings::enter(unsigned ring, uint64_t used)
 {
-    if (ops_.enter) ops_.enter(ops_.context, ring, used);
+    if (!ready_ || ring >= unsigned(::GpuRings::Count)) return;
+    GpuHeld held(lock_);
+    used_[ring] = used;
 }
 
 uint64_t A840GpuRings::used(unsigned ring) const
 {
-    return ops_.used ? ops_.used(ops_.context, ring) : 0;
+    if (!ready_ || ring >= unsigned(::GpuRings::Count)) return 0;
+    GpuHeld held(lock_);
+    return used_[ring];
 }
 
 void A840GpuRings::stop()
 {
-    if (ops_.stop) ops_.stop(ops_.context);
+    if (!ready_) return;
+    GpuHeld held(lock_);
+    stopped_ = true;
 }
 
 GpuTimes &A840GpuRings::switches()
 {
     return times_;
+}
+
+void A840GpuRings::restart()
+{
+    if (!ready_) return;
+    GpuHeld held(lock_);
+    head_ = tail_ = count_ = 0;
+    for (uint64_t &value : used_) value = 0;
+    stopped_ = false;
 }
 
 A840GpuWalker::A840GpuWalker(const A840WalkerOps &ops, uint64_t root) : ops_(ops)

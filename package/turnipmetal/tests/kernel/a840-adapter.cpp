@@ -12,59 +12,28 @@ int failures;
 #define CHECK(x) do { if (!(x)) { std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
 
 struct RingFake {
-    unsigned submitCalls = 0, completedCalls = 0, lookCalls = 0, currentCalls = 0;
-    unsigned enterCalls = 0, usedCalls = 0, stopCalls = 0;
-    unsigned submitRing = 99, completedRing = 99, enterRing = 99, usedRing = 99;
-    uint32_t submitContext = 0, submitCount = 999, nextSeq = 10, completedValue = 0, currentValue = 0;
-    uint64_t enteredUsed = 0, usedValue = 0;
+    unsigned submitCalls = 0, completedCalls = 0, lookCalls = 0;
+    uint32_t submitContext = 0, submitCount = 999, nextSeq = 10, completed = 0;
 };
 
-IOReturn fakeSubmit(void *context, unsigned ring, uint32_t gpuContext, const GpuIb *, unsigned count,
-                    uint32_t *sequence)
+IOReturn fakeSubmit(void *context, uint32_t gpuContext, const GpuIb *, unsigned count, uint32_t *sequence)
 {
     RingFake &fake = *static_cast<RingFake *>(context);
     ++fake.submitCalls;
-    fake.submitRing = ring;
     fake.submitContext = gpuContext;
     fake.submitCount = count;
     if (sequence) *sequence = fake.nextSeq++;
     return kIOReturnSuccess;
 }
 
-uint32_t fakeCompleted(void *context, unsigned ring)
+uint32_t fakeCompleted(void *context)
 {
     RingFake &fake = *static_cast<RingFake *>(context);
     ++fake.completedCalls;
-    fake.completedRing = ring;
-    return fake.completedValue;
+    return fake.completed;
 }
 
 void fakeLook(void *context) { ++static_cast<RingFake *>(context)->lookCalls; }
-
-unsigned fakeCurrent(void *context)
-{
-    RingFake &fake = *static_cast<RingFake *>(context);
-    ++fake.currentCalls;
-    return fake.currentValue;
-}
-
-void fakeEnter(void *context, unsigned ring, uint64_t used)
-{
-    RingFake &fake = *static_cast<RingFake *>(context);
-    ++fake.enterCalls;
-    fake.enterRing = ring;
-    fake.enteredUsed = used;
-}
-
-uint64_t fakeUsed(void *context, unsigned ring)
-{
-    RingFake &fake = *static_cast<RingFake *>(context);
-    ++fake.usedCalls;
-    fake.usedRing = ring;
-    return fake.usedValue;
-}
-
-void fakeStop(void *context) { ++static_cast<RingFake *>(context)->stopCalls; }
 
 A840RingOps makeRingOps(RingFake &fake)
 {
@@ -73,10 +42,6 @@ A840RingOps makeRingOps(RingFake &fake)
     ops.submit = fakeSubmit;
     ops.completed = fakeCompleted;
     ops.look = fakeLook;
-    ops.current = fakeCurrent;
-    ops.enter = fakeEnter;
-    ops.used = fakeUsed;
-    ops.stop = fakeStop;
     return ops;
 }
 
@@ -213,23 +178,62 @@ void ringSingle()
     ops.rings = makeRingOps(ring);
     a840::A840GpuAdapter adapter(ops, 0x12340000);
     uint32_t sequence = 0;
+    CHECK(adapter.rings().current() == 0);
     CHECK(adapter.rings().submit(2, 7, nullptr, 0, &sequence) == kIOReturnSuccess);
-    CHECK(sequence == 10 && ring.submitRing == 2 && ring.submitContext == 7 && ring.submitCount == 0);
-    ring.completedValue = 44;
-    CHECK(adapter.rings().completed(3) == 44 && ring.completedRing == 3);
-    ring.currentValue = 3;
-    CHECK(adapter.rings().current() == 3 && ring.currentCalls == 1);
+    CHECK(sequence == 10 && ring.submitContext == 7 && ring.submitCount == 0);
+    CHECK(adapter.rings().current() == 2);
+    CHECK(adapter.rings().submit(3, 8, nullptr, 1, &sequence) == kIOReturnSuccess);
+    CHECK(sequence == 11 && adapter.rings().current() == 2);
+    CHECK(adapter.rings().submit(0, 9, nullptr, 0, &sequence) == kIOReturnSuccess);
+    CHECK(sequence == 12);
     adapter.rings().enter(2, 555);
-    CHECK(ring.enterCalls == 1 && ring.enterRing == 2 && ring.enteredUsed == 555);
-    ring.usedValue = 777;
-    CHECK(adapter.rings().used(3) == 777 && ring.usedRing == 3);
+    CHECK(adapter.rings().used(2) == 555 && adapter.rings().used(3) == 0);
     adapter.rings().look();
     CHECK(ring.lookCalls == 1);
-    adapter.rings().stop();
-    CHECK(ring.stopCalls == 1);
     GpuTimes &times = adapter.rings().switches();
     CHECK(times.counts[0] == 0 && times.longest == 0 && &adapter.rings().switches() == &times);
-    CHECK(ring.submitCalls == 1 && ring.completedCalls == 1 && ring.enterCalls == 1 && ring.usedCalls == 1);
+    ring.completed = 10;
+    CHECK(adapter.rings().completed(1) == 10);
+    CHECK(adapter.rings().current() == 3);
+    ring.completed = 11;
+    CHECK(adapter.rings().current() == 0);
+    ring.completed = 12;
+    CHECK(adapter.rings().current() == 0);
+    CHECK(adapter.rings().submit(1, 10, nullptr, 0, &sequence) == kIOReturnSuccess);
+    CHECK(sequence == 13 && adapter.rings().current() == 1);
+    adapter.rings().stop();
+    sequence = 123;
+    CHECK(adapter.rings().submit(1, 11, nullptr, 0, &sequence) == kIOReturnNotReady && sequence == 0);
+    CHECK(adapter.rings().current() == 1);
+    adapter.rings().restart();
+    CHECK(adapter.rings().current() == 0);
+    CHECK(adapter.rings().submit(2, 12, nullptr, 0, &sequence) == kIOReturnSuccess);
+    CHECK(sequence == 14 && adapter.rings().current() == 2);
+    CHECK(ring.submitCalls == 5 && ring.lookCalls == 1);
+}
+
+void ringCapacity()
+{
+    RingFake ring;
+    ring.nextSeq = 100;
+    A840GpuOps ops{};
+    ops.rings = makeRingOps(ring);
+    a840::A840GpuAdapter adapter(ops, 0);
+    uint32_t last = 0;
+    for (unsigned i = 0; i < A840GpuRings::QueueCapacity; ++i) {
+        uint32_t sequence = 0;
+        CHECK(adapter.rings().submit(1, 0, nullptr, 0, &sequence) == kIOReturnSuccess);
+        CHECK(sequence == 100u + i);
+        last = sequence;
+    }
+    CHECK(ring.submitCalls == A840GpuRings::QueueCapacity);
+    uint32_t sequence = 77;
+    CHECK(adapter.rings().submit(1, 0, nullptr, 0, &sequence) == kIOReturnBusy && sequence == 0);
+    CHECK(ring.submitCalls == A840GpuRings::QueueCapacity);
+    ring.completed = last;
+    CHECK(adapter.rings().current() == 0);
+    CHECK(adapter.rings().submit(1, 0, nullptr, 0, &sequence) == kIOReturnSuccess);
+    CHECK(sequence == 100u + A840GpuRings::QueueCapacity);
 }
 
 void walker()
@@ -279,10 +283,12 @@ void unavailable()
     a840::A840GpuAdapter adapter(ops, 0x55);
     uint32_t sequence = 123;
     CHECK(adapter.rings().submit(0, 0, nullptr, 0, &sequence) == kIOReturnUnsupported && sequence == 0);
-    CHECK(adapter.rings().completed(1) == 0 && adapter.rings().used(1) == 0 && adapter.rings().current() == 0);
+    CHECK(adapter.rings().completed(1) == 0 && adapter.rings().current() == 0);
+    adapter.rings().enter(1, 42);
+    CHECK(adapter.rings().used(1) == 42 && adapter.rings().used(2) == 0);
     adapter.rings().look();
-    adapter.rings().enter(0, 0);
     adapter.rings().stop();
+    adapter.rings().restart();
     GpuTimes &times = adapter.rings().switches();
     CHECK(times.counts[0] == 0 && times.longest == 0);
     GpuWalker &walker = adapter.walker().walker();
@@ -308,6 +314,7 @@ int main()
 {
     info();
     ringSingle();
+    ringCapacity();
     walker();
     power();
     unavailable();
