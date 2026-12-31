@@ -104,7 +104,9 @@ static void policyTests() {
         assert(caps.effective(39, 0, false, true) == 15u);
         assert(caps.effective(39, 3, true, true) == 39u);
         CpuThermal t = {39, 0};
-        t.sample(caps, 1, false, 760, 350, 0, false);
+        t.sample(caps, 1, false, 800, 350, 0, false);
+        assert(t.level == 39u);
+        t.sample(caps, 1, false, 840, 350, 0, false);
         assert(t.level == caps.balanced - 1);
         t.sample(caps, 3, false, -1000, 435, 1, true);
         assert(t.level == 11);

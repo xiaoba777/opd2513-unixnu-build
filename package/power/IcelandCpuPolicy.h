@@ -63,7 +63,7 @@ inline CpuLimits cpuLimits(uint32_t mode, bool manual) {
     if (manual) return {1040, 1010, 960, 910};
     if (mode >= 2) return {990, 930, 860, 800};
     if (mode == 0) return {860, 780, 700, 640};
-    return {900, 830, 760, 700};
+    return {950, 900, 840, 760};
 }
 
 constexpr int32_t kBatteryHot = 395, kBatterySevere = 415, kBatteryEmergency = 435;
@@ -80,8 +80,8 @@ struct CpuCaps {
         };
         balanced = cap(domain ? kBalancedCapDom1Khz : kBalancedCapDom0Khz);
         lowPower = cap(domain ? kLowPowerCapDom1Khz : kLowPowerCapDom0Khz);
-        hot = cap(domain ? 2200000u : 1950000u);
-        severe = cap(domain ? 1650000u : 1500000u);
+        hot = cap(domain ? 2850000u : 2450000u);
+        severe = cap(domain ? 2100000u : 1850000u);
         perfHot = cap(domain ? 2800000u : 2400000u);
         perfSevere = cap(domain ? 2200000u : 1950000u);
         emergency = cap(domain ? 1200000u : 1100000u);
