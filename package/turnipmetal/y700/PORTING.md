@@ -134,9 +134,9 @@ generated header the build fails instead of silently using the fixture.
 ## Y700 A840 compile-only gate
 
 `package/build-iceland-y700-a840.py` builds the first static Y700 A840 source
-set with the OPD 4 KiB XNU compile record: **44 source objects (35 C++, 9 C)**
+set with the OPD 4 KiB XNU compile record: **45 source objects (36 C++, 9 C)**
 with no compiler warnings, archived as `build/y700-a840/libY700A840.a`
-(3,594,648 bytes; the archive SHA-256 is recorded in the gate report). The
+(3,598,528 bytes; the archive SHA-256 is recorded in the gate report). The
 gate uses the OPD `Profile.h`, `BaldurGpuBoard.h`,
 `A840_OPD_COMPILE_ONLY`, OPD firmware metadata and the imported Y700 sources.
 
@@ -148,11 +148,13 @@ the first static path. The TurnipMetal core is not compiled by this gate; the
 separate core gate owns it, and the combined link gate below covers the
 first-link object selection.
 
-The static set now also imports the three Y700 GPU platform helper sources
+The static set also imports the three Y700 GPU platform helper sources
 (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c`) that the
-native kext left to Y700's kernel. They supply the three GPU helper functions
-and the GPU level-selection functions those helpers call; see `SOURCES` and
-`UPSTREAM`.
+native kext left to Y700's kernel, plus
+`drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` for the board/driver shared words
+(`sm8750_gcc_vote_owner`, `sm8750_scm_owner`, and the WCN/multimedia words). The
+GPU helpers supply the three GPU helper functions and the GPU level-selection
+functions those helpers call; see `SOURCES` and `UPSTREAM`.
 
 The gate applies the shared C-ABI ptrauth annotations to staged copies of the
 C headers: 25 callback declarations in 6 headers (the core gate annotates 11
@@ -163,7 +165,7 @@ C and C++ objects share the arm64e kernel ABI; the link gate rejects any
 linker ABI warning. The report records
 `ptrauth_c_abi_annotations_applied: true`, the annotation counts, the six
 annotated header hashes and the bridge counts. It also verifies every file
-listed in `UPSTREAM` against its SHA-256 (153 manifest files and 48 source
+listed in `UPSTREAM` against its SHA-256 (154 manifest files and 49 source
 entries at this run), requires every `SOURCES` entry to be listed there, and
 runs `package/check-baldur-bootargs.py` against
 `../opd/y700/gpu-bootargs-first.txt`.
@@ -192,22 +194,22 @@ The gate builds a link-specific core archive from the intended first set:
 `A840TurnipGpuContext.o`, `A840GpuHangMonitor.o`) and requires the retained OPD
 accelerator/display and new-kit `ArmSmmu4KContext.o`, `ArmSmmu4KPaged.o`,
 `ArmSmmu4KProgram.o`. The old hang monitor is retired with the C2 hardware
-layer; Y700's `BaldurGpuWatch` path owns hang sampling. It then adds all 44
+layer; Y700's `BaldurGpuWatch` path owns hang sampling. It then adds all 45
 Y700 objects. Y700 references the new kit's
 `ArmSmmu4KEncodeContext` and `ArmSmmu4KSyncContextTlb*`, so those objects stay.
 
-Current result: 15 selected core objects + 44 Y700 objects = **59 objects**;
-combined object 869,616 bytes. (The gate rebuilds its filtered-core archive on
+Current result: 15 selected core objects + 45 Y700 objects = **60 objects**;
+combined object 870,420 bytes. (The gate rebuilds its filtered-core archive on
 each run, so the report records the combined object's per-run SHA-256.) `ld -r`
 is clean: no warnings (including arm64e ABI mismatches), no duplicate strong
-symbols. The combined object has 476 undefined symbols; 455 are defined by the
-current 4K XNU baseline image, and 21 are not. All 21 are listed in
+symbols. The combined object has 474 undefined symbols; 455 are defined by the
+current 4K XNU baseline image, and 19 are not. All 19 are listed in
 `LINK_UNRESOLVED.txt`; 0 are unexpected and 0 allowlist entries are stale.
 
-The allowlist categories (21 entries):
+The allowlist categories (19 entries):
 
-- 5 Y700 XNU owners: `_sm8750_rpmh_drv2_owner`, `_sm8750_rpmh_write_batch`,
-  `_sm8750_qmp_owner`, `_sm8750_gcc_vote_owner`, `_sm8750_scm_owner`.
+- 3 Y700 XNU RPMh/QMP dependencies: `_sm8750_rpmh_drv2_owner`,
+  `_sm8750_rpmh_write_batch`, `_sm8750_qmp_owner`.
 - 2 CPU idle latency symbols from Y700's cpuidle XNU patch:
   `_sm8750_cpuidle_latency_hold`, `_sm8750_cpuidle_latency_release`.
 - 1 ArmCpu export: `_armcpu_spi_set_enabled`. OPD's `ArmCpu.cpp` has
@@ -223,7 +225,11 @@ The three Y700 GPU helper functions that the allowlist previously expected
 upstream native kext left `A830Votes.cpp` and `NativeAdrenoGmuMemory.cpp` to
 Y700's kernel; the static link also imports `Sm8750SocInfo.c` for the
 `Sm8750GpuLevelsCommon/Select` functions those helpers call. They are KMD code,
-not XNU code.
+not XNU code. The same stack imports `SharedWords.cpp`, whose
+`sm8750_gcc_vote_owner` and `sm8750_scm_owner` definitions replace the two
+shared-word entries that were in the allowlist. Its other shared words (WCN
+rails/PMU and multimedia votes) are defined for the Y700 board users as well;
+do not duplicate any of these definitions in XNU.
 
 `XNU_DEPS.md` records the owners and candidate patches. The gate fails if a
 new undefined symbol is not in the allowlist or if an allowlist entry is stale;
@@ -239,7 +245,7 @@ The current 4K XNU kernel image is read only for symbol lookup:
 `build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped`
 (SHA-256 `9865c341029674c8a98356f2700b73f1a74a8eb72693a091badfd1b012e34922`).
 This is not the final XNU image link. The remaining XNU archives, the OPD
-static startup backend and the 21 allowlisted dependencies are still outside
+static startup backend and the 19 allowlisted dependencies are still outside
 this first-link pair. The link evidence is kept outside Git under
 `turnipmetal-opd/artifacts/c2-slice-y700-a840-link/` and
 `turnipmetal-opd/logs/c2-slice-y700-a840-link-*`.
@@ -272,15 +278,17 @@ own command line.
 - The runtime AOP catalog code compiles in the Y700 gate and the boot profile
   sets `baldur-gpu-db=1`, but the final OPD backend still must call
   `A840Catalog::load()` with the profile in force.
-- The first link pair (15 selected core + 44 Y700 objects) passes the
+- The first link pair (15 selected core + 45 Y700 objects) passes the
   relocatable gate, but the final XNU image link has not been attempted. The
-  21 allowlisted dependencies, the rest of the XNU archives and the OPD static
+  19 allowlisted dependencies, the rest of the XNU archives and the OPD static
   startup backend must join it. The link gate must remain clean and its
   allowlist must be trimmed to empty as dependencies are supplied.
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
-  Y700 GPU platform, so `XNU_DEPS.md` lists the XNU RPMh/QMP/shared-word
-  dependencies to port. The link gate fixes the current 21-symbol gap in
-  `LINK_UNRESOLVED.txt`; it must be trimmed as those ports land.
+  Y700 GPU platform, so `XNU_DEPS.md` lists the remaining XNU RPMh/QMP
+  dependencies to port. The GCC/SCM shared words are now owned by
+  `SharedWords.cpp` in the static stack; the link gate fixes the current
+  19-symbol gap in `LINK_UNRESOLVED.txt`; it must be trimmed as those ports
+  land.
 - The first static KMD still needs an OPD bootstrap in place of the Y700 native
   kext matching/setProperties path. `GpuStart` now rejects a repeated or
   concurrent start with `kIOReturnBusy`, and the OPD runtime accelerator is the

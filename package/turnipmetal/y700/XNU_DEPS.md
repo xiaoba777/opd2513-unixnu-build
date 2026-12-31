@@ -16,8 +16,8 @@ reference; no XNU source was changed for it.
 | `sm8750_rpmh_drv2_owner` | XNU RPMh transport patch | missing |
 | `sm8750_rpmh_write_batch` | XNU RPMh transport patch | missing |
 | `sm8750_qmp_owner` | XNU AOSS QMP lock patch | missing |
-| `sm8750_gcc_vote_owner` | Y700 board/driver shared word: strong definition in `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (weak one in `Sm8750GpuPower.c`), not an XNU patch | missing |
-| `sm8750_scm_owner` | Y700 board/driver shared word: `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (also `Sm8750Gpu/board/Sm8750Gpu.cpp` on other boards), not an XNU patch | missing |
+| `sm8750_gcc_vote_owner` | Y700 board/driver shared word: strong definition in `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (weak one in `Sm8750GpuPower.c`), not an XNU patch | present in static Y700 stack (`SharedWords.cpp`) |
+| `sm8750_scm_owner` | Y700 board/driver shared word: `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (also `Sm8750Gpu/board/Sm8750Gpu.cpp` on other boards), not an XNU patch | present in static Y700 stack (`SharedWords.cpp`) |
 | `sm8750_cpuidle_latency_hold` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` holds the CPU idle latency | missing |
 | `sm8750_cpuidle_latency_release` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` releases it | missing |
 | `armcpu_spi_set_enabled` | Y700 ArmCpu export; Y700 IRQ enable/disable paths and A840Irq use it | missing |
@@ -27,17 +27,24 @@ reference; no XNU source was changed for it.
 
 The shared-word declarations used by the port are already in
 `package/turnipmetal/y700/drivers/common/include/Sm8750QmpLock.h` and
-`Sm8750ScmLock.h`. Their definitions must have one owner in the OPD image so
-that OPD's own GCC, SCM and QMP users share the same lock words. The Y700
-`Sm8750Gpu/board` sources are not part of the imported tree.
+`Sm8750ScmLock.h`. The static Y700 stack now owns `sm8750_gcc_vote_owner` and
+`sm8750_scm_owner` through the imported
+`drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp`; that file also defines the WCN
+and multimedia shared words. The three RPMh/QMP owner words
+(`sm8750_rpmh_drv2_owner`, `sm8750_rpmh_write_batch`, `sm8750_qmp_owner`) still
+need their XNU ports. Every shared word must have exactly one owner in the OPD
+image so that all users (XNU, the static GPU stack and any other component)
+share the same lock words. Do not define any of these words again in XNU or in
+another component. The Y700 `Sm8750Gpu/board` sources are not part of the
+imported tree.
 
 ## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has 21 expected unresolved
-symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Eight are missing
-entries in the table above (five owners, two CPU idle latency symbols and the
-ArmCpu export); the other 13 are IOSurface/AppleARMIODevice platform symbols
-not shown in the table.
+The combined core + Y700 relocatable gate currently has 19 expected unresolved
+symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Six are missing
+entries in the table above (three RPMh/QMP owners, two CPU idle latency symbols
+and the ArmCpu export); the other 13 are IOSurface/AppleARMIODevice platform
+symbols not shown in the table.
 
 - `armcpu_spi_set_enabled`: OPD's `drivers/ArmCpu/ArmCpu.cpp` exports
   `armcpu_spi_attach` and `armcpu_spi_count` but not this enable/disable
@@ -66,10 +73,12 @@ static Y700 stack. `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and
 `Sm8750SocInfo.c` were imported from the Y700 reference tree for the first
 static link; the helper symbols and the GPU level-selection functions are
 compiled into `libY700A840.a`. They are KMD code, not XNU code. Do not also
-port them into XNU unless they are removed from the static stack.
+port them into XNU unless they are removed from the static stack. Likewise,
+`drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` was imported for the board/driver
+shared words and must not be duplicated.
 
 The link gate fails on any undefined symbol not in the allowlist and on stale
-allowlist entries. The 21 entries are the exact current gap list; the gate
+allowlist entries. The 19 entries are the exact current gap list; the gate
 should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
@@ -118,9 +127,10 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
 - The link gate's first static selection is the 15 core objects left after
   filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
-  A840GpuHangMonitor plus the 44 Y700 objects. The Y700 archive includes the imported
-  `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c` helper
-  sources. Keep the new ArmSmmu4KProgram/Context/Paged objects; Y700 references
+  A840GpuHangMonitor plus the 45 Y700 objects. The Y700 archive includes the
+  imported `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c`
+  helper sources and `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp`. Keep the new
+  ArmSmmu4KProgram/Context/Paged objects; Y700 references
   ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.
 - The current 4K output is a single `kernel.macho`; the baseline kernel already
   contains the old AGXAccelerator KMD symbols and there is no separate kext

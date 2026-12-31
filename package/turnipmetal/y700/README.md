@@ -76,29 +76,32 @@ cross-checking.
 ## Current state
 
 The Y700 A840 static set compiles against the OPD 4 KiB XNU:
-`package/build-iceland-y700-a840.py` produces 44 source objects (35 C++, 9 C)
-with no warnings in `build/y700-a840/libY700A840.a` (3,594,648 bytes; the
+`package/build-iceland-y700-a840.py` produces 45 source objects (36 C++, 9 C)
+with no warnings in `build/y700-a840/libY700A840.a` (3,598,528 bytes; the
 archive SHA-256 is in the compile report). The gate
 applies the shared C-ABI ptrauth annotations (25 declarations in 6 headers, no
 C-parameter bridges) to staged headers and keeps XNU's `-mkernel` for C
 objects. The native-kext service/accelerator/display/glue units are excluded;
 `BaldurGpuTries.cpp` stays because the watch code depends on its counter I/O.
-The static set now includes the three Y700 GPU helper sources
+The static set includes the three Y700 GPU helper sources
 (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c`) that the
-native kext left to Y700's kernel; they supply the helper and GPU level-selection
-functions called by the Y700 hardware layer.
-The gate verifies every file in `UPSTREAM` against its SHA-256 (153 files at
-this run), requires all 48 `SOURCES` entries to be listed there, and validates
+native kext left to Y700's kernel, plus
+`drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` for the board/driver shared words
+(`sm8750_gcc_vote_owner`, `sm8750_scm_owner` and the WCN/multimedia words).
+The helpers supply the helper and GPU level-selection functions called by the
+Y700 hardware layer.
+The gate verifies every file in `UPSTREAM` against its SHA-256 (154 files at
+this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
 
 `package/link-iceland-y700-a840.py` combines the intended first static core
 selection (15 of the 20 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 44 Y700 objects. The 59-object relocatable link has no linker
-warnings; 476 symbols are undefined, 455 resolve against the current 4K XNU
-baseline, and 21 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). The remaining blockers are those 21 dependencies
-(RPMh/QMP/SCM owners, cpuidle latency holds, the ArmCpu
+are filtered out) with the 45 Y700 objects. The 60-object relocatable link has no linker
+warnings; 474 symbols are undefined, 455 resolve against the current 4K XNU
+baseline, and 19 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). The remaining blockers are those 19 dependencies
+(RPMh/QMP owners, cpuidle latency holds, the ArmCpu
 `armcpu_spi_set_enabled` export, and 13 IOSurface/AppleARMIODevice platform
 symbols), the real A840 CLX input, and the OPD static
 startup/accelerator/display wiring.

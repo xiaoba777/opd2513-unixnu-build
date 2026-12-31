@@ -18,12 +18,15 @@ OPD additions outside this directory: package/turnipmetal/opd/y700/baldur/StockF
           SHA-256 values. See README.md and SOURCES.
 
 OPD static-link additions: drivers/soc/gpu/Sm8750Gpu/adreno830/A830Votes.cpp,
-          drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuMemory.cpp and
-          drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750SocInfo.c are Y700
-          files outside the native kext's own compile closure. The first OPD static link
-          needs their symbols (A830Votes::bwWord, NativeAdrenoGmuPlanRequests,
-          NativeAdrenoGmuMemory::cpu, and Sm8750GpuLevelsCommon/Select), so all three
-          are imported from the same Y700 commit.
+          drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuMemory.cpp,
+          drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750SocInfo.c and
+          drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp are Y700 files outside the native
+          kext's own compile closure. The first OPD static link needs the GPU helper
+          symbols (A830Votes::bwWord, NativeAdrenoGmuPlanRequests,
+          NativeAdrenoGmuMemory::cpu, Sm8750GpuLevelsCommon/Select) and the shared
+          owner words sm8750_gcc_vote_owner and sm8750_scm_owner (SharedWords.cpp also
+          defines the WCN and multimedia shared words), so all four are imported from
+          the same Y700 commit.
 
 Local OPD changes in this tree:
 - drivers/soc/gpu/baldur/A840Windows.h: rscc() bounds RSCC accesses with the generated
@@ -40,7 +43,7 @@ d819b4a682d211b1ea28064c827efc4c4bf48b901719870fab90adef767ae8c0  LICENSES/BSD-2
 e5a8645ad94aab24e312dd0c6be2aa54236eb9374480b1b14ea5c61598874fd5  LICENSES/BSD-2-Clause.txt
 b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0  LICENSES/MIT.txt
 f2079eaf6cbf2b20dbd0c7958328ecb849228ed62d95d94c6edad3ebf02ed340  NOTICE
-1ca6a98bf8b5afcab2754497d64acb98adc3e0965bb1d8fceda74b326bbd3438  SOURCES
+8080a08e70035b7249c2e2e263bdb75435880270e55fb32a506fe3a182e47bbd  SOURCES
 6e26d10fa30167a25a067122ef05903337bfd2993cf55f48ca5fcc8030a6944e  drivers/common/include/AppleARMIODevice.h
 cb275aa93be0ee13d226fc241d85cb4d0af09ddfacf5480c623fd67b08ab3d5c  drivers/common/include/Sm8750Bandwidth.h
 09931d0b859b203e36b2e18db363fc6fe6f1876372fe15ec7196f45d3ce06788  drivers/common/include/Sm8750Observe.h
@@ -188,3 +191,4 @@ cdfee72a506ea3dd81f04271db1742e00010911f101507e119d599cfc6a5fda7  drivers/soc/gp
 ed1fcd4c3140720104ba5ade1f9794a27a2245c5804155e748b245616c6eaa3a  drivers/soc/gpu/baldur/smmu/A840KitMmio.c
 407c2f5cd3a5399cf6be17b4ebb3fe7a6db5d3306eb629ee0a453819de007f6d  drivers/soc/gpu/baldur/smmu/A840KitStreams.c
 f4250977ec94c9b67b0992432d3f98a1a9df8a6b7acc372a235d92b7d7434a5c  drivers/soc/gpu/baldur/smmu/A840KitTables.c
+d209b23752c1ac0caf498d738e02dc3fad06dc9c3b238bb3c0a0aa8449d0623b  drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp

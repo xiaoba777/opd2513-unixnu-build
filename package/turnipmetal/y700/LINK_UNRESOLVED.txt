@@ -4,18 +4,18 @@
 # not defined by the current 4K XNU baseline image.  Each symbol here must be
 # provided by a later XNU/platform port.  A new unresolved symbol that is not
 # listed makes the gate fail; trim this file as dependencies are supplied.
-# A830Votes.cpp, NativeAdrenoGmuMemory.cpp and Sm8750SocInfo.c are now compiled
-# into the static Y700 stack; the three GPU helper symbols and the GPU
-# level-selection functions they use are not expected in this file.
+# A830Votes.cpp, NativeAdrenoGmuMemory.cpp, Sm8750SocInfo.c and
+# drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp are now compiled into the static
+# Y700 stack; the GPU helper symbols, the level-selection functions they use,
+# and the sm8750_gcc_vote_owner / sm8750_scm_owner shared words are not
+# expected in this file.
 #
 # Format: <Mach-O symbol> <category>
 #
-# Y700 XNU GPU power/ICC/QMP/SCM owners already listed in XNU_DEPS.md.
-_sm8750_rpmh_drv2_owner y700-rpmh-qmp-scm
-_sm8750_rpmh_write_batch y700-rpmh-qmp-scm
-_sm8750_qmp_owner y700-rpmh-qmp-scm
-_sm8750_gcc_vote_owner y700-rpmh-qmp-scm
-_sm8750_scm_owner y700-rpmh-qmp-scm
+# Y700 XNU RPMh transport and QMP owner dependencies (see XNU_DEPS.md).
+_sm8750_rpmh_drv2_owner y700-rpmh-qmp
+_sm8750_rpmh_write_batch y700-rpmh-qmp
+_sm8750_qmp_owner y700-rpmh-qmp
 #
 # Y700 CPU idle latency holding.
 _sm8750_cpuidle_latency_hold y700-cpuidle

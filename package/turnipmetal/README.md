@@ -27,8 +27,8 @@ generated from the OPD live.dts into `opd/y700/A840ProfileOpd.h`, and the OPD
 board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
 `Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
 input and the final XNU link are still pending. The static Y700 A840 source set
-has passed a 4K XNU compile-only gate: 44 source objects (35 C++, 9 C),
-3,594,648 B archive, no compiler warnings. That gate applies the shared C-ABI
+has passed a 4K XNU compile-only gate: 45 source objects (36 C++, 9 C),
+3,598,528 B archive, no compiler warnings. That gate applies the shared C-ABI
 ptrauth annotations, keeps XNU's `-mkernel` for C objects, verifies every file
 in `y700/UPSTREAM` against its SHA-256, and validates the first GPU
 boot-argument profile. It is:
@@ -42,13 +42,14 @@ It excludes the Y700 native-kext entry/accelerator/display/glue units and does
 not compile the TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
 15 selected core objects (the five retired C2 objects, including the old
-A840GpuHangMonitor, are filtered out) + 44 Y700 objects = 59 objects, no linker
-warnings, 476 undefined symbols, 455 resolved by the current 4K XNU baseline,
-and 21 allowlisted dependencies (0 unexpected). The link gate now also fails
-on a stale allowlist entry. The allowlist dropped from 24 to 21 because
+A840GpuHangMonitor, are filtered out) + 45 Y700 objects = 60 objects, no linker
+warnings, 474 undefined symbols, 455 resolved by the current 4K XNU baseline,
+and 19 allowlisted dependencies (0 unexpected). The link gate now also fails
+on a stale allowlist entry. The allowlist dropped from 24 to 19 because
 `A830Votes.cpp`,
-`NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c` are now imported into the
-static Y700 stack. The allowlist is `y700/LINK_UNRESOLVED.txt`; see
+`NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
+`drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
+Y700 stack. The allowlist is `y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 
 ```sh
