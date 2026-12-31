@@ -165,6 +165,31 @@ context callback, the queue value's publication in the client page and the
 teardown of the connection. The SMMU, power and ring behind the adapter are
 host fakes; no OPD header, MMIO, XNU link or device is involved.
 
+## Slice 3e-4: A840 SMMU TLB walker (host-only)
+
+`A840GpuSmmu.h/.cpp` implements the TLB half of the new A840 `GpuWalker` over
+the vendored `ArmSmmu4K` kit. The board supplies the kit's `ArmSmmu4KIo`, the
+context bank's register offset, the ASID, the retry budget and
+`begin`/`end`/`still` hooks. `flush` uses page-range TLBIVAL up to the kit's
+512-page limit and TLBIASID otherwise. If `begin` says the registers are
+unavailable it returns `kIOReturnNotReady`, so `GpuSpace` marks the address
+space stale and asks `still`; a kit failure after `begin` returns
+`kIOReturnIOError` and fails the space closed. `settle` is a whole-ASID
+invalidation, `fault` only marks the walker and `discard` is unsupported in
+this first version.
+
+This is only TLB maintenance. The new `ArmSmmu4K` kit does not contain the
+A840 SMMU bank/stream bring-up layer, so programming the GPU bank, its stream
+routing, the 39-bit TTBR0/TCR, the CP context/SQE/AQE/ring/memptrs buffers and
+the new TurnipMetal IOAccelerator service are still to be built. The older OPD
+ArmSmmu4K/SMMU context API has the same symbol names with different signatures,
+so it cannot be linked with this kit in the same image.
+
+The host gate `tests/kernel/a840-smmu.cpp` drives the real `ArmSmmu4KProgram`
+functions over a fake SMMU register file: page vs whole-ASID invalidation,
+sleep/NotReady, `still`, TLBSTATUS timeout, I/O failure, settle, fault,
+discard and the `A840WalkerOps` callbacks. No OPD SMMU is instantiated.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the

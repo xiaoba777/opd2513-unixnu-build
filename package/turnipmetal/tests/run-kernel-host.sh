@@ -36,6 +36,7 @@ done
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/TurnipMetalDisplayProvider.cpp -o "$tempdir/provider.o"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuAdapter.cpp -o "$tempdir/a840.o"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuRing.cpp -o "$tempdir/ring.o"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuSmmu.cpp -o "$tempdir/smmu.o"
 
 for test in gpu-device sparse-memory surface-snapshot; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
@@ -74,6 +75,10 @@ echo "ok   a840-ring"
     "$tempdir/a840.o" "$tempdir/ring.o" -pthread -o "$tempdir/a840-device"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-device"
 echo "ok   a840-device"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-smmu.cpp "$tempdir/smmu.o" \
+    "$tempdir/obj/ArmSmmu4KProgram.o" -pthread -o "$tempdir/a840-smmu"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-smmu"
+echo "ok   a840-smmu"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
