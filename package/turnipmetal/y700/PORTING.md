@@ -174,6 +174,20 @@ on the Mac mini at
 The latest host-suite log is
 `turnipmetal-opd/logs/y700-profile-host-tests.log`.
 
+R40 exercised the checked-in profile builder at commit `7c05fbe`:
+`scripts/build-iceland-y700-kernel.py` materialized the board worktree and
+rebuilt the kernel at 145,883,136 B, SHA-256
+`60633425a6650f50f05a8b697c8ba54893e1cb1ae7aa64eb604e387716202b43`. The gate
+again resolved 464/464 with 0 allowlisted, the prelink reported
+`mapping_complete=true` and 10/10 generated IOSurface adapters with owner
+`com.apple.iokit.IOSurface`, and the expected symbols and device patches were
+present. The R40 evidence is preserved at
+`turnipmetal-opd/artifacts/y700-4k-kernel-r40-profile/` and
+`.../UniXNUBuild/backups/y700-4k-kernel-r40-profile/`; the R39 candidate
+backup remains intact. The two kernel hashes differ, so the build is not
+bit-for-bit reproducible across these runs; compare the gate, mapping and
+symbol/patch evidence rather than requiring the same SHA-256.
+
 ## Legacy GPU/SMMU compatibility archive
 
 The R39 final kernel also links

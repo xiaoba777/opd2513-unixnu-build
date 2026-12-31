@@ -114,6 +114,17 @@ was 145,883,136 B, SHA-256
 with `mapping_complete=true` and 10/10 IOSurface redirects to
 `com.apple.iokit.IOSurface`.
 
+The tracked profile builder was exercised on the Mac mini at commit `7c05fbe`.
+It rebuilt a 145,883,136 B kernel with SHA-256
+`60633425a6650f50f05a8b697c8ba54893e1cb1ae7aa64eb604e387716202b43`; the gate
+still resolved 464/464 with 0 allowlisted, `mapping_complete=true`, all 10
+generated IOSurface adapters resolved to `com.apple.iokit.IOSurface`, and the
+expected symbols and device patches were present. The hash differs from the
+R39 candidate, so do not require bitwise identity between builds; compare the
+gate, prelink mapping and symbol/patch evidence. The R40 rebuild is preserved
+under `y700-4k-kernel-r40-profile` in the host backups and the local
+`turnipmetal-opd/artifacts/` evidence.
+
 The compatibility archive's 17 old C2/NativeMetal hooks are inactive: OPD
 thermal leveling sees no GPU temperature, and the Y700 GPU heat input
 (`gHeatMilliC`) is still unwired. Do not treat this kernel candidate as a
