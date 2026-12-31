@@ -24,6 +24,7 @@ Local OPD C2 changes (not upstream):
   GpuPlatform.h
   311fda0f5b54da1d9947fa99d65931ad77dd83f831b36bd0efbea304e0e30e0e.
 - tests/kernel/surface-snapshot.cpp, tests/run-kernel-host.sh,
+  tests/kernel/display-provider.cpp, opd/TurnipMetalDisplayProvider.cpp,
   package/turnipmetal/TurnipMetalDisplay.h, tests/TurnipMetalDisplayTest.cpp
   and README.md are OPD additions, not upstream files.
 The SHA-256 section below covers the current upstream files after these

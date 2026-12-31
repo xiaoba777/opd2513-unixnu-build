@@ -35,8 +35,8 @@ variant is built by temporarily removing its `-DICELAND_VM16K=1` flag.
 
 ## Slice 2: display surface-fence provider
 
-`TurnipMetalDisplay.h` is the C ABI shared by the display and the KMD's future
-display provider. A frame snapshots its surfaces once into opaque tokens; later
+`TurnipMetalDisplay.h` is the C ABI shared by the display and the KMD display
+provider in `opd/`. A frame snapshots its surfaces once into opaque tokens; later
 polls check only those captured writes and never sleep or re-snapshot. The core
 adds the non-blocking `GpuSurfaceWait` API in `kernel/GpuDevice.h`,
 `GpuResidency.cpp` and `GpuPlatform.h`, covered by
@@ -46,14 +46,30 @@ adds the non-blocking `GpuSurfaceWait` API in `kernel/GpuDevice.h`,
 keeps the existing NativeMetal fence path for `gpu-metal=1` and the default.
 With mode 2 it registers no old display wake or watch; a missing provider,
 unknown surface, lost GPU or contended lock holds the previous frame and arms
-the 200 us poll timer. The KMD-side `turnipmetal_display_provider()` is the
-next handoff and is not in `libTurnipMetal.a` yet, so mode 2 currently holds
-scanout on existing images.
+the 200 us poll timer. The KMD-side `turnipmetal_display_provider()` now lives
+in `opd/TurnipMetalDisplayProvider.cpp` (Slice 3) and is compiled into the
+host-only archive; it is not linked into a bootable image yet, so mode 2 still
+has no provider on existing images.
 
 Host coverage for the frame ABI is `tests/TurnipMetalDisplayTest.cpp` (also
 run by `scripts/test-gpu-policy.sh`); the display object and its vtable/PAC
 checks compile with the existing display build recipe.
 
+## Slice 3: KMD display provider (host-only)
+
+The provider wraps `GpuStarted()` and the core snapshot API. Snapshot returns
+Complete for a surface with no pending write; a pending surface stores its
+retained `GpuSurfaceWait` in a fixed 16-slot lock-free token table and returns
+Pending. Poll checks only that captured wait, and release frees the token. A
+full token table or contended device lock returns Busy, an unregistered surface
+Unknown; the display's latch policy holds the frame for any non-Busy failure
+until the request changes or is cancelled.
+
+Host tests: `tests/kernel/display-provider.cpp` drives the real provider over
+the fake GPU; `package/turnipmetal/tests/run-kernel-host.sh` builds and runs it.
+The compile-only archive includes the provider, but no bootable image links it
+yet.
+
 The archive produced by this gate is not device-tested and is not sufficient
-for a bootable image: the GpuRings/GpuWalker/GpuPower hardware adapter and the
-KMD-side display provider are later slices.
+for a bootable image: the GpuRings/GpuWalker/GpuPower hardware adapter and boot
+integration are later slices.

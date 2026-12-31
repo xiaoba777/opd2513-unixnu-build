@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Compile the vendored TurnipMetal kernel core for the OPD2513 4 KiB XNU.
+"""Compile the vendored TurnipMetal kernel core and display provider for OPD2513's 4 KiB XNU.
 
-Slice 1 of C2 is compile-only: this produces build/turnipmetal/libTurnipMetal.a
-from package/turnipmetal's vendored sources using the compile arguments of an
-OPD XNU 4 KiB kernel build. It does not link the archive into XNU, create a
-bootable image or publish a GPU service. The existing 16 KiB NativeMetal image
-is left untouched.
+The C2 host gate is compile-only: this produces build/turnipmetal/libTurnipMetal.a
+from package/turnipmetal's vendored sources and OPD display provider using the
+compile arguments of an OPD XNU 4 KiB kernel build. It does not link the archive
+into XNU, create a bootable image or publish a GPU service. The existing 16 KiB
+NativeMetal image is left untouched.
 
 Usage:
     python3 package/build-iceland-turnipmetal.py --tree "$TREE" --device "$DEVICE" --compile-only
@@ -60,9 +60,14 @@ def main():
     package = device / 'package/turnipmetal'
     gpu_abi = package / 'gpu_abi.h'
     kernel_dir = package / 'kernel'
+    display_header = package / 'TurnipMetalDisplay.h'
+    opd_dir = package / 'opd'
     require(package.is_dir(), f'missing {package}')
     require(gpu_abi.is_file(), f'missing {gpu_abi}')
     require(kernel_dir.is_dir(), f'missing {kernel_dir}')
+    require(display_header.is_file(), f'missing {display_header}')
+    require((opd_dir / 'TurnipMetalDisplayProvider.cpp').is_file(),
+            f'missing {opd_dir}/TurnipMetalDisplayProvider.cpp')
     require(bool(re.search(r'\bGpuAbiVersion\s*=\s*2\b', gpu_abi.read_text())),
             'gpu_abi.h is not GpuAbiVersion 2')
     require((package / 'UPSTREAM').is_file(), 'missing package/turnipmetal/UPSTREAM')
@@ -95,6 +100,8 @@ def main():
     (src / 'kernel').mkdir(parents=True)
     shutil.copytree(kernel_dir, src / 'kernel', dirs_exist_ok=True)
     shutil.copy2(gpu_abi, src / 'gpu_abi.h')
+    shutil.copy2(display_header, src / 'TurnipMetalDisplay.h')
+    shutil.copytree(opd_dir, src / 'opd', dirs_exist_ok=True)
     bridge_c_src.unlink(missing_ok=True)
     archive.unlink(missing_ok=True)
     objs_dir.mkdir(parents=True, exist_ok=True)
@@ -171,8 +178,10 @@ def main():
     objects = []
 
     cpp_sources = sorted((src / 'kernel').glob('*.cpp'))
+    opd_sources = sorted((src / 'opd').glob('*.cpp'))
     c_sources = sorted((src / 'kernel/ArmSmmu4K').glob('*.c'))
     require(cpp_sources, 'no TurnipMetal core C++ sources found')
+    require(opd_sources, 'no TurnipMetal display provider C++ sources found')
     require(c_sources, 'no ArmSmmu4K C sources found')
 
     for source in cpp_sources:
@@ -182,6 +191,10 @@ def main():
     for source in c_sources:
         dst = objs_dir / (source.stem + '.o')
         compile_c(source, dst)
+        objects.append(dst)
+    for source in opd_sources:
+        dst = objs_dir / (source.stem + '.o')
+        compile_cpp(source, dst)
         objects.append(dst)
     if bridge_c_src.is_file() and bridge_c_src.stat().st_size:
         bridge_obj = objs_dir / 'c_ptrauth_bridges_turnipmetal.o'
@@ -203,7 +216,7 @@ def main():
 
     report = {
         'schema_version': 1,
-        'slice': 'c2-slice1-compile-only',
+        'slice': 'c2-compile-only',
         'tree': str(tree),
         'device': str(device),
         'xnu_compile_record': RECORD_REL,

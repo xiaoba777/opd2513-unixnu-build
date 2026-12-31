@@ -32,6 +32,8 @@ done
 for source in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp tests/kernel/HostSched.cpp; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" -c "$source" -o "$tempdir/obj/$(basename "$source" .cpp).o"
 done
+# The display provider links only into the test that supplies the GpuStarted() stub.
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/TurnipMetalDisplayProvider.cpp -o "$tempdir/provider.o"
 
 for test in gpu-device sparse-memory surface-snapshot; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
@@ -39,6 +41,10 @@ for test in gpu-device sparse-memory surface-snapshot; do
     ASAN_OPTIONS=detect_leaks=0 "$tempdir/$test"
     echo "ok   $test"
 done
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/display-provider.cpp "$tempdir/obj/"*.o "$tempdir/provider.o" \
+    -pthread -o "$tempdir/display-provider"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/display-provider"
+echo "ok   display-provider"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
