@@ -128,8 +128,8 @@ and the 4K XNU link are still to be built.
 
 ## Slice 3e-2: GpuIb ring words and NativeAdrenoRing bridge (host-only)
 
-`A840GpuRing.h/.cpp` encodes each `GpuIb` as a `CP_INDIRECT_BUFFER` packet, or a
-single `CP_NOP` for a no-IB probe. The PM4 type-7 headers include the two parity
+`A840GpuRing.h/.cpp` encodes each `GpuIb` as a `CP_INDIRECT_BUFFER` packet, or an
+empty `CP_NOP` for a no-IB probe (the same header as OPD's old recovery path). The PM4 type-7 headers include the two parity
 bits the AdrenoPM4 kit requires, and the host assertions pin its known test
 vectors. Zero-length, over-size, unknown-flag and unaligned IBs are rejected as
 `GpuDevice` rejects them. With one physical ring and no CP preemption, separate
@@ -137,11 +137,15 @@ command buffers need no inter-IB BR/BV barrier; `GpuIbBegins` is only validated.
 
 `A840GpuRingSubmit` is the bridge from those words to `A840RingDeviceOps`, the
 word-level view of OPD's `NativeAdrenoRing` (`useContext`, `submitFramed`,
-`fenceValue`, `kick`). It calls `useContext` for non-empty IB lists, maps
+`fenceValue`, `requestContextReset`, `kick`). The constructor requests one
+context reset because `attach` and CP init do not set `reset_pending_`; it then
+calls `useContext` for non-empty IB lists, maps
 `kIOReturnNoResources` to `kIOReturnBusy`, reads the completion fence without
-blocking and keeps the newest value, and calls `kick` only while work is
-outstanding. `reset(completed)` resynchronises the cached fences after a ring
-restart. The board still has to bind the callbacks to `gRing`, keep this object
+blocking and keeps the newest value. `look()` is a no-op because
+`GpuScheduler::complete()` can run from the fence interrupt; `kick()` is the
+explicit write-pointer retry for a thread-context stall path only.
+`reset(completed)` drops the cached completion after a ring restart. The board
+still has to bind the callbacks to `gRing`, keep this object
 off the kernel stack (its command buffer is 4 KiB), and call `reset` together
 with `A840GpuRings::restart()` after a CP/ring reset.
 

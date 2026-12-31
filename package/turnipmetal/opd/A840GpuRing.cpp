@@ -10,7 +10,7 @@ IOReturn EncodeGpuIbs(const GpuIb *ibs, unsigned count, uint32_t *words, size_t 
     *wordCount = 0;
     if (count > GpuMaxIbs || (count && !ibs) || !words)
         return kIOReturnBadArgument;
-    const size_t needed = count ? size_t(count) * 4u : 2u;
+    const size_t needed = count ? size_t(count) * 4u : 1u;
     if (capacity < needed)
         return kIOReturnBadArgument;
     for (unsigned i = 0; i < count; ++i) {
@@ -22,7 +22,6 @@ IOReturn EncodeGpuIbs(const GpuIb *ibs, unsigned count, uint32_t *words, size_t 
     size_t at = 0;
     if (!count) {
         words[at++] = kCpNopHeader;
-        words[at++] = 0;
     } else {
         for (unsigned i = 0; i < count; ++i) {
             words[at++] = kCpIndirectBufferHeader;
@@ -35,7 +34,11 @@ IOReturn EncodeGpuIbs(const GpuIb *ibs, unsigned count, uint32_t *words, size_t 
     return kIOReturnSuccess;
 }
 
-A840GpuRingSubmit::A840GpuRingSubmit(const A840RingDeviceOps &ops) : ops_(ops) {}
+A840GpuRingSubmit::A840GpuRingSubmit(const A840RingDeviceOps &ops) : ops_(ops)
+{
+    if (ops_.requestContextReset)
+        ops_.requestContextReset(ops_.context);
+}
 
 IOReturn A840GpuRingSubmit::submit(uint32_t gpuContext, const GpuIb *ibs, unsigned count, uint32_t *sequence)
 {
@@ -55,7 +58,6 @@ IOReturn A840GpuRingSubmit::submit(uint32_t gpuContext, const GpuIb *ibs, unsign
         return kIOReturnBusy;
     if (status)
         return status;
-    __atomic_store_n(&lastIssued_, issued, __ATOMIC_RELEASE);
     if (sequence)
         *sequence = issued;
     return kIOReturnSuccess;
@@ -79,18 +81,17 @@ uint32_t A840GpuRingSubmit::completed() const
 
 void A840GpuRingSubmit::look() const
 {
-    if (!ops_.kick)
-        return;
-    const uint32_t issued = __atomic_load_n(&lastIssued_, __ATOMIC_ACQUIRE);
-    const uint32_t done = __atomic_load_n(&lastCompleted_, __ATOMIC_ACQUIRE);
-    if (issued != done)
-        (void)ops_.kick(ops_.context);
+    /* GpuScheduler::complete() can run from the fence interrupt; no MMIO here. */
+}
+
+IOReturn A840GpuRingSubmit::kick()
+{
+    return ops_.kick ? ops_.kick(ops_.context) : kIOReturnUnsupported;
 }
 
 void A840GpuRingSubmit::reset(uint32_t completed)
 {
     __atomic_store_n(&lastCompleted_, completed, __ATOMIC_RELEASE);
-    __atomic_store_n(&lastIssued_, completed, __ATOMIC_RELEASE);
 }
 
 A840RingOps A840GpuRingSubmit::ringOps()

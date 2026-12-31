@@ -14,7 +14,7 @@ int failures;
 #define CHECK(x) do { if (!(x)) { std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
 
 struct FakeRing {
-    unsigned useContextCalls = 0, submitCalls = 0, fenceCalls = 0, kickCalls = 0;
+    unsigned useContextCalls = 0, submitCalls = 0, fenceCalls = 0, kickCalls = 0, resetContextCalls = 0;
     uint32_t lastContext = 0, nextSeq = 10, fence = 0;
     IOReturn submitStatus = kIOReturnSuccess, fenceStatus = kIOReturnSuccess;
     uint32_t words[RingMaxWords]{};
@@ -61,6 +61,11 @@ IOReturn fakeKick(void *context)
     return kIOReturnSuccess;
 }
 
+void fakeRequestContextReset(void *context)
+{
+    ++static_cast<FakeRing *>(context)->resetContextCalls;
+}
+
 A840RingDeviceOps deviceOps(FakeRing &fake)
 {
     A840RingDeviceOps ops{};
@@ -68,6 +73,7 @@ A840RingDeviceOps deviceOps(FakeRing &fake)
     ops.useContext = fakeUseContext;
     ops.submitFramed = fakeSubmitFramed;
     ops.fenceValue = fakeFenceValue;
+    ops.requestContextReset = fakeRequestContextReset;
     ops.kick = fakeKick;
     return ops;
 }
@@ -81,8 +87,8 @@ void encoding()
     CHECK(count == 4);
     CHECK(words[0] == kCpIndirectBufferHeader && kCpIndirectBufferHeader == 0x70bf8003u);
     CHECK(words[1] == 0x34567890u && words[2] == 0x12u && words[3] == 7u);
-    CHECK(EncodeGpuIbs(nullptr, 0, words, 2, &count) == kIOReturnSuccess);
-    CHECK(count == 2 && words[0] == kCpNopHeader && words[0] == 0x70100001u && words[1] == 0);
+    CHECK(EncodeGpuIbs(nullptr, 0, words, 1, &count) == kIOReturnSuccess);
+    CHECK(count == 1 && words[0] == kCpNopHeader && words[0] == 0x70108000u);
     const GpuIb two[2] = {one, {0x20000000ull, 4u, 0u}};
     CHECK(EncodeGpuIbs(two, 2, words, 8, &count) == kIOReturnSuccess);
     CHECK(count == 8 && words[4] == kCpIndirectBufferHeader && words[5] == 0x20000000u &&
@@ -116,6 +122,7 @@ void bridge()
     A840GpuRingSubmit submit(deviceOps(fake));
     A840RingOps ops = submit.ringOps();
     CHECK(ops.context == &submit && ops.submit && ops.completed && ops.look);
+    CHECK(fake.resetContextCalls == 1);
 
     const GpuIb ib{0x1234567890ull, 7u, uint32_t(GpuIbBegins)};
     uint32_t sequence = 0;
@@ -124,7 +131,7 @@ void bridge()
     CHECK(fake.submitCalls == 1 && fake.wordCount == 4 && fake.words[0] == kCpIndirectBufferHeader);
     CHECK(ops.submit(ops.context, 9, nullptr, 0, &sequence) == kIOReturnSuccess);
     CHECK(sequence == 11 && fake.useContextCalls == 1 && fake.submitCalls == 2);
-    CHECK(fake.wordCount == 2 && fake.words[0] == kCpNopHeader && fake.words[1] == 0);
+    CHECK(fake.wordCount == 1 && fake.words[0] == kCpNopHeader);
 
     fake.submitStatus = kIOReturnNoResources;
     sequence = 123;
@@ -156,16 +163,10 @@ void bridge()
 
     fake.kickCalls = 0;
     submit.reset(5);
-    submit.look();
+    ops.look(ops.context);
     CHECK(fake.kickCalls == 0);
-    fake.nextSeq = 10;
-    CHECK(submit.submit(7, &ib, 1, &sequence) == kIOReturnSuccess && sequence == 10);
-    submit.look();
-    CHECK(fake.kickCalls == 1);
-    fake.fence = 10;
-    CHECK(submit.completed() == 10);
-    submit.look();
-    CHECK(fake.kickCalls == 1);
+    CHECK(submit.kick() == kIOReturnSuccess && fake.kickCalls == 1);
+    CHECK(fake.resetContextCalls == 1);
 
     FakeRing noSubmitRing;
     A840RingDeviceOps missing = deviceOps(noSubmitRing);
@@ -179,6 +180,7 @@ void bridge()
     CHECK(bare.submit(7, &ib, 1, &sequence) == kIOReturnUnsupported);
     CHECK(bare.completed() == 0);
     bare.look();
+    CHECK(bare.kick() == kIOReturnUnsupported);
     CHECK(bare.submit(7, nullptr, 0, &sequence) == kIOReturnUnsupported);
 }
 

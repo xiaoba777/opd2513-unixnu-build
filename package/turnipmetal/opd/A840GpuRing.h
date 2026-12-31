@@ -30,7 +30,7 @@ constexpr uint32_t Type7Header(uint32_t opcode, uint32_t payloadWords)
 inline constexpr uint32_t kCpIndirectBufferOpcode = 0x3fu;
 inline constexpr uint32_t kCpIndirectBufferWords = 3u;
 inline constexpr uint32_t kCpNopOpcode = 0x10u;
-inline constexpr uint32_t kCpNopWords = 1u;
+inline constexpr uint32_t kCpNopWords = 0u;
 inline constexpr uint32_t kMaxIbDwords = 0xfffffu;   /* CP_INDIRECT_BUFFER IB_SIZE, bits 0..19 */
 inline constexpr size_t RingMaxWords = GpuMaxIbs * 4u;
 inline constexpr uint32_t kCpIndirectBufferHeader = Type7Header(kCpIndirectBufferOpcode, kCpIndirectBufferWords);
@@ -39,9 +39,9 @@ static_assert(Type7Header(0x26u, 0u) == 0x70268000u, "AdrenoPM4 test vector");
 static_assert(Type7Header(0x10u, 1u) == 0x70100001u, "AdrenoPM4 test vector");
 static_assert(Type7Header(0x3du, 3u) == 0x703d8003u, "AdrenoPM4 test vector");
 static_assert(kCpIndirectBufferHeader == 0x70bf8003u, "CP_INDIRECT_BUFFER {3}");
-static_assert(kCpNopHeader == 0x70100001u, "CP_NOP {1}");
+static_assert(kCpNopHeader == 0x70108000u, "CP_NOP {0}, the old OPD recovery path's header");
 
-// Encodes GpuIb[] as CP_INDIRECT_BUFFER packets, or one CP_NOP when count is zero.
+// Encodes GpuIb[] as CP_INDIRECT_BUFFER packets, or one empty CP_NOP when count is zero.
 // GpuIbBegins needs no inter-IB barrier here: this A840 mode has one physical ring and no
 // CP preemption (Y700's NativeAdrenoRing::between() also emits nothing without a switch
 // record). Invalid input leaves the output untouched and *wordCount zero.
@@ -51,13 +51,16 @@ IOReturn EncodeGpuIbs(const GpuIb *ibs, unsigned count, uint32_t *words, size_t 
 //   useContext  -> NativeAdrenoRing::useContext (only when count != 0)
 //   submitFramed-> NativeAdrenoRing::submitFramed(words, count, &sequence)
 //   fenceValue  -> NativeAdrenoRing::fenceValue (raw completion fence, never blocking)
-//   kick        -> NativeAdrenoRing::kick (optional retry; look() only calls it while work
-//                  is outstanding)
+//   requestContextReset -> NativeAdrenoRing::requestContextReset (called once by the
+//                  bridge's constructor: attach/CP init do not set reset_pending_)
+//   kick        -> NativeAdrenoRing::kick (optional retry; the board calls kick() only
+//                  from a thread-context stall path)
 struct A840RingDeviceOps {
     void *context = nullptr;
     void (*useContext)(void *context, uint32_t gpuContext) = nullptr;
     IOReturn (*submitFramed)(void *context, const uint32_t *words, size_t count, uint32_t *sequence) = nullptr;
     IOReturn (*fenceValue)(void *context, uint32_t *value) = nullptr;
+    void (*requestContextReset)(void *context) = nullptr;
     IOReturn (*kick)(void *context) = nullptr;
 };
 
@@ -76,11 +79,15 @@ public:
     // Reads the raw completion fence without blocking and keeps the newest value seen.
     // A failed read returns the last cached value.
     uint32_t completed() const;
-    // Calls kick() only while the submission fence is ahead of the cached completion.
+    // A GpuRings::look implementation must not touch registers: GpuScheduler::complete()
+    // can run from the fence interrupt. The bridge's look callback is a no-op.
     void look() const;
-    // After NativeAdrenoRing was restarted at `completed`: drops the cached fences and
-    // makes look() agree with the restarted ring. Call while the ring is quiescent; the
-    // board also calls A840GpuRings::restart() to drop queued lanes.
+    // Wall-clock retry of the ring write pointer for the board's thread-context stall
+    // path only; never call this from look(), an interrupt or complete().
+    IOReturn kick();
+    // After NativeAdrenoRing was restarted at `completed`: drops the cached completion.
+    // Call while the ring is quiescent; the board also calls A840GpuRings::restart() to
+    // drop queued lanes. NativeAdrenoRing::restart sets its own context reset.
     void reset(uint32_t completed);
 
     // The callbacks for A840GpuRings. They keep a pointer to this object.
@@ -93,7 +100,6 @@ private:
 
     A840RingDeviceOps ops_{};
     mutable uint32_t lastCompleted_ = 0;
-    uint32_t lastIssued_ = 0;
     uint32_t words_[RingMaxWords]{};
 };
 
