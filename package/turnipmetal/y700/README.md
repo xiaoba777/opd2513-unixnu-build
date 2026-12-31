@@ -54,9 +54,11 @@ cross-checking.
 
 ## Not imported yet
 
-- Y700's generated `BaldurGpuBoard.h` (GPU/GMU/GPUCC windows, IRQs, SMMU
-  streams, UBWC/CCU and clock/domain ids). The OPD version must be derived from
-  OPD's `live.dts` and the existing A840 board code.
+- Y700's generated `BaldurGpuBoard.h` is replaced in OPD by
+  `../opd/y700/BaldurGpuBoard.h`, generated from live.dts by
+  `../opd/y700/gen_board.py`. The OPD header adds `rsccBytes` for the
+  GMU/RSCC window check; the imported `A840Windows::rscc()` still needs the
+  corresponding OPD adaptation.
 - Y700's generated `Profile.h` (OPP rows, rail/BCM inputs, CLX limits). OPD
   needs its own profile from OPD's GPU OPPs, command DB and catalog. OPD's
   GPU/GMU OPP rows are now generated from `live.dts` by `../opd/y700/gen_opp.py`
@@ -73,8 +75,9 @@ cross-checking.
 ## Current state
 
 The imported tree is not yet compiled against the OPD 4 KiB XNU. The next
-blockers are the generated OPD board/profile headers, the OPD runtime AOP
-catalog, and the XNU GPU-power support listed in `XNU_DEPS.md`. The old
-hand-written C2 A840 units under `../opd/` are still on the branch but are no
-longer the active hardware layer. Nothing here is linked into an XNU image and
-the tablet has not been touched.
+blockers are the full OPD profile/CLX, the runtime AOP catalog, the
+`A840Windows::rscc`/GMU-window adaptations, and the XNU GPU-power support
+listed in `XNU_DEPS.md`. OPD's board and OPP headers are generated under
+`../opd/y700/`; the old hand-written C2 A840 units under `../opd/` are still on
+the branch but are no longer the active hardware layer. Nothing here is linked
+into an XNU image and the tablet has not been touched.

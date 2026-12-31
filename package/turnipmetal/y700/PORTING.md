@@ -75,28 +75,44 @@ operating limits come from the local A6XX catalog; the Linux `a6xx_catalog.c`
 is GPL-2.0-only and must not be copied into this repo. Generate CLX at build
 time from a local catalog, or otherwise keep those values out of Git.
 
+## OPD GPU board data
+
+`../opd/y700/gen_board.py` reads the OPD live.dts and emits
+`../opd/y700/BaldurGpuBoard.h`: 43 fields and the 25-entry SMMU context IRQ
+array. Windows, IRQs, streams, the ZAP region and the GPU node chip/UBWC fields
+come from live.dts. The active GPU slice count (3, fuse mask 0x7, runtime chip
+0x44050a31), GMEM/CCU (A840 Mesa data), GMU chip id, UBWC 6.0 HBB 16 and SMMU
+IDR values follow OPD evidence and the imported `A830Regs.h` SM8750 constants;
+the SMMU IDR2 (0x5511: 48-bit UBS, 36-bit IAS) and the context IRQ list match
+OPD. The board header compiled host-side with the Y700 `A840Windows`,
+`A840CxProbe` and `A840GmuProbe` static assertions.
+
+Two OPD adaptations remain in the imported code:
+
+- `A840Windows::rscc()` uses `gmuBase` as the RSCC upper bound. On OPD,
+  `gmuBase` is 0x3d37000 while the RSCC window is 0x3d50000-0x3d60000, so the
+  check must use the `rsccBytes` field added to the generated header instead.
+  The GMU register access already uses `gpuBase + 4*dw`; no register address
+  changes are needed for the GMU node base.
+- The ACTLR evidence was clarified by the imported `A830Regs.h`:
+  `A830_SMMU_ACTLR_DEFAULT` is 0x303 and `A830_SMMU_ACTLR_DT` is 0x32b, with
+  a note that writing the DT value and requiring exact readback fails. The old
+  OPD direct-write readback showed 0x301 after 0x303; use the driver default
+  0x303 with the Y700 SMMU kit and check the readback on OPD hardware.
+
 ## Still open
 
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
-  resolves the IRQ and window data above, but the SMMU
-  `stream_groups`/`context_banks`/`va_bits`/`ipa_bits`, the GPU ACTLR value
-  and the exact GMU/RSCC window convention have not been confirmed against
-  OPD.
-- The Y700 `A840Windows` layout assumes its own `gmuBase` ordering
-  (RSCC below the GMU base). OPD's GMU node starts at 0x03d37000 and its
-  RSCC at 0x03d50000; the Y700 assumptions need an OPD adaptation, not a
-  copied board header.
-- Y700 requires CB ACTLR 0x303. The old OPD GPU boot log reads back 0x301
-  after writing 0x303, while OPD's live tree lists `qcom,actlr` value 0x32b
-  for the GPU stream IDs. This needs hardware confirmation before a 4K image
-  is enabled.
+  resolves the IRQ and window data above and the OPD IDR2/IRQ-list match gives
+  confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU
+  ACTLR readback still need direct OPD confirmation.
 - Y700's `A840Profile` also contains CLX limits from the local A6XX catalog.
   OPD needs that generated `kClx` input; it is not committed here. The full
   OPD `Profile.h` wrapper and the runtime AOP catalog are not built yet.
-- `BaldurGpuBoard.h` is still not generated for OPD. The GPU/GMU/GPUCC window
-  and IRQ values above are extracted, but the board header also needs the
-  SMMU geometry and UBWC/CCU values, and the GMU/RSCC window assumption must
-  first be adapted as noted above.
+- The imported `A840Windows::rscc()` check still needs the OPD
+  `rsccBase + rsccBytes` adaptation; the generated board header supplies the
+  field. The full A840 sources need the OPD 4K XNU headers/IOKit include set
+  (the board/static-assert headers compile host-side already).
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
   Y700 GPU platform, so `XNU_DEPS.md` lists the XNU RPMh/QMP/shared-word
   dependencies to port; the exact minimal set is not verified yet.
