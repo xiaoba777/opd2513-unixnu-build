@@ -402,6 +402,62 @@ failing IOGPU's trusted-bundle check, while OPD2513's 16K NativeMetal boot with
 this flag loads the addon and WindowServer; the difference still needs a device
 check. The tablet has not been touched.
 
+## GPU firmware loader
+
+The Y700 firmware helper is adapted for OPD in
+`package/turnipmetal/opd/y700/firmware/`:
+
+- `adreno-firmware.cpp` matches the static `BaldurGpu` IOKit service, reads
+  `/Library/Firmware/Adreno840/gen80200_{gmu.bin,sqe.fw,aqe.fw,zap.mbn}`,
+  checks each file's pinned length and sets the `AdrenoFirmware` property. It
+  logs the delivery result and `BaldurGpuStage`; it does not run the Y700
+  probes. The KMD's `VendorFirmware.cpp` checks the four pinned lengths and
+  SHA-256 digests before retaining the images.
+- `org.unixnu.adreno-firmware.plist` runs it once at boot from
+  `/Library/PrivilegedHelperTools/adreno-firmware` and writes
+  `/private/var/log/opd2513-adreno-firmware.log`.
+
+`scripts/build-opd2513-runtime.py` accepts `OPD_GPU_FIRMWARE_DIR` in addition
+to the TurnipMetal variables. It parses the directory, model and four files
+from the OPD `StockFirmware.h`, checks the supplied files' lengths and
+digests, compiles the helper for arm64e macOS 15.0, signs it with 4 KiB pages
+and identifier `org.unixnu.adreno-firmware`, stages the helper, the four
+images and the launchd plist, and appends the helper's CDHash to the owner
+trust cache. The runtime writes `opd2513-gpu-firmware.json` with the verified
+contract and the built helper's CDHash. The path requires a generated
+GPU/boot-shims addon and a 4 KiB runtime; the four firmware bytes are not in
+Git, so the final image builder must set this variable.
+
+Host validation with the real `inputs/gpu-fw` files on the Mac mini
+(2026-12-31):
+
+- all four files matched their OPD lengths (112,570 / 121,172 / 25,880 /
+  12,088 bytes) and SHA-256 values;
+- the helper is 70,928 B, arm64e, 4 KiB pages, CDHash
+  `4501acfd9644791480c19fa5753266c4c0cb4b07`. The helper CDHash is
+  build-specific and is recorded by the runtime, not hard-coded in the image;
+- adding the helper, four images and plist to the 369-entry, 11,952,448 B
+  runtime addon produced 375 entries / 12,104,936 B; the trust cache became
+  6 modules / 18,815 CDHashes / 451,804 B;
+- a subsequent TurnipMetal pass removed the 314 NativeMetal entries, kept the
+  six new GPU-loader entries and the 55 unrelated entries, and produced the
+  66-entry, 13,644,632 B addon; the final trust cache is 7 modules /
+  18,817 CDHashes / 451,880 B and contains the helper plus both TurnipMetal
+  CDHashes. Both addons were read back with the upstream
+  `scripts/addon-add-dir.py` reader.
+
+The test report, helper and combined addon are under
+`turnipmetal-opd/artifacts/y700-gpu-firmware-addon/`; the log is
+`turnipmetal-opd/logs/y700-gpu-firmware-loader-test.log`. The host tests now
+compile/sign the helper and reject bad firmware metadata; the full
+`scripts/test-gpu-policy.sh` suite passes with `PreemptA840Test` skipped for
+the missing upstream checkout (log:
+`turnipmetal-opd/logs/y700-gpu-firmware-host-tests.log`). The Y700 compile/link
+gates also pass: 46 source objects / 3,916,176 B; 882,132 B combined; 16
+allowlisted, 0 unexpected/stale; no XNU link. No device boot has run: `BaldurGpu` service
+registration, the root IORegistry property set, launchd execution from Data
+and the platform's firmware preparation still need device validation.
+
 ## Still open
 
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
@@ -417,15 +473,14 @@ check. The tablet has not been touched.
   not prove the built kernel's page size.
 - The runtime AOP catalog code compiles in the Y700 gate, the boot profile
   sets `baldur-gpu-db=1`, and the included `BaldurGpu::prepare` calls
-  `A840Catalog::load()`. That path still needs the boot service to be started
-  and firmware to be delivered before it runs in a booted image.
+  `A840Catalog::load()`. The runtime wrapper can now stage the firmware helper
+  and images (above); the service and delivery still need a device boot.
 - The first link pair (15 selected core + 46 Y700 objects) passes the
   relocatable gate, but the final XNU image link has not been attempted. The
   16 allowlisted dependencies, the rest of the XNU archives, the Y700 display
-  archive (built with `--y700-gpu`) and the Y700 firmware loader must join it.
-  The link gate must
-  remain clean and its allowlist must be trimmed to empty as dependencies are
-  supplied.
+  archive (built with `--y700-gpu`) and the staged GPU firmware helper must
+  join it. The link gate must remain clean and its allowlist must be trimmed
+  to empty as dependencies are supplied.
 - The addon-probe device patch is in the board series and dry-run applies to
   the current 4K `kern_exec.c`, but no 4K XNU image has been rebuilt with it.
   The final builder must apply the device series so that
@@ -444,10 +499,10 @@ check. The tablet has not been touched.
   exports `baldur_gpu_probe()`. The display gate now has an opt-in
   `--y700-gpu` mode that selects `baldur_gpu_probe` and writes its own archive;
   the default display archive still calls the old C2 probe. The final Y700
-  image builder must use the Y700 display archive and link the Y700 archive,
-  and the Y700 userspace firmware loader that sends `AdrenoFirmware` to the
-  `BaldurGpu` service is still missing; without that loader the service is
-  never started and the publish handoff is unreachable on the tablet.
+  image builder must use the Y700 display archive and link the Y700 archive.
+  The OPD-adapted firmware helper is staged by the runtime wrapper when
+  `OPD_GPU_FIRMWARE_DIR` is set; the final builder must set that variable and
+  verify delivery on the tablet.
 - The external TurnipMetal plugin bundle (Turnip, metal2vulkan and the Metal
   front end) is staged by the runtime wrapper when `OPD_TURNIPMETAL_BUNDLE` is
   set, as above, but the bundle itself is still not vendored here and the
@@ -459,10 +514,11 @@ check. The tablet has not been touched.
   3040x1904@165 panel; these values need OPD underrun validation or scaling.
   The GPU heat input (`gHeatMilliC` from the BaldurCpu equivalent) is not wired,
   so `baldur-gpu-top` stays off in the first profile.
-- The current `payload.img` is 200 MiB (`size_mib = 200`). The staged
-  TurnipMetal addon is 1,539,696 B (1.47 MiB) larger than the 4K NativeMetal
-  addon. The final builder must check the packed payload and keep any
-  `size_mib` increase within OPD2513P's 224 MiB trailer limit.
+- The current `payload.img` is 200 MiB (`size_mib = 200`). In the staging
+  test, TurnipMetal plus the GPU firmware helper took the addon from
+  11,952,448 B to 13,644,632 B, a 1,692,184 B (1.61 MiB) increase. The final
+  builder must check the packed payload and keep any `size_mib` increase
+  within OPD2513P's 224 MiB trailer limit.
 - The GPU boot-argument profile in `../opd/y700/BOOT_ARGS.md` is validated by
   the compile gate but is not applied to a 4K image or `boot_a` yet. The final
   image builder must add it, keep `gpu-addon=1` and `gpu-bundle-system=1`, and

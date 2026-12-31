@@ -29,7 +29,7 @@ gpu-metal=2 gpu-addon=1 gpu-bundle-system=1 baldur-gpu-platform=12 baldur-gpu-db
 | Argument | What it does | Why in this profile |
 | --- | --- | --- |
 | `gpu-metal=2` | `NativeLegacyDisplay` selects the OPD TurnipMetal surface-fence provider. Mode 1 or the default keeps the old NativeMetal path. | The TurnipMetal route needs the fixed provider; the old C2 command line's `gpu-metal=1` must be removed rather than kept. |
-| `gpu-addon=1` | Installs the boot payload's GPU addon under `/Library/GPUBundles` and enables its owner shader-cache view. | The first Y700 image delivers `GPUBundles/TurnipMetal.bundle` through this addon; without it the plugin has no source. The final builder must generate the addon and stage the bundle into it. OPD2513's 16 KiB NativeMetal boot uses the same flag. |
+| `gpu-addon=1` | Installs the boot payload's GPU addon under `/Library/GPUBundles` and enables its owner shader-cache view. | The first Y700 image delivers `GPUBundles/TurnipMetal.bundle` and the GPU firmware helper/images through this addon; without it neither the plugin nor the firmware loader is installed. The final builder must generate the addon and stage both. OPD2513's 16 KiB NativeMetal boot uses the same flag. |
 | `gpu-bundle-system=1` | Shows the addon bundles as a read-only union over `/System/Library/Extensions` and covers `/Library/GPUBundles` with an empty directory. | `libsystem_sandbox` allows code mapping only from `/System/Library/Extensions` for WebKit's GPU process and replayd. The 16 KiB boot log records the union and reaches WindowServer with NativeMetal; the TurnipMetal plugin and compiler through this view still need device validation. |
 | `baldur-gpu-platform=12` | Runs the Y700 platform provider through publish. Level 13 adds the probe report; levels 5-9 are refused. | Without it `platformSteps` returns null. Level 12 is the Y700 daily value; level 13 is only for a probe session. |
 | `baldur-gpu-db=1` | `A840Catalog` loads the live OPD AOP command DB (`requested()` requires exactly 1). | OPD's rails/BCMs come from that database; the catalog must load it. |
@@ -129,10 +129,13 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   `baldur_gpu_probe()` and writes its archive to
   `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`; the default
   display build still calls the old C2 GPU probe. The final 4K image builder
-  must use the Y700 display archive, and the Y700 userspace firmware loader
-  that delivers `AdrenoFirmware` to the `BaldurGpu` service is still not in
-  this repository. These boot arguments do not provide the firmware bytes or
-  start the service.
+  must use the Y700 display archive. The OPD-adapted `adreno-firmware` helper
+  and its launchd plist are now in `package/turnipmetal/opd/y700/firmware/`;
+  `scripts/build-opd2513-runtime.py` builds/signs it, verifies and stages the
+  four gen80200 files when `OPD_GPU_FIRMWARE_DIR` is set, and adds its CDHash
+  to trust. These boot arguments do not provide the firmware bytes or start
+  the service; the final builder must set the environment and verify delivery
+  on device.
 - The prebuilt Turnip, metal2vulkan and Metal plugin bundle is still not
   vendored. `scripts/build-opd2513-runtime.py` can stage an external bundle
   when `OPD_TURNIPMETAL_BUNDLE` is set: it checks `gpu_abi=2`,
@@ -151,10 +154,11 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   the 16 KiB NativeMetal boot with the same addon/union flags reached
   WindowServer but does not prove the TurnipMetal compiler path. See
   `../../y700/PORTING.md`.
-- The current `payload.img` is 200 MiB (`size_mib = 200`). The staged
-  TurnipMetal addon is 1,539,696 B (1.47 MiB) larger than the 4K NativeMetal
-  addon. The final builder must check that the packed payload fits; any
-  `size_mib` increase must stay within OPD2513P's 224 MiB trailer limit.
+- The current `payload.img` is 200 MiB (`size_mib = 200`). In the staging
+  test, TurnipMetal plus the GPU firmware helper took the addon from
+  11,952,448 B to 13,644,632 B, a 1,692,184 B (1.61 MiB) increase. The final
+  builder must check that the packed payload fits; any `size_mib` increase
+  must stay within OPD2513P's 224 MiB trailer limit.
 - The current ICC bandwidth constants are Y700 measurements (`kIdleAvgKbps`
   4,728,793 including 3,728,793 display; `kWorkPeakKbps` 5,414,400). OPD's
   3392x2400@144 panel has about 22% more pixels/s than Y700's

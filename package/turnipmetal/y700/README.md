@@ -124,19 +124,21 @@ by default, but `package/build-iceland-legacy-display.py --y700-gpu` now
 compiles it to call `baldur_gpu_probe` and writes its archive to
 `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The final
 Y700 image builder must use that display archive and link this Y700 archive.
-The Y700 userspace firmware loader that delivers `AdrenoFirmware` is not part
-of this repository. The first GPU boot-argument profile and its deferred
-thermal/display options are in `../opd/y700/BOOT_ARGS.md`. The profile now
-includes `gpu-addon=1 gpu-bundle-system=1` and refuses `fb-gpu=1`; the final
-builder still has to apply it. `scripts/build-opd2513-runtime.py` can stage an
-external prebuilt `TurnipMetal.bundle` into the GPU addon and owner trust cache
-when `OPD_TURNIPMETAL_BUNDLE` is set; the final builder must generate an addon
-and set that environment. The device series also contains
+The OPD-adapted firmware helper source and plist are in `../opd/y700/firmware/`
+and `scripts/build-opd2513-runtime.py` builds/signs it with the four verified
+gen80200 images when `OPD_GPU_FIRMWARE_DIR` is set. The first GPU boot-argument
+profile and its deferred thermal/display options are in
+`../opd/y700/BOOT_ARGS.md`; the profile now includes
+`gpu-addon=1 gpu-bundle-system=1` and refuses `fb-gpu=1`, and the final builder
+still has to apply it. The runtime can also stage an external prebuilt
+`TurnipMetal.bundle` into the GPU addon and owner trust cache when
+`OPD_TURNIPMETAL_BUNDLE` is set; the final builder must generate an addon and
+set both environments. The device series also contains
 `iceland-turnipmetal-gpu-addon-probe.patch`, which makes the macOS addon-ready
 probe accept `TurnipMetal.bundle` as well as NativeMetal; it is dry-run applied
 to the current 4K `kern_exec.c` but is not yet built into an image. Device
-validation of the plugin/compiler through the addon union is still pending;
-see `PORTING.md`.
+validation of the firmware helper, plugin and compiler through the addon union
+is still pending; see `PORTING.md`.
 
 OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
 old hand-written C2 A840 units under `../opd/` are still on the branch but are

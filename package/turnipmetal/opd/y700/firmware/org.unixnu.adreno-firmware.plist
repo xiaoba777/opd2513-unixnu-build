@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.unixnu.adreno-firmware</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/PrivilegedHelperTools/adreno-firmware</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/private/var/log/opd2513-adreno-firmware.log</string>
+    <key>StandardErrorPath</key>
+    <string>/private/var/log/opd2513-adreno-firmware.log</string>
+</dict>
+</plist>

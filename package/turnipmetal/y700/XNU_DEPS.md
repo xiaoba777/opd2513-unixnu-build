@@ -144,8 +144,9 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   gate now has an opt-in `--y700-gpu` mode that selects `baldur_gpu_probe` and
   writes its own archive; the default display build still calls the old C2
   entry. The final Y700 image builder must use the Y700 display archive, and
-  the Y700 userland firmware loader is still missing, so the service is not
-  started in a booted image yet.
+  the OPD-adapted firmware helper is now staged by the runtime wrapper when
+  `OPD_GPU_FIRMWARE_DIR` is set. The final builder must set that variable;
+  the service and firmware delivery still need a device boot.
 - The macOS GPU addon code in the 27.3 profile patches declares the addon ready
   only after finding
   `/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist`; a

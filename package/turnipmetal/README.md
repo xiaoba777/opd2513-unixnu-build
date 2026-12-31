@@ -71,10 +71,12 @@ vendored in this repository, but `scripts/build-opd2513-runtime.py` can stage
 an external prebuilt A840 bundle from `OPD_TURNIPMETAL_BUNDLE` into the runtime
 GPU addon and owner trust cache: it validates the metadata, signatures and
 CDHashes, removes the NativeMetal GPU entries, installs
-`GPUBundles/TurnipMetal.bundle` and writes `opd2513-turnipmetal.json`. The final
-4K XNU link, the Y700 userland firmware loader and device validation of the
-TurnipMetal plugin/compiler through the addon are still pending. The device
-series now includes
+`GPUBundles/TurnipMetal.bundle` and writes `opd2513-turnipmetal.json`. The
+runtime can also build/sign the OPD-adapted Y700 `adreno-firmware` helper and
+stage it with the four verified gen80200 images when `OPD_GPU_FIRMWARE_DIR` is
+set, adding the helper CDHash to the owner trust cache. The final 4K XNU link
+and device validation of the firmware service and TurnipMetal plugin/compiler
+through the addon are still pending. The device series now includes
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
 macOS addon-ready probe accept `TurnipMetal.bundle/Contents/Info.plist` as well
 as NativeMetal's; it has been dry-run applied to the current 4K `kern_exec.c`
@@ -343,8 +345,8 @@ be the only selected object referencing `GpuStart`.
 
 The Y700 firmware/platform service (`BaldurGpu.cpp`) is now part of the static
 Y700 archive. It exports `baldur_gpu_probe()`, which registers a `BaldurGpu`
-service when the `baldur-gpu-platform` boot argument is present; the standard
-Y700 firmware loader then delivers `AdrenoFirmware` through IOKit
+service when the `baldur-gpu-platform` boot argument is present; the OPD
+`adreno-firmware` helper then delivers `AdrenoFirmware` through IOKit
 `setProperties`, and the service builds the session, loads the AOP catalog and
 calls `baldurGpuPlatform`. The service's display bridge is not compiled in this
 route, so a weak `baldurGpuDisplayCall` fallback returns false. The current OPD
@@ -354,11 +356,14 @@ boot probe can now be selected for the Y700 route: the display gate's opt-in
 not `_iceland_adreno840_probe`, and writes its archive to
 `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The default
 display archive still calls the old C2 probe. The final Y700 image builder must
-use the Y700 display archive and link the Y700 A840 archive; the Y700 userspace
-firmware loader that delivers `AdrenoFirmware` is not in this repository.
-There is still no host test for the accelerator or the firmware service. The
-device-side behavior (class name/base, sandbox grants and timing against
-IOGraphicsFamily) still needs validation.
+use the Y700 display archive and link the Y700 A840 archive. The firmware
+helper source and launchd plist are now in
+`package/turnipmetal/opd/y700/firmware/`; the runtime wrapper builds, signs and
+stages them with the four verified gen80200 images when
+`OPD_GPU_FIRMWARE_DIR` is set. Host tests compile/sign the helper and verify
+the firmware metadata, but no test or device boot exercises the IOKit
+delivery. The device-side behavior (service registration, firmware delivery,
+sandbox grants and timing against IOGraphicsFamily) still needs validation.
 
 `GpuStart` now enforces that single-owner rule by returning `kIOReturnBusy` on
 a repeated or concurrent start. In the static 4K route the OPD runtime
@@ -367,8 +372,8 @@ accelerator is the sole owner: the Y700 platform's native
 gate now checks the caller statically. The boot bootstrap that supplies
 firmware and invokes the Y700 platform preparation is now in the static
 archive and the display gate has an opt-in Y700 probe mode, but the final image
-builder must select that archive and the userland firmware loader is still
-missing.
+builder must select that archive and stage the firmware helper through
+`OPD_GPU_FIRMWARE_DIR`.
 
 The following paragraph is the previous C2 decision and is superseded by the
 Y700 route at the top of this file (the user later chose the full Y700 GPU

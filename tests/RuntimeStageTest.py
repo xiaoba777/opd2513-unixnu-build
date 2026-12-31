@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Check the generated stage script and critical runtime/kernel invariants without executing system commands."""
+"""Check the generated stage script, runtime staging helpers and critical runtime/kernel invariants."""
 import ast
 from pathlib import Path
 import plistlib
 import runpy
+import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 
@@ -99,6 +101,47 @@ with tempfile.TemporaryDirectory() as td:
     runtime['write_gpu_addon'](Path(td) / 'empty.bin', [])
     assert runtime['read_gpu_addon'](Path(td) / 'empty.bin') == []
 print('TurnipMetal build contract, NativeMetal filter and GPU addon codec checks passed')
+
+# The Y700 GPU firmware helper and its four OPD firmware images.
+firmware = runtime['gpu_firmware_contract'](Path('.'))
+assert firmware['directory'] == 'Adreno840'
+assert firmware['service'] == 'BaldurGpu'
+assert firmware['model'] == 840
+expected_firmware = {
+    'gen80200_gmu.bin': (112570, '7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8'),
+    'gen80200_sqe.fw': (121172, '1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d'),
+    'gen80200_aqe.fw': (25880, 'ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68'),
+    'gen80200_zap.mbn': (12088, '36ed0f27e04909bc961286041ae918fbf9f81e7d88381b6b87a1a3ccf12cb862'),
+}
+assert {
+    entry['name']: (entry['length'], entry['sha256']) for entry in firmware['files']
+} == expected_firmware
+loader_plist = plistlib.loads(
+    Path('package/turnipmetal/opd/y700/firmware/org.unixnu.adreno-firmware.plist').read_bytes()
+)
+assert loader_plist['Label'] == 'org.unixnu.adreno-firmware'
+assert loader_plist['ProgramArguments'] == ['/Library/PrivilegedHelperTools/adreno-firmware']
+assert loader_plist['RunAtLoad'] is True
+assert 'kFirmwareService[] = "BaldurGpu"' in Path(
+    'package/turnipmetal/opd/y700/firmware/adreno-firmware.cpp'
+).read_text(encoding='utf-8')
+with tempfile.TemporaryDirectory() as td:
+    fake_firmware = Path(td) / 'firmware'
+    fake_firmware.mkdir()
+    for entry in firmware['files']:
+        (fake_firmware / entry['name']).write_bytes(b'\x00' * entry['length'])
+    must_reject(runtime['validate_gpu_firmware_files'], fake_firmware, firmware)
+if sys.platform == 'darwin' and shutil.which('xcrun'):
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+    with tempfile.TemporaryDirectory() as td:
+        built = runtime['build_gpu_firmware_loader'](Path('.').resolve(), Path(td), sdk, '4096')
+        loader = Path(built['loader'])
+        assert loader.is_file()
+        assert runtime['verified_cdhash'](loader) == built['cdhash']
+        assert subprocess.check_output(['lipo', '-archs', str(loader)], text=True).strip() == 'arm64e'
+    print('GPU firmware metadata, plist, rejection and loader compile/sign checks passed')
+else:
+    print('GPU firmware metadata, plist and rejection checks passed (loader compile skipped)')
 
 for needle in ('com.apple.private.tcc.allow', 'kTCCServicePostEvent'):
     assert needle in runtime_text, f'Missing {needle} in {source}'
