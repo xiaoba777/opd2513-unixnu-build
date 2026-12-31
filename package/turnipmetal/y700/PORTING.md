@@ -87,13 +87,14 @@ the SMMU IDR2 (0x5511: 48-bit UBS, 36-bit IAS) and the context IRQ list match
 OPD. The board header compiled host-side with the Y700 `A840Windows`,
 `A840CxProbe` and `A840GmuProbe` static assertions.
 
-Two OPD adaptations remain in the imported code:
+OPD window and ACTLR notes:
 
-- `A840Windows::rscc()` uses `gmuBase` as the RSCC upper bound. On OPD,
-  `gmuBase` is 0x3d37000 while the RSCC window is 0x3d50000-0x3d60000, so the
-  check must use the `rsccBytes` field added to the generated header instead.
-  The GMU register access already uses `gpuBase + 4*dw`; no register address
-  changes are needed for the GMU node base.
+- `A840Windows::rscc()` now bounds RSCC accesses with the generated
+  `rsccBytes` instead of `gmuBase`. OPD's GMU node starts below RSCC
+  (0x3d37000 vs 0x3d50000), so the old bound rejected every RSCC access. A
+  host compile-time check covers RSC status, sequence-busy and the last TCS
+  register (0x3d524c8). The GMU access uses `gpuBase + 4*dw`; no GMU register
+  address changed. The local OPD change is recorded in `UPSTREAM`.
 - The ACTLR evidence was clarified by the imported `A830Regs.h`:
   `A830_SMMU_ACTLR_DEFAULT` is 0x303 and `A830_SMMU_ACTLR_DT` is 0x32b, with
   a note that writing the DT value and requiring exact readback fails. The old
@@ -109,10 +110,8 @@ Two OPD adaptations remain in the imported code:
 - Y700's `A840Profile` also contains CLX limits from the local A6XX catalog.
   OPD needs that generated `kClx` input; it is not committed here. The full
   OPD `Profile.h` wrapper and the runtime AOP catalog are not built yet.
-- The imported `A840Windows::rscc()` check still needs the OPD
-  `rsccBase + rsccBytes` adaptation; the generated board header supplies the
-  field. The full A840 sources need the OPD 4K XNU headers/IOKit include set
-  (the board/static-assert headers compile host-side already).
+- The full A840 sources still need the OPD 4K XNU headers/IOKit include set
+  (the board/static-assert headers and the RSCC bound compile host-side).
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
   Y700 GPU platform, so `XNU_DEPS.md` lists the XNU RPMh/QMP/shared-word
   dependencies to port; the exact minimal set is not verified yet.

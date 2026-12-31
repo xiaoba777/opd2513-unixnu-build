@@ -199,7 +199,10 @@ struct A840Windows {
             if (dw < A8XX_RSCC_TCS0_DRV0_STATUS || dw >= A8XX_RSCC_TCS_DRV0_STATUS(A8XX_RSCC_TCS_COUNT) ||
                 (dw - A8XX_RSCC_TCS0_DRV0_STATUS) % A8XX_RSCC_TCS_STRIDE) return false;
         }
-        if (rsccBase + 4ull * dw + 4 > gmuBase) return false;
+        // OPD's GMU node starts below the RSCC window, so don't use gmuBase
+        // as the RSCC upper bound. The generated OPD board header carries the
+        // RSCC window size; keep the full check on the actual window.
+        if (!BaldurGpuBoard::rsccBytes || 4ull * dw + 4 > BaldurGpuBoard::rsccBytes) return false;
         out = {Rscc, 4 * dw, rsccBase + 4 * dw};
         return true;
     }
