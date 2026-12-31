@@ -210,6 +210,27 @@ when work completes, silent detection, `told` with no work, clock-progress
 behaviour through the monitor and the recovery-attempt bound. No timer, IRQ or
 OPD code is bound yet.
 
+## Slice 3g: 39-bit GPU kernel context buffers (host-only)
+
+`A840TurnipGpuContext.h/.cpp` owns the six single-ring kernel buffers at OPD's
+old A840 addresses: SQE `0x100000` (`0x20000`), AQE `0x140000` (`0x8000`), ring
+`0x200000` (`0x8000`), memptrs `0x300000`, pwrup `0x301000` and scratch
+`0x302000` (4 KiB each). `prepare()` allocates contiguous zeroed `GpuMemory`,
+copies the caller's SQE/AQE bytes, makes all six CPU write-combined, reserves
+the fixed `GpuSpace` addresses under a kernel-only owner and maps SQE/AQE
+read+execute and the other four read+write, all non-cacheable. The caller
+strips firmware-file headers; the board still needs its write-order barrier
+before the CP reads later CPU writes to ring/memptrs/pwrup/scratch. `release()`
+is for an aborted start or a quiescent GPU only.
+
+There is no preemption record, SMMU-info page or second ring. Connecting these
+buffers to the SMMU bank/streams, `gRing.attach`, the CP register writes,
+`NativeAdrenoCpInit`, ZAP/secure, IRQ/Timer and the new accelerator service is
+still to be built. The host gate `tests/kernel/a840-context.cpp` uses a real
+39-bit `GpuSpace` and checks the fixed IOVAs, kernel owner, firmware copy,
+zeroed tails, client-pool start, duplicate preparation and rollback after a
+fixed-address collision.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the
@@ -230,9 +251,9 @@ path (`NativeAdrenoGpuContext`, `NativeAdrenoSubmit`, `NativeAdrenoUserClient`,
 `ArmSmmu4KProgram/Context` objects must not be force-loaded into the final
 image; new `ArmSmmu4KPaged` is required.
 
-This leaves three major host-only tasks before an image: the new
-`A840TurnipGpuContext` (CP SQE/AQE/ring/memptrs buffers in the 39-bit space and
-the CP start sequence), the new TurnipMetal `IOAccelerator` service
+The GPU context buffer layout is now in `A840TurnipGpuContext`; its SMMU/CP
+start wiring is still to be built. This leaves the CP and SMMU start sequence,
+the new TurnipMetal `IOAccelerator` service
 (`MetalPluginName=TurnipMetal`, `MetalPluginClassName=TurnipMetalDevice`,
 `newUserClient` to `GpuNewUserClient`), and a relocatable link-only gate that
 checks the old/new object split and remaining unresolved symbols. The old DCVS

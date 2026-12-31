@@ -38,6 +38,7 @@ done
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuRing.cpp -o "$tempdir/ring.o"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuSmmu.cpp -o "$tempdir/smmu.o"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuHangMonitor.cpp -o "$tempdir/watch.o"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840TurnipGpuContext.cpp -o "$tempdir/context.o"
 
 for test in gpu-device sparse-memory surface-snapshot; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
@@ -84,6 +85,10 @@ echo "ok   a840-smmu"
     -pthread -o "$tempdir/a840-watch"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-watch"
 echo "ok   a840-watch"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-context.cpp "$tempdir/obj/"*.o \
+    "$tempdir/context.o" "$tempdir/a840.o" -pthread -o "$tempdir/a840-context"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-context"
+echo "ok   a840-context"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
