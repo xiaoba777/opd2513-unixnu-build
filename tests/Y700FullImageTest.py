@@ -37,6 +37,26 @@ def expect_fail(func, needle: str) -> None:
     raise AssertionError(f"expected SystemExit containing {needle!r}")
 
 
+def make_git_repo(base: Path) -> tuple[Path, str]:
+    base.mkdir(parents=True)
+    (base / "README").write_text("uefi test checkout\n", encoding="utf-8")
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "-C", str(base), *args],
+            text=True, capture_output=True, check=True,
+        )
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Y700 Full Image Test")
+    git("config", "commit.gpgsign", "false")
+    git("add", "README")
+    git("commit", "-q", "-m", "initial")
+    head = git("rev-parse", "HEAD").stdout.strip()
+    return base, head
+
+
 def make_board(base: Path, mutate_board=None, mutate_defconfig=None) -> Path:
     board = base / "board"
     (board / "configs").mkdir(parents=True)
@@ -200,6 +220,10 @@ def test_profile_contract(tmp: Path) -> None:
     for required in mod["Y700_REQUIRED_ARGS"]:
         assert required in info.args
     assert info.defconfig_name == "iceland_macos_defconfig"
+    assert info.os_profile == "macos-27.3-26C5035r"
+    assert info.os_version == "27.3"
+    assert info.os_build == "26C5035r"
+    assert info.runtime_target == "macos27"
 
     cases = [
         ("old C2", {"mutate_board": lambda t: t.replace(
@@ -217,6 +241,13 @@ def test_profile_contract(tmp: Path) -> None:
          "still enables the old NativeMetal KMD"),
         ("vm16k", {"mutate_defconfig": lambda t: t + "\n# ICELAND_VM16K=1\n"},
          "contains ICELAND_VM16K"),
+        ("os profile shape", {"mutate_board": lambda t: t.replace(
+            'os_profile = "macos-27.3-26C5035r"', 'os_profile = "macos-27.3"')},
+         "board.os_profile must be"),
+        ("runtime build mismatch", {"mutate_board": lambda t: t.replace(
+            'target = "macos27"\nbuild = "26C5035r"',
+            'target = "macos27"\nbuild = "26C9999x"', 1)},
+         "payload.runtime.build must match"),
         ("too long", {"mutate_board": lambda t: t.replace(
             '  "window-auto=0",\n',
             '  "window-auto=0",\n  "' + "x" * 80 + '",\n')},
@@ -397,9 +428,10 @@ def test_summary_and_checksums(tmp: Path) -> None:
     base_trust = tmp / "base.bundle"
     base_addon.write_bytes(b"base-addon")
     base_trust.write_bytes(b"base-trust")
+    uefi_repo, uefi_commit = make_git_repo(tmp / "summary-uefi")
     cfg = SimpleNamespace(
         core=Path("/work/UniXNU"), board=board, out_root=Path("/work/out"),
-        target="DEBUG", uefi=Path("/work/uefi"), seed=Path("/work/seed"),
+        target="DEBUG", uefi=uefi_repo, seed=Path("/work/seed"),
         base_addon=base_addon, base_trust=base_trust,
         bundle=Path("/work/TurnipMetal.bundle"),
         metadata=Path("/work/TurnipMetal.json"),
@@ -415,8 +447,29 @@ def test_summary_and_checksums(tmp: Path) -> None:
     assert summary["safety"]["fastboot_used"] is False
     assert summary["safety"]["device_rebooted"] is False
     assert summary["inputs"]["base_addon_sha256"] == sha(b"base-addon")
+    assert summary["inputs"]["os_profile"] == "macos-27.3-26C5035r"
+    assert summary["inputs"]["os_version"] == "27.3"
+    assert summary["inputs"]["os_build"] == "26C5035r"
+    assert summary["inputs"]["runtime_target"] == "macos27"
+    assert summary["inputs"]["uefi_commit"] == uefi_commit
+    assert summary["inputs"]["uefi_dirty"] is False
     assert summary["outputs"]["gpu_addon"]["native_metal_entries"] == 0
     assert summary["profile"]["gpu_addon"] is True
+    normalized = summary["normalized"]
+    assert normalized["target"] == "DEBUG"
+    assert normalized["os_build"] == "26C5035r"
+    assert normalized["kernel_sha256"] == fixture["kernel_sha"]
+    assert normalized["base_addon_sha256"] == sha(b"base-addon")
+    assert normalized["uefi_commit"] == uefi_commit
+    assert normalized["hardware_tested"] is False
+    assert not any(isinstance(v, str) and v.startswith("/")
+                   for v in normalized.values())
+
+    (uefi_repo / "README").write_text("dirty uefi checkout\n", encoding="utf-8")
+    dirty_summary = mod["build_summary"](cfg, verified)
+    assert dirty_summary["inputs"]["uefi_commit"] == uefi_commit
+    assert dirty_summary["inputs"]["uefi_dirty"] is True
+    assert dirty_summary["normalized"]["uefi_dirty"] is True
 
     out = tmp / "checksums"
     out.mkdir()
@@ -476,6 +529,7 @@ def test_cli_dry_run(tmp: Path) -> None:
     completed = subprocess.run(command, text=True, capture_output=True, check=False)
     assert completed.returncode == 0, completed.stderr
     assert "Host-only dry run; no command will be executed." in completed.stdout
+    assert "target OS: macos-27.3-26C5035r (runtime target macos27)" in completed.stdout
     assert "[build payload firmware]" in completed.stdout
     assert "[boot image]" in completed.stdout
     assert "[embedded boot image]" in completed.stdout
@@ -484,6 +538,18 @@ def test_cli_dry_run(tmp: Path) -> None:
     assert "adb" not in completed.stdout.lower()
     assert "fastboot" not in completed.stdout.lower()
     assert not out.exists()
+
+    missing_base_command = list(command)
+    base_flag = missing_base_command.index("--runtime-base")
+    del missing_base_command[base_flag:base_flag + 2]
+    missing_base_out = tmp / "dist-r43-missing-base"
+    out_flag = missing_base_command.index("--out")
+    missing_base_command[out_flag + 1] = str(missing_base_out)
+    completed = subprocess.run(
+        missing_base_command, text=True, capture_output=True, check=False)
+    assert completed.returncode != 0
+    assert "require_adreno_abi" in completed.stderr
+    assert not missing_base_out.exists()
 
 
 def main() -> int:

@@ -64,6 +64,11 @@ TRAILER_LIMIT_BYTES = 224 * 1024 * 1024
 DEFAULT_UNIQUE_CHIP_ID = "25130001"
 KERNEL_JSON_FORMAT = "MH_FILESET"
 KERNEL_PAGE_SIZE = 4096
+SOURCE_BASE_GUARD_NOTE = (
+    "an explicit runtime base is required: UniXNU's require_adreno_abi guard "
+    "rejects a from-source NativeMetal GPU addon for this TurnipMetal-only "
+    "kernel (R45; see profiles/y700-4k/RUNTIME_BASE.md)"
+)
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,10 @@ class BoardInfo:
     args_line: str
     defconfig_name: str
     defconfig_text: str
+    os_profile: str
+    os_version: str
+    os_build: str
+    runtime_target: str
 
 
 @dataclass(frozen=True)
@@ -156,6 +165,27 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _git_capture(repo: Path, *args: str) -> str | None:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True, check=False,
+        )
+    except OSError:
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.decode("utf-8", "replace").strip()
+
+
+def _uefi_git_metadata(repo: Path) -> tuple[str | None, bool | None]:
+    commit = _git_capture(repo, "rev-parse", "HEAD")
+    if commit is None or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) is None:
+        commit = None
+    status = _git_capture(repo, "status", "--porcelain", "--untracked-files=no")
+    return commit, (None if status is None else bool(status))
 
 
 def _load_json(path: Path, label: str) -> dict:
@@ -264,6 +294,16 @@ def load_board(board_dir: Path) -> BoardInfo:
     runtime = _dict_field(payload, "runtime", "payload")
     if runtime.get("gpu_addon") is not True:
         fail("payload.runtime.gpu_addon must be true for the full-image stage")
+    os_profile_match = re.fullmatch(
+        r"macos-([0-9]+(?:\.[0-9]+)*)-([A-Za-z0-9]+)", os_profile)
+    if os_profile_match is None:
+        fail("board.os_profile must be macos-<version>-<build>: " + os_profile)
+    os_version, os_build = os_profile_match.groups()
+    runtime_target = _str_field(runtime, "target", "payload.runtime")
+    runtime_build = _str_field(runtime, "build", "payload.runtime")
+    if runtime_build != os_build:
+        fail("payload.runtime.build must match the board.os_profile build: "
+             f"{runtime_build!r} != {os_build!r}")
     args_line = " ".join(args)
     if len(args_line.encode("utf-8")) > 1000:
         fail("payload.kernel_args is "
@@ -284,7 +324,9 @@ def load_board(board_dir: Path) -> BoardInfo:
         fail("board defconfig contains ICELAND_VM16K; this wrapper is for the 4 KiB Y700 route")
     return BoardInfo(profile=profile, args=args, args_line=args_line,
                      defconfig_name=defconfig_name,
-                     defconfig_text=defconfig_text)
+                     defconfig_text=defconfig_text,
+                     os_profile=os_profile, os_version=os_version,
+                     os_build=os_build, runtime_target=runtime_target)
 
 
 def output_work(out_root: Path, board_info: BoardInfo) -> Path:
@@ -330,13 +372,13 @@ def _resolve_inputs(args: argparse.Namespace) -> RunConfig:
         runtime_base = _require_dir("runtime base", _resolve_path("runtime base", args.runtime_base))
     if args.gpu_addon_base is None:
         if runtime_base is None:
-            fail("provide --runtime-base or --gpu-addon-base")
+            fail("provide --runtime-base or --gpu-addon-base; " + SOURCE_BASE_GUARD_NOTE)
         base_addon_raw = runtime_base / "base-gpu-addon.bin"
     else:
         base_addon_raw = args.gpu_addon_base
     if args.owner_trust_base is None:
         if runtime_base is None:
-            fail("provide --runtime-base or --owner-trust-base")
+            fail("provide --runtime-base or --owner-trust-base; " + SOURCE_BASE_GUARD_NOTE)
         base_trust_raw = runtime_base / "base-owner-trust.bundle"
     else:
         base_trust_raw = args.owner_trust_base
@@ -450,6 +492,8 @@ def build_env(config: RunConfig, python_shim: Path) -> dict[str, str]:
 def _print_plan(config: RunConfig) -> None:
     print("Host-only dry run; no command will be executed.")
     print(f"kernel: {config.kernel_info.image}")
+    print(f"target OS: {config.board_info.os_profile} "
+          f"(runtime target {config.board_info.runtime_target})")
     print("OPD_TURNIPMETAL_BUNDLE=" + str(config.bundle))
     print("OPD_TURNIPMETAL_METADATA=" + str(config.metadata))
     print("OPD_GPU_FIRMWARE_DIR=" + str(config.gpu_fw_dir))
@@ -786,6 +830,7 @@ def verify_output(out: Path, board: BoardInfo, runtime: dict,
 def build_summary(config: RunConfig, verified: dict) -> dict:
     base_addon_sha = sha256_file(config.base_addon)
     base_trust_sha = sha256_file(config.base_trust)
+    uefi_commit, uefi_dirty = _uefi_git_metadata(config.uefi)
     return {
         "schema_version": 1,
         "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -799,7 +844,13 @@ def build_summary(config: RunConfig, verified: dict) -> dict:
             "core": str(config.core),
             "board": str(config.board),
             "out_root": str(config.out_root),
+            "os_profile": config.board_info.os_profile,
+            "os_version": config.board_info.os_version,
+            "os_build": config.board_info.os_build,
+            "runtime_target": config.board_info.runtime_target,
             "uefi": str(config.uefi),
+            "uefi_commit": uefi_commit,
+            "uefi_dirty": uefi_dirty,
             "seed": str(config.seed),
             "base_addon": str(config.base_addon),
             "base_addon_sha256": base_addon_sha,
@@ -818,6 +869,29 @@ def build_summary(config: RunConfig, verified: dict) -> dict:
             "baldur_gpu_top": "baldur-gpu-top=" in config.board_info.args_line,
         },
         "outputs": verified,
+        "normalized": {
+            "target": config.target,
+            "os_profile": config.board_info.os_profile,
+            "os_version": config.board_info.os_version,
+            "os_build": config.board_info.os_build,
+            "runtime_target": config.board_info.runtime_target,
+            "unique_chip_id": config.unique_chip_id,
+            "kernel_sha256": verified["kernel"]["sha256"],
+            "kernel_bytes": verified["kernel"]["bytes"],
+            "kernel_args_bytes": verified["payload"]["kernel_args_bytes"],
+            "base_addon_sha256": base_addon_sha,
+            "base_trust_sha256": base_trust_sha,
+            "gpu_addon_sha256": verified["gpu_addon"]["sha256"],
+            "trust_cache_sha256": verified["gpu_addon"]["trust_cache"]["sha256"],
+            "payload_sha256": verified["payload"]["sha256"],
+            "boot_image_sha256": verified["boot_image"]["sha256"],
+            "uefi_fd_sha256": verified["boot_image"]["fd_sha256"],
+            "embedded_boot_sha256": verified["embedded_boot"]["sha256"],
+            "avb96_sha256": verified["avb96"]["sha256"],
+            "uefi_commit": uefi_commit,
+            "uefi_dirty": uefi_dirty,
+            "hardware_tested": False,
+        },
         "safety": {
             "device_touched": False,
             "adb_used": False,
@@ -828,7 +902,7 @@ def build_summary(config: RunConfig, verified: dict) -> dict:
         },
         "limitations": [
             "No device validation was performed; any tablet boot or reboot requires explicit user approval.",
-            "The wrapper reuses an existing kernel and runtime base addon/trust; it does not rebuild the kernel or build a runtime base from source.",
+            "The wrapper reuses the existing kernel and an explicit prebuilt runtime base addon/trust; it never rebuilds the kernel, and a from-source NativeMetal runtime base is rejected by UniXNU's Adreno ABI guard for this TurnipMetal-only kernel (R45).",
             "baldur-gpu-top stays at whatever the materialized board profile specifies; the wrapper does not enable it.",
         ],
     }
@@ -877,7 +951,8 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=Path, required=True,
                         help="preserved Data seed")
     parser.add_argument("--runtime-base", type=Path,
-                        help="directory with base-gpu-addon.bin and base-owner-trust.bundle")
+                        help="directory with base-gpu-addon.bin and base-owner-trust.bundle "
+                             "(required; a source-built base is rejected by the kernel ABI guard)")
     parser.add_argument("--gpu-addon-base", type=Path,
                         help="explicit base GPU addon (overrides --runtime-base)")
     parser.add_argument("--owner-trust-base", type=Path,

@@ -22,6 +22,18 @@ No command here accesses the tablet, uses `adb`/`fastboot`, or writes `boot_a`
 or `/data/adb/macos`. The R41, R42 and R44 images are host-only and carry
 `hardware_tested=false`.
 
+Related host-side references:
+
+- [RUNTIME_BASE.md](RUNTIME_BASE.md): the required prebuilt runtime base,
+  its preserved 4K OPD provenance, backups, and why a source-built base is
+  rejected for this kernel.
+- [UEFI_REPRODUCIBILITY.md](UEFI_REPRODUCIBILITY.md): the R42/R44 UEFI FD
+  byte-difference analysis.
+- [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md): first-boot diagnostics,
+  cleanup/recovery prerequisites, and the observation checklist.
+- [EVIDENCE.md](EVIDENCE.md): host artifact locations, manifests, host-suite
+  logs and preserved fallback hashes.
+
 ## Prerequisites
 
 - A checked-out UniXNU tree with its normal SDK/toolchain inputs. The default
@@ -149,6 +161,8 @@ firmware with the final runtime inputs:
   source-built-base path cannot be used with the TurnipMetal-only kernel:
   UniXNU's source-addon ABI guard requires a kernel NativeMetal ABI record,
   and this kernel is built with `CONFIG_XNU_NATIVE_ADRENO=n` (R45; see below).
+  The base's provenance and backups are in
+  [RUNTIME_BASE.md](RUNTIME_BASE.md).
 
 Set the external runtime inputs:
 
@@ -338,13 +352,23 @@ the R45 section below.
 
 `tests/Y700FullImageTest.py` is part of `scripts/test-gpu-policy.sh` and covers
 the profile/argument guards, command plan, environment, output verification
-(including negative cases), summary/checksums and a CLI dry-run. The wrapper was
-also run with `--dry-run` against the actual R42 board and kernel, and its
-verifier was run against the actual R42 full-image evidence; both passed. No
-new host image was produced in R43. R44 then ran the wrapper end to end on the
-Mac mini and built `dist-y700-r44`; see the R44 section below. The latest host
-suite log is
-`turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
+(including negative cases), summary/checksums (including the normalized OS
+build and UEFI commit fields) and a CLI dry-run. The wrapper was also run with
+`--dry-run` against the actual R42 board and kernel, and its verifier was run
+against the actual R42 full-image evidence; both passed. No new host image was
+produced in R43. R44 then ran the wrapper end to end on the Mac mini and built
+`dist-y700-r44`; see the R44 section below. The latest host suite log is
+`turnipmetal-opd/logs/y700-review-wrapup-host-tests.log`.
+
+After R44, the wrapper summary gained `os_profile`, `os_version`, `os_build`,
+`runtime_target`, `uefi_commit` and `uefi_dirty`, plus a path-independent
+`normalized` block with OS target/build, kernel args size, base/image/UEFI FD
+hashes and UEFI commit/dirty. The missing-base error now names the
+`require_adreno_abi` guard. R44's summary predates those fields; its UEFI commit
+is preserved in `uefi/uefi-commit.txt` and in [EVIDENCE.md](EVIDENCE.md). A
+metadata-only check against the real R44 outputs and UEFI checkout resolved
+`os_build=26C5035r`, `uefi_commit=4972f097...` and `uefi_dirty=false`, and
+produced the expected `normalized` values without rebuilding the image.
 
 ## R44 wrapper-driven full-image rebuild
 
@@ -396,6 +420,11 @@ and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r44/`. No
 device validation has run; any tablet boot or reboot requires explicit user
 approval first.
 
+The R44 UEFI checkout was commit
+`4972f097dbd28a88a7480f5cb3e0f20e0a7c6c4d`, with target macOS 27.3 build
+`26C5035r`. R42 and R44 used the same UEFI commit; their FD difference is
+isolated in [UEFI_REPRODUCIBILITY.md](UEFI_REPRODUCIBILITY.md).
+
 ## R45 from-source runtime-base ABI finding
 
 R45 tested a prototype wrapper option that would let UniXNU build the runtime
@@ -420,6 +449,27 @@ The prototype was not committed; its diff and logs are under
 `turnipmetal-opd/artifacts/y700-source-base-r45/` and on the Mac mini at
 `.../UniXNUBuild/backups/y700-source-base-r45/` (manifest SHA-256
 `12f85b82...`). No device operation was performed.
+
+## Post-R45 host-side wrap-up
+
+This pass did not build a new host image; R44 remains the current host
+candidate. It completed the host-only follow-ups:
+
+- preserved the runtime base with its 4K OPD generation scripts/build log and
+  created a dedicated archive on the local machine and Mac mini
+  ([RUNTIME_BASE.md](RUNTIME_BASE.md));
+- isolated the R42/R44 UEFI FD difference to an 8-byte `PcdDxe` CodeView debug
+  identifier ([UEFI_REPRODUCIBILITY.md](UEFI_REPRODUCIBILITY.md));
+- extended the wrapper summary and explicit-base preflight, with the host suite
+  at `turnipmetal-opd/logs/y700-review-wrapup-host-tests.log` and the metadata
+  check at `turnipmetal-opd/logs/y700-review-wrapup-wrapper-metadata.log`;
+- compiled the device-side cleanup, recovery and first-boot observation
+  checklist in [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md), and the backup /
+  manifest index in [EVIDENCE.md](EVIDENCE.md).
+
+The R44 summary produced before this pass does not contain the new OS-build /
+UEFI-commit fields; its UEFI commit is in the R44 evidence. Device validation
+still requires explicit user approval.
 
 ## Output and limits
 

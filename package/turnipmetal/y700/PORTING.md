@@ -336,7 +336,12 @@ source-addon guard; the runtime still strips all NativeMetal entries. The
 wrapper therefore keeps requiring an explicit prebuilt base, and R44 remains
 the latest image. Evidence:
 `turnipmetal-opd/artifacts/y700-source-base-r45/` and
-`.../UniXNUBuild/backups/y700-source-base-r45/`. No device was touched.
+`.../UniXNUBuild/backups/y700-source-base-r45/`. The base provenance and backup
+archive are in `profiles/y700-4k/RUNTIME_BASE.md`; the R42/R44 UEFI FD
+reproducibility analysis is in
+`profiles/y700-4k/UEFI_REPRODUCIBILITY.md`. The wrapper now records the OS
+build/UEFI commit/dirty state in its summary and rejects a missing explicit
+base with the ABI-guard reason. No device was touched.
 
 ## Legacy GPU/SMMU compatibility archive
 
@@ -876,7 +881,7 @@ The test report, helper and combined addon are under
 compile/sign the helper and reject bad firmware metadata; the full
 `scripts/test-gpu-policy.sh` suite passes with `PreemptA840Test` skipped for
 the missing upstream checkout. The latest full-suite log is
-`turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`; it includes the
+`turnipmetal-opd/logs/y700-review-wrapup-host-tests.log`; it includes the
 A840 CLX extraction test, `Y700CompatContractTest`, `Y700ProfileTest` and
 `Y700FullImageTest`. The R42 kernel and the R44 host image contain the
 regenerated addon and firmware chain; the image includes the 25-object core

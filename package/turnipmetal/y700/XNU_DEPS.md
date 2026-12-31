@@ -155,7 +155,7 @@ allowlist entries. The allowlist is empty now and must remain empty for the
 final link. The full host suite passes, including `QcomOwnerLockTest`,
 `A840ClxHeaderTest`, `Y700CompatContractTest`, `Y700ProfileTest` and
 `Y700FullImageTest`; the latest log is
-`turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
+`turnipmetal-opd/logs/y700-review-wrapup-host-tests.log`.
 
 ## Candidate Y700 XNU patches
 
