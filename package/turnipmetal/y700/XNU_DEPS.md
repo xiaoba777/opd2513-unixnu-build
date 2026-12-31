@@ -3,7 +3,11 @@
 Status 2026-12-31. The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
-OPD 4K XNU tree. Nothing here has been applied to OPD's 4K XNU yet.
+OPD 4K XNU tree. Nothing here has been applied to OPD's 4K XNU yet. The current
+relocatable link gate records the exact current closure in
+`package/turnipmetal/y700/LINK_UNRESOLVED.txt`; this file explains owners and
+porting paths. The gate read the current 4K XNU kernel image only as a symbol
+reference; no XNU source was changed for it.
 
 ## Symbols the GPU platform needs
 
@@ -14,6 +18,9 @@ OPD 4K XNU tree. Nothing here has been applied to OPD's 4K XNU yet.
 | `sm8750_qmp_owner` | XNU AOSS QMP lock patch | missing |
 | `sm8750_gcc_vote_owner` | Y700 board/driver shared word: strong definition in `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (weak one in `Sm8750GpuPower.c`), not an XNU patch | missing |
 | `sm8750_scm_owner` | Y700 board/driver shared word: `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (also `Sm8750Gpu/board/Sm8750Gpu.cpp` on other boards), not an XNU patch | missing |
+| `sm8750_cpuidle_latency_hold` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` holds the CPU idle latency | missing |
+| `sm8750_cpuidle_latency_release` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` releases it | missing |
+| `armcpu_spi_set_enabled` | Y700 ArmCpu export; Y700 IRQ enable/disable paths and A840Irq use it | missing |
 | `arm_vm_outside_range` | Y700 DRAM-outside patch | present |
 | `pmap_has_managed_page` | XNU `pmap.h`; Y700 A840Catalog uses it | present |
 | `ml_memory_probe` | XNU machine routines | present |
@@ -23,6 +30,44 @@ The shared-word declarations used by the port are already in
 `Sm8750ScmLock.h`. Their definitions must have one owner in the OPD image so
 that OPD's own GCC, SCM and QMP users share the same lock words. The Y700
 `Sm8750Gpu/board` sources are not part of the imported tree.
+
+## Link-gate closure beyond the table
+
+The combined core + Y700 relocatable gate currently has 24 expected unresolved
+symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Beyond the XNU
+owners in the table, the gate also lists:
+
+- `armcpu_spi_set_enabled`: OPD's `drivers/ArmCpu/ArmCpu.cpp` exports
+  `armcpu_spi_attach` and `armcpu_spi_count` but not this enable/disable
+  helper. Y700's ArmCpu exports it and Y700's A840Irq wrappers call it. The
+  Y700 tree carries
+  `kernel/patches/xnu-12377.121.6/platform/armcpu-spi-counts.patch` for ArmCpu
+  SPI diagnostics; the set_enabled export is not in the OPD 4K source. It must
+  be added to or ported into OPD's ArmCpu.
+- `A830Votes::bwWord`, `NativeAdrenoGmuPlanRequests` and
+  `NativeAdrenoGmuMemory::cpu`: the corresponding Y700 source files
+  (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`) are in the Y700 reference
+  tree but outside the native BaldurGpu kext's own compile closure; Y700's
+  kernel supplies these symbols. OPD's 4K XNU does not define them. Supplying
+  them from XNU or compiling them into the static Y700 stack is an open choice.
+- 13 IOSurface/AppleARMIODevice symbols: `IOSurfaceRoot` lookups, `IOSurface`
+  accessors, `IOSurfaceDeviceCache`, `IOSurfaceSharedEvent` and
+  `AppleARMIODevice` constructors/metaclass. The Y700 native kext declares
+  `com.apple.iokit.IOSurface` and IOGraphicsFamily as library dependencies and
+  subclasses `AppleARMIODevice`. The retained TurnipMetal core user client also
+  uses `IOSurfaceRoot`. The current 4K XNU kernel image has none of these
+  definitions. The final image must supply them through platform support or a
+  compatible layer. The current route plan is a static in-kernel first link,
+  so the first image needs a compatible in-kernel source for these symbols (or
+  a named static component that supplies them); a loadable-kext integration
+  would instead need explicit IOSurface/IOGraphicsFamily dependencies. Any
+  IOSurface callback shim must match the kernel's ptrauth ABI; the core's
+  `GpuSurfaceCache.cpp` already has a compile-time check for its
+  `IOSurfaceDeviceCache` callback discriminator.
+
+The link gate fails on any undefined symbol not in the allowlist and reports
+stale allowlist entries. The 24 entries are the exact current gap list; the
+gate should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
 
@@ -46,6 +91,10 @@ its behavior and the SM8850 BCM/GPU paths.
     on how OPD display power is integrated.
 - `local/arm64-sm8850-ddr-sync-1-asks-the-AOP-for-the-DDR-durations.patch`
   - check with the ACD/DRV-2 path before including.
+- `sm8750/k27/0061-k27-sm8750-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch`
+  - defines `sm8750_cpuidle_latency_hold/release`; `Sm8750ScmLock.h` uses the
+    pair. Part of the broader Y700 idle/sleep series; check for conflicts with
+    OPD's 4K XNU.
 - Other sleep-set patches near the end of Y700's series may be needed for full
   suspend/wake, but the first GPU bring-up can leave automatic sleep/recovery
   off.
@@ -64,3 +113,9 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
+- The link gate's first static selection is the 16 core objects left after
+  filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu and A840TurnipGpuContext
+  plus the 41 Y700 objects. Keep the new ArmSmmu4KProgram/Context/Paged objects;
+  Y700 references ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.
+- No XNU source was modified for these gates; the current 4K kernel image is
+  read only for unresolved-symbol classification.

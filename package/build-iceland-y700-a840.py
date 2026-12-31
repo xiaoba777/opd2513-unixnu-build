@@ -5,12 +5,15 @@
 This is a compile-only gate.  It builds the static first-link object set of
 the Y700 A840 stack (the source list in package/turnipmetal/y700/SOURCES,
 minus the native-kext service/accelerator/display/glue units), using the
-same OPD XNU compile record as the TurnipMetal core gate.  It never links the
-objects into XNU, creates a bootable image or touches the tablet.
+same OPD XNU compile record as the TurnipMetal core gate.  C headers shared
+between C and C++ get the same callback ptrauth annotations as the
+TurnipMetal core.  It never links the objects into XNU, creates a bootable
+image or touches the tablet.
 
 The TurnipMetal kernel core is deliberately not compiled here: the existing
-package/build-iceland-turnipmetal.py gate owns it.  A later link-only gate
-must combine the two archives.
+package/build-iceland-turnipmetal.py gate owns it.  The separate
+package/link-iceland-y700-a840.py gate combines the two archives for the
+first static link check.
 """
 import argparse
 import hashlib
@@ -21,6 +24,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from c_ptrauth_abi import annotate_c_abi_headers
 
 DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
 RECORD_REL = 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
@@ -37,10 +43,16 @@ EXCLUDED = {
     'drivers/common/kext/NativeKextGlue.cpp',
 }
 
-# C headers that cross C/C++ TUs may still need the same ptrauth ABI
-# annotations the core gate applies.  This first compile gate does not apply
-# them; the report records that explicitly.
-PTRAUTH_ANNOTATIONS_APPLIED = False
+# Directories whose C headers are shared with C++ and get the same callback
+# ptrauth ABI annotations as the core.  C++-only headers keep their native
+# C++ schema.  Paths are relative to the staged source root.
+PTRAUTH_HEADER_DIRS = (
+    'kernel/ArmSmmu4K',
+    'y700/drivers/common/scm',
+    'y700/drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750',
+    'y700/drivers/soc/gpu/Sm8750Gpu/kits/AdrenoPM4',
+    'y700/drivers/soc/gpu/baldur/smmu',
+)
 
 
 def require(cond, msg):
@@ -126,6 +138,7 @@ def main():
     objs_dir = out / 'objs'
     archive = out / 'libY700A840.a'
     report_path = out / 'build-report.json'
+    bridge_c_src = out / 'c_ptrauth_bridges_y700.c'
     if src.exists():
         shutil.rmtree(src)
     if objs_dir.exists():
@@ -138,8 +151,18 @@ def main():
     shutil.copytree(opd, src / 'opd/y700', dirs_exist_ok=True)
     shutil.copytree(core, src / 'kernel', dirs_exist_ok=True)
     shutil.copy2(package / 'gpu_abi.h', src / 'gpu_abi.h')
+    bridge_c_src.unlink(missing_ok=True)
     archive.unlink(missing_ok=True)
     objs_dir.mkdir(parents=True, exist_ok=True)
+
+    # The annotator rewrites C headers in place.  Work on the staged copy so
+    # the checked-in vendor tree stays byte-for-byte what UPSTREAM records.
+    ptrauth_dirs = [src / rel for rel in PTRAUTH_HEADER_DIRS]
+    ptrauth_annotated = annotate_c_abi_headers(ptrauth_dirs, label='y700-a840',
+                                               bridge_c_path=bridge_c_src)
+    bridge_text = bridge_c_src.read_text() if bridge_c_src.is_file() else ''
+    bridge_functions = len(re.findall(r'\b__iceland_cb_bridge_[A-Za-z0-9_]+\s*\(', bridge_text))
+    bridge_includes = tuple(x for d in ptrauth_dirs for x in ('-I', str(d)))
 
     common_includes = [
         '-I', str(src / 'opd/y700'),
@@ -206,7 +229,7 @@ def main():
             elif val == '-mllvm' and i + 1 < len(argv) and 'global-dtor' in argv[i + 1]:
                 i += 1
             elif val in ('-xc++', '--driver-mode=g++', '-MD', '-MMD', '-MP', '-fno-rtti', '-fno-exceptions',
-                         '-fapple-kext', '-fno-use-cxa-atexit', '-mkernel', '-fsized-deallocation',
+                         '-fapple-kext', '-fno-use-cxa-atexit', '-fsized-deallocation',
                          '-fc++-static-destructors=none') or val.startswith('-std=') or val.startswith('-stdlib='):
                 pass
             elif val == '-Xclang' and i + 1 < len(argv) and (argv[i + 1].startswith('-W') or
@@ -222,6 +245,9 @@ def main():
                 '-DA840_OPD_COMPILE_ONLY', '-DA830_FENCE_WAIT_SLICE_US=4000',
                 '-DSM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"',
                 *common_includes, *extra]
+        # XNU compiles C with -mkernel; without it the C object gets the user
+        # arm64e ABI and the link gate sees a user/kernel ABI mix.
+        require('-mkernel' in cmd, 'C compile recipe lost -mkernel; arm64e ABI would be user, not kernel')
         run(cmd, cwd=rec['directory'])
 
     objects = []
@@ -240,6 +266,13 @@ def main():
             raise SystemExit(f'FATAL: unexpected source suffix for {rel}')
         objects.append(dst)
 
+    bridge_objects = []
+    if bridge_functions:
+        bridge_obj = objs_dir / 'c_ptrauth_bridges_y700.o'
+        compile_c(bridge_c_src, bridge_obj, bridge_includes)
+        objects.append(bridge_obj)
+        bridge_objects.append(bridge_obj.name)
+
     run(['xcrun', 'ar', 'rcs', str(archive), *map(str, objects)])
     members = [line.strip() for line in run(['xcrun', 'ar', 't', str(archive)]).splitlines()
                if line.strip() and not line.strip().startswith('__.SYMDEF')]
@@ -249,6 +282,11 @@ def main():
     source_hashes = {}
     for rel in selected:
         source_hashes[rel] = sha(y700 / rel)
+    ptrauth_header_hashes = {}
+    for d in ptrauth_dirs:
+        for header in sorted(d.glob('*.h')):
+            if '__ptrauth' in header.read_text():
+                ptrauth_header_hashes[header.relative_to(src).as_posix()] = sha(header)
     report = {
         'schema_version': 1,
         'slice': 'y700-a840-compile-only',
@@ -270,7 +308,13 @@ def main():
         'archive_bytes': archive.stat().st_size,
         'defines': ['A840_OPD_COMPILE_ONLY', 'A830_FENCE_WAIT_SLICE_US=4000',
                     'SM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"'],
-        'ptrauth_c_abi_annotations_applied': PTRAUTH_ANNOTATIONS_APPLIED,
+        'ptrauth_c_abi_annotations_applied': True,
+        'ptrauth_callback_declarations_annotated': ptrauth_annotated,
+        'ptrauth_c_parameter_bridges': bridge_functions,
+        'ptrauth_header_dirs': list(PTRAUTH_HEADER_DIRS),
+        'ptrauth_header_hashes': ptrauth_header_hashes,
+        'ptrauth_bridge_c': bridge_c_src.name if bridge_functions else None,
+        'ptrauth_bridge_objects': bridge_objects,
         'turnipmetal_core_archive_included': False,
         'linked_into_xnu': False,
         'xnu_image_modified': False,
@@ -278,7 +322,8 @@ def main():
         'device_touched': False,
     }
     report_path.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'SUCCESS Y700 A840 compile-only: {len(objects)} objects ({cpp_count} C++, {c_count} C) '
+    print(f'SUCCESS Y700 A840 compile-only: {len(selected)} source objects ({cpp_count} C++, {c_count} C), '
+          f'{len(objects)} archive objects ({bridge_functions} ptrauth bridges) '
           f'-> {archive} ({archive.stat().st_size} B); report: {report_path}; no XNU link')
 
 

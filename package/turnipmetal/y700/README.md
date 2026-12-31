@@ -72,19 +72,36 @@ cross-checking.
 - Y700's private inputs, tests, scripts and binaries, and the legacy NativeMetal
   user path (`legacy/`, old user client/accelerator/publish sources). Some old
   A830/A840 platform code is needed by the GPU stack and is present.
+- Y700's GPU helper sources outside its native-kext compile closure
+  (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`). The first static link needs
+  `A830Votes::bwWord`, `NativeAdrenoGmuPlanRequests` and
+  `NativeAdrenoGmuMemory::cpu`; those sources are in the Y700 reference tree
+  but are not imported here, and OPD's 4K XNU has no definitions. See
+  `LINK_UNRESOLVED.txt` and `XNU_DEPS.md`.
 
 ## Current state
 
-The Y700 A840 static set now compiles against the OPD 4 KiB XNU:
-`package/build-iceland-y700-a840.py` produces 41 objects (33 C++, 8 C) with no
-warnings in `build/y700-a840/libY700A840.a`. The native-kext
-service/accelerator/display/glue units are excluded; `BaldurGpuTries.cpp`
-stays because the watch code depends on its counter I/O. The gate has not
-applied the core's C-ABI ptrauth annotations and has not been linked with the
-TurnipMetal core or XNU yet. The next blockers are that ABI/link pass, the
-real A840 CLX input, the XNU GPU-power support listed in `XNU_DEPS.md`, and
-the OPD static startup/accelerator/display wiring. OPD's board, OPP and
-profile headers are generated under
-`../opd/y700/`; the old hand-written C2 A840 units under `../opd/` are still on
-the branch but are no longer the active hardware layer. Nothing here is linked
-into an XNU image and the tablet has not been touched.
+The Y700 A840 static set compiles against the OPD 4 KiB XNU:
+`package/build-iceland-y700-a840.py` produces 41 source objects (33 C++, 8 C)
+with no warnings in `build/y700-a840/libY700A840.a` (3,499,128 bytes, SHA-256
+`dce3cad6941c62ced830ac81a2f4d0b87088fa7b2cd07a2739febfe91c5266de`). The gate
+applies the shared C-ABI ptrauth annotations (25 declarations in 6 headers, no
+C-parameter bridges) to staged headers and keeps XNU's `-mkernel` for C
+objects. The native-kext service/accelerator/display/glue units are excluded;
+`BaldurGpuTries.cpp` stays because the watch code depends on its counter I/O.
+
+`package/link-iceland-y700-a840.py` combines the intended first static core
+selection (16 of the 20 core archive objects; the four old C2 A840GpuAdapter,
+A840GpuRing, A840GpuSmmu and A840TurnipGpuContext objects are filtered out)
+with the 41 Y700 objects. The 57-object relocatable link has no linker
+warnings; 479 symbols are undefined, 455 resolve against the current 4K XNU
+baseline, and 24 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). The next blockers are those 24 dependencies (RPMh/QMP/SCM
+owners, cpuidle latency holds, the ArmCpu `armcpu_spi_set_enabled` export,
+three Y700 GPU helpers and 13 IOSurface/AppleARMIODevice platform symbols), the
+real A840 CLX input, and the OPD static startup/accelerator/display wiring.
+
+OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
+old hand-written C2 A840 units under `../opd/` are still on the branch but are
+not in the first Y700 link. Nothing here is linked into an XNU image and the
+tablet has not been touched.

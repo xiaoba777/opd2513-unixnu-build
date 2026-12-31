@@ -1,0 +1,48 @@
+# Expected unresolved symbols for the core + Y700 A840 relocatable link gate.
+#
+# The link gate lists every undefined symbol in the combined object that is
+# not defined by the current 4K XNU baseline image.  Each symbol here must be
+# provided by a later XNU/platform port.  A new unresolved symbol that is not
+# listed makes the gate fail; trim this file as dependencies are supplied.
+#
+# Format: <Mach-O symbol> <category>
+#
+# Y700 XNU GPU power/ICC/QMP/SCM owners already listed in XNU_DEPS.md.
+_sm8750_rpmh_drv2_owner y700-rpmh-qmp-scm
+_sm8750_rpmh_write_batch y700-rpmh-qmp-scm
+_sm8750_qmp_owner y700-rpmh-qmp-scm
+_sm8750_gcc_vote_owner y700-rpmh-qmp-scm
+_sm8750_scm_owner y700-rpmh-qmp-scm
+#
+# Y700 CPU idle latency holding.
+_sm8750_cpuidle_latency_hold y700-cpuidle
+_sm8750_cpuidle_latency_release y700-cpuidle
+#
+# OPD ArmCpu has armcpu_spi_attach/count but not the Y700 set_enabled export.
+_armcpu_spi_set_enabled armcpu-spi
+#
+# Y700 GPU platform helpers.  Their source files exist in the Y700 tree
+# (A830Votes.cpp and NativeAdrenoGmuMemory.cpp) but are not in the native
+# kext's own compile closure; Y700's kernel supplies them.  OPD's 4K XNU does
+# not yet define them.
+__ZN9A830Votes6bwWordEhbjj y700-gpu-platform
+__Z27NativeAdrenoGmuPlanRequestsPK22NativeAdrenoGmuRequestmmP19NativeAdrenoGmuPlan y700-gpu-platform
+__ZNK21NativeAdrenoGmuMemory3cpuEyy y700-gpu-platform
+#
+# IOSurface / AppleARMIODevice platform symbols.  The Y700 native kext links
+# com.apple.iokit.IOSurface and IOGraphicsFamily and uses IOSurfaceRoot and
+# AppleARMIODevice; the TurnipMetal core user client also uses IOSurfaceRoot.
+# The current OPD 4K XNU baseline image has none of these definitions.
+__ZN13IOSurfaceRoot13lookupSurfaceEjP4task iosurface-platform
+__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj iosurface-platform
+__ZN20IOSurfaceDeviceCache10setCurrentEv iosurface-platform
+__ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE iosurface-platform
+__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb iosurface-platform
+__ZN20IOSurfaceSharedEvent15signalCompletedEy iosurface-platform
+__ZN9IOSurface25deviceCacheForAcceleratorEPvjj iosurface-platform
+__ZNK9IOSurface12getAllocSizeEv iosurface-platform
+__ZNK9IOSurface14getAllocOffsetEv iosurface-platform
+__ZNK9IOSurface19getMemoryDescriptorEv iosurface-platform
+__ZN16AppleARMIODevice10gMetaClassE iosurface-platform
+__ZN16AppleARMIODeviceC2EPK11OSMetaClass iosurface-platform
+__ZN16AppleARMIODeviceD2Ev iosurface-platform

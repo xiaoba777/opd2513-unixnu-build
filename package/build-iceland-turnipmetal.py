@@ -108,8 +108,10 @@ def main():
 
     # The annotator rewrites C headers in place. Work on the staged copy so the
     # checked-in vendor tree stays byte-for-byte what UPSTREAM records.
-    annotate_c_abi_headers([src / 'kernel/ArmSmmu4K'], label='turnipmetal',
-                           bridge_c_path=bridge_c_src)
+    ptrauth_annotated = annotate_c_abi_headers([src / 'kernel/ArmSmmu4K'], label='turnipmetal',
+                                               bridge_c_path=bridge_c_src)
+    bridge_text = bridge_c_src.read_text() if bridge_c_src.is_file() else ''
+    bridge_functions = len(re.findall(r'\b__iceland_cb_bridge_[A-Za-z0-9_]+\s*\(', bridge_text))
 
     common_includes = [
         '-I', str(src),
@@ -160,7 +162,7 @@ def main():
             elif val == '-mllvm' and i + 1 < len(argv) and 'global-dtor' in argv[i + 1]:
                 i += 1
             elif val in ('-xc++', '--driver-mode=g++', '-MD', '-MMD', '-MP', '-fno-rtti', '-fno-exceptions',
-                         '-fapple-kext', '-fno-use-cxa-atexit', '-mkernel', '-fsized-deallocation',
+                         '-fapple-kext', '-fno-use-cxa-atexit', '-fsized-deallocation',
                          '-fc++-static-destructors=none') or val.startswith('-std=') or val.startswith('-stdlib='):
                 pass
             elif val == '-Xclang' and i + 1 < len(argv) and (argv[i + 1].startswith('-W') or
@@ -173,6 +175,9 @@ def main():
                 '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-unused-variable',
                 '-Wno-unused-function', '-Wno-unknown-warning-option', '-Wno-unused-command-line-argument',
                 *common_includes, *extra]
+        # XNU compiles C with -mkernel; without it the C object gets the user
+        # arm64e ABI and the link gate sees a user/kernel ABI mix.
+        require('-mkernel' in cmd, 'C compile recipe lost -mkernel; arm64e ABI would be user, not kernel')
         run(cmd, cwd=rec['directory'])
 
     objects = []
@@ -232,6 +237,9 @@ def main():
         'upstream_manifest_sha256': sha(package / 'UPSTREAM'),
         'sources': source_hashes,
         'bridge_c': bridge_c_src.name if bridge_c_src.is_file() and bridge_c_src.stat().st_size else None,
+        'ptrauth_c_abi_annotations_applied': True,
+        'ptrauth_callback_declarations_annotated': ptrauth_annotated,
+        'ptrauth_c_parameter_bridges': bridge_functions,
         'objects': [p.name for p in objects],
         'archive': str(archive.relative_to(tree)),
         'archive_sha256': sha(archive),
