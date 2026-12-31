@@ -49,6 +49,39 @@ typedef struct TurnipMetalDisplayFrame {
 /* The KMD's export. */
 const TurnipMetalDisplayProvider *turnipmetal_display_provider(void) TURNIPMETAL_DISPLAY_PROVIDER_ATTR;
 
+/* Collects the distinct non-null surfaces of one frame from the request's surfaces, a primary direct slot and
+ * the overlay slots, in that order. Returns Complete with *outCount filled, or Invalid when an argument is
+ * missing or more than TURNIPMETAL_DISPLAY_MAX_SURFACES distinct surfaces are offered. */
+static inline uint32_t TurnipMetalDisplayCollectSurfaces(const void *const *requestSurfaces, unsigned requestCount,
+                                                         const void *primary,
+                                                         const void *const *extraSurfaces, unsigned extraCount,
+                                                         const void *out[TURNIPMETAL_DISPLAY_MAX_SURFACES],
+                                                         unsigned *outCount)
+{
+    if (!outCount) return (uint32_t)TurnipMetalFrameInvalid;
+    *outCount = 0;
+    if (!out || (requestCount && !requestSurfaces) || (extraCount && !extraSurfaces))
+        return (uint32_t)TurnipMetalFrameInvalid;
+    unsigned count = 0;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        const unsigned total = pass == 0 ? requestCount : (pass == 1 ? 1u : extraCount);
+        for (unsigned i = 0; i < total; ++i) {
+            const void *surface = pass == 0 ? requestSurfaces[i] : (pass == 1 ? primary : extraSurfaces[i]);
+            if (!surface) continue;
+            unsigned at = 0;
+            while (at < count && out[at] != surface) ++at;
+            if (at < count) continue;
+            if (count >= (unsigned)TURNIPMETAL_DISPLAY_MAX_SURFACES) {
+                *outCount = 0;
+                return (uint32_t)TurnipMetalFrameInvalid;
+            }
+            out[count++] = surface;
+        }
+    }
+    *outCount = count;
+    return (uint32_t)TurnipMetalFrameComplete;
+}
+
 /* Releases every token a frame holds and returns it to the empty state. A null provider cannot release the tokens;
  * callers only pass a provider their snapshot accepted. */
 static inline void TurnipMetalDisplayFrameRelease(const TurnipMetalDisplayProvider *provider,

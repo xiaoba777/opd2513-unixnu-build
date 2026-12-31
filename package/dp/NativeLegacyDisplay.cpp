@@ -629,7 +629,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 native_legacy_surface_allocation(surface),memory?memory->getLength():0);
         }
         uint32_t submitted=0,retired=0;uint32_t outstanding=0;
-        if(&native_adreno_fences && native_adreno_fences(&submitted,&retired)){const int32_t d=int32_t(submitted-retired);outstanding=d>0?(d>255?255:uint32_t(d)):0;}
+        if(!turnipMetalMode && &native_adreno_fences && native_adreno_fences(&submitted,&retired)){const int32_t d=int32_t(submitted-retired);outstanding=d>0?(d>255?255:uint32_t(d)):0;}
         if(!native_legacy_ring_cap)return;
         const uint32_t n=native_legacy_ring_count;volatile uint64_t *at=native_legacy_ring[n&(native_legacy_ring_cap-1)];
         at[0]=nowUs();
@@ -836,6 +836,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     bool turnipMetalMode=false;
     const TurnipMetalDisplayProvider *turnipProvider=nullptr;
     TurnipMetalDisplayFrame turnipFrame{};
+    bool turnipFailed=false;
     bool gopSurfaceFence=false,gopDirectPipeline=false,gopFenceIrq=false,gopTimedPresent=false,timedKickDeferred=false;
     bool e1HaveSurf=false,fenceWatchArmed=false;
     uint32_t e1SurfTarget[2]={0,0},e1SurfEpoch=0;
@@ -848,7 +849,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint32_t stagedObs5FrameId=0,stagedFenceWaitUs=0;
     uint8_t stagedDigestFlags=0;
     void clearStaged() {
-        if(fenceFor && fenceFor==stagedRequest)TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+        if(fenceFor && fenceFor==stagedRequest) {
+            TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+            turnipFailed=false;
+            if(turnipMetalMode) {
+                fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+            }
+        }
         stagedRequest=nullptr;stagedSlot=-1;stagedStride=0;stagedReady=false;
         stagedContentHash=0;stagedObs5FrameId=0;stagedFenceWaitUs=0;stagedDigestFlags=0;
         stagedE1={};
@@ -857,6 +864,24 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(fenceWatchArmed) {
             fenceWatchArmed=false;
             if(!turnipMetalMode && &native_adreno_disarm_display_watch)native_adreno_disarm_display_watch();
+        }
+    }
+    // Common to the internal and DP-out displays. It must run before either startDirect() or the DP-out setup:
+    // gpu-metal=2 selects the TurnipMetal provider for every instance, and a missing provider must never fall back
+    // to the old native_adreno_* fence path.
+    void initTurnipFence() {
+        disarmFenceWatch();
+        TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+        turnipFailed=false;
+        unsigned metalMode=0;PE_parse_boot_argn("gpu-metal",&metalMode,sizeof(metalMode));
+        turnipMetalMode=(metalMode==2);
+        turnipProvider=nullptr;
+        if(turnipMetalMode) {
+            if(&turnipmetal_display_provider)turnipProvider=turnipmetal_display_provider();
+            fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+            fenceWatchArmed=false;traceGpuComplete=false;
+            if(turnipProvider)IOLog("disp: gpu-metal=2 TurnipMetal fence provider ready\n");
+            else IOLog("disp: gpu-metal=2 TurnipMetal fence provider missing; holding scanout\n");
         }
     }
     IOTimerEventSource *fenceTimer=nullptr;
@@ -980,15 +1005,6 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         gopDirectPipeline=(pipeMode!=0);
         unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));
         gopFenceIrq=(irqMode!=0);
-        unsigned metalMode=0;PE_parse_boot_argn("gpu-metal",&metalMode,sizeof(metalMode));
-        TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
-        turnipMetalMode=(metalMode==2);
-        turnipProvider=nullptr;
-        if(turnipMetalMode) {
-            if(&turnipmetal_display_provider)turnipProvider=turnipmetal_display_provider();
-            if(turnipProvider)IOLog("disp: gpu-metal=2 TurnipMetal fence provider ready\n");
-            else IOLog("disp: gpu-metal=2 TurnipMetal fence provider missing; holding scanout\n");
-        }
         if(!turnipMetalMode && gopFenceIrq && &native_adreno_register_display_wake) {
             fenceWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::fenceWakeFired);
             if(fenceWakeSource) {
@@ -1271,37 +1287,49 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // gpu-metal=2: wait for the display's scanout surfaces through the TurnipMetal provider. The provider snapshots
     // each surface's newest write once; a poll only checks those captured writes, so this path never sleeps on the
     // display work loop and never chases writes submitted after the frame was sampled. Anything other than a
-    // complete frame keeps the previous frame on screen (the timer below polls again).
+    // complete frame keeps the previous frame on screen (the timer below polls again). A non-Busy failure latches
+    // for the request; its own surfaces plus the direct/overlay slots, deduplicated, form the fence list, and more
+    // than four distinct surfaces fail closed.
     bool turnipGpuWrote(const OriginalLegacySwapRequest *request,const DirectSlot *slot,E1Snapshot *outE1,
                         const DirectSlot * const *extraSlots,unsigned extraCount) {
         traceGpuComplete=false;
         if(!outE1)outE1=&pendingE1;
         *outE1={};
+        if(!fenceTimer)return false;
         const uint64_t now=mach_absolute_time();
-        const void *fenceSurfaces[TURNIPMETAL_DISPLAY_MAX_SURFACES];
-        unsigned count=0;
-        auto includeSurface=[&](OSObject *surface) {
-            if(!surface)return;
-            const void *wanted=static_cast<const void *>(surface);
-            for(unsigned i=0;i<count;++i)if(fenceSurfaces[i]==wanted)return;
-            if(count<(unsigned)TURNIPMETAL_DISPLAY_MAX_SURFACES)fenceSurfaces[count++]=wanted;
-        };
-        if(slot)includeSurface(slot->surface);
-        for(unsigned i=0;i<extraCount;++i)if(extraSlots && extraSlots[i])includeSurface(extraSlots[i]->surface);
-        if(!slot && !(extraSlots && extraCount)) {
-            OSObject *requestSurfaces[4]={};
-            memcpy(requestSurfaces,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(requestSurfaces));
-            for(OSObject *surface:requestSurfaces)includeSurface(surface);
-        }
+        const bool latched=turnipFailed;
         uint32_t status=(uint32_t)TurnipMetalFrameLost;
-        if(turnipProvider) {
-            status=turnipFrame.count?TurnipMetalDisplayFramePoll(turnipProvider,&turnipFrame,now):
-                TurnipMetalDisplayFrameSnapshot(turnipProvider,&turnipFrame,fenceSurfaces,count,now);
+        if(!latched) {
+            if(turnipFrame.count) {
+                status=turnipProvider?TurnipMetalDisplayFramePoll(turnipProvider,&turnipFrame,now):
+                    (uint32_t)TurnipMetalFrameLost;
+            } else if(!turnipProvider) {
+                status=(uint32_t)TurnipMetalFrameLost;
+            } else {
+                const void *fenceSurfaces[TURNIPMETAL_DISPLAY_MAX_SURFACES];
+                unsigned count=0;
+                OSObject *requestSurfaces[4]={};
+                memcpy(requestSurfaces,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(requestSurfaces));
+                const void *requestPoints[4];
+                for(unsigned i=0;i<4;++i)requestPoints[i]=static_cast<const void *>(requestSurfaces[i]);
+                if(extraCount>(unsigned)TURNIPMETAL_DISPLAY_MAX_SURFACES) {
+                    status=(uint32_t)TurnipMetalFrameInvalid;
+                } else {
+                    const void *extraPoints[TURNIPMETAL_DISPLAY_MAX_SURFACES];
+                    for(unsigned i=0;i<extraCount;++i)
+                        extraPoints[i]=(extraSlots && extraSlots[i])?static_cast<const void *>(extraSlots[i]->surface):nullptr;
+                    const uint32_t gathered=TurnipMetalDisplayCollectSurfaces(requestPoints,4,
+                        slot?static_cast<const void *>(slot->surface):nullptr,extraPoints,extraCount,fenceSurfaces,&count);
+                    status=gathered==(uint32_t)TurnipMetalFrameComplete?
+                        TurnipMetalDisplayFrameSnapshot(turnipProvider,&turnipFrame,fenceSurfaces,count,now):gathered;
+                }
+            }
         }
         if(status==(uint32_t)TurnipMetalFrameComplete) {
             TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
             if(fenceTimer)fenceTimer->cancelTimeout();
             traceGpuComplete=true;
+            turnipFailed=false;
             lastFenceWaitUs=0;
             if(fenceSince) {
                 uint64_t ns=0;
@@ -1317,7 +1345,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             fenceFor=nullptr;
             return true;
         }
-        if(status!=(uint32_t)TurnipMetalFramePending)TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+        if(!latched && status!=(uint32_t)TurnipMetalFramePending) {
+            TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+            // Unknown, lost and invalid stay failed for this request: re-snapshotting later could start waiting for
+            // a write that appeared after the frame was sampled. Only a contended lock (Busy) is worth retrying.
+            if(status!=(uint32_t)TurnipMetalFrameBusy)turnipFailed=true;
+        }
         if(!fenceSince) {
             fenceSince=now;
             native_legacy_direct[9]=native_legacy_direct[9]+1;
@@ -1341,12 +1374,15 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(!outE1)outE1=&pendingE1;
         if(fenceFor!=request) {
             TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+            turnipFailed=false;
             disarmFenceWatch();
             fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
             e1HaveSurf=false;e1SurfTarget[0]=e1SurfTarget[1]=0;e1SurfEpoch=0;
             e1StartUs=e1SurfReadyUs=e1GlobalReadyUs=0;e1Flags=0;
         }
         if(turnipMetalMode)return turnipGpuWrote(request,slot,outE1,extraSlots,extraCount);
+        // A DP-out timer failure must not turn the old fence wait into a skip either.
+        if(!fenceTimer)return false;
         uint32_t submitted=0,retired=0,detail[3]={0,0,4};
         // Preserve the CPU-only backend when no GPU fence interface is linked.
         if(!&native_adreno_surface_fence && !&native_adreno_fences_detail && !&native_adreno_fences) {
@@ -1497,7 +1533,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             if(fenceFor)native_legacy_e1_stats[12]=native_legacy_e1_stats[12]+1;
         } else if(fenceWatchArmed) {
             fenceWatchArmed=false;
-            if(&native_adreno_disarm_display_watch)native_adreno_disarm_display_watch();
+            if(!turnipMetalMode && &native_adreno_disarm_display_watch)native_adreno_disarm_display_watch();
             if(fenceFor)native_legacy_e1_stats[13]=native_legacy_e1_stats[13]+1;
         }
         if(stagedRequest && !stagedReady) {
@@ -2028,6 +2064,7 @@ public:
                 __atomic_store_n(&gPrimaryDisplay,nullptr,__ATOMIC_RELEASE);
             __atomic_store_n(&gDirectDisplay,nullptr,__ATOMIC_RELEASE);
             TurnipMetalDisplayFrameRelease(d->turnipProvider,&d->turnipFrame);
+            d->turnipFailed=false;
             d->fenceFor=nullptr;d->fenceTarget=0;d->fenceSince=0;d->fenceCaptured=false;d->fenceSlow=false;d->traceGpuComplete=false;
             d->timedKickDeferred=false;
             return kIOReturnSuccess;
@@ -2063,6 +2100,7 @@ public:
         unsigned observe=0;
         phase1=PE_parse_boot_argn("phase1-obs",&observe,sizeof observe) && observe==1;
         if(!startDisplay(provider))return false;
+        initTurnipFence();
         if(phase1) {
             if(!gPhase1LatchLock) gPhase1LatchLock = IOLockAlloc();
             if(!gPhase1LatchRing) gPhase1LatchRing = static_cast<Phase1DisplayLatchRecord *>(IOMallocData(kPhase1LatchRingCap * sizeof(Phase1DisplayLatchRecord)));
@@ -2386,7 +2424,7 @@ public:
         }
         if(dpOut && !half && !gpuBypass && &iceland_dpout_direct_map && &iceland_dpout_direct_flip) {
             if(dpoLatchReq) {transferred=true;return;}
-            if(fenceTimer && !gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
+            if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
             const int dslot=dpoDirectSlot(surface,memory,allocation,uint32_t(sourceStride));
             if(dslot>=0) {
                 noteScanTaken(request,dpoSlots[dslot].memory);
@@ -2662,6 +2700,7 @@ public:
         scanReturn.reset();
         snapshotPin.cancelPendingWork();
         TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
+        turnipFailed=false;
         fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;
         for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
         gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;timedKickDeferred=false;

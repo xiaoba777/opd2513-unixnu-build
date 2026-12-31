@@ -250,6 +250,34 @@ int main()
         TurnipMetalDisplayFrameRelease(nullptr, nullptr);
     }
 
+    // Surface lists include the request's surfaces alongside the primary and overlay slots, dedupe, and refuse overflow.
+    {
+        static int a, b, c, d, e;
+        const void *request[4] = {&a, &b, nullptr, &d};
+        const void *extra[1] = {&b};
+        const void *out[4] = {};
+        unsigned count = 99;
+        assert(TurnipMetalDisplayCollectSurfaces(request, 4, nullptr, extra, 1, out, &count) ==
+               static_cast<uint32_t>(TurnipMetalFrameComplete));
+        assert(count == 3 && out[0] == &a && out[1] == &b && out[2] == &d);
+        count = 99;
+        assert(TurnipMetalDisplayCollectSurfaces(request, 4, &c, extra, 1, out, &count) ==
+               static_cast<uint32_t>(TurnipMetalFrameComplete));
+        assert(count == 4 && out[0] == &a && out[1] == &b && out[2] == &d && out[3] == &c);
+
+        const void *overflowRequest[4] = {&a, &b, &c, &d};
+        const void *overflowExtra[1] = {&e};
+        assert(TurnipMetalDisplayCollectSurfaces(overflowRequest, 4, &c, overflowExtra, 1, out, &count) ==
+               static_cast<uint32_t>(TurnipMetalFrameInvalid));
+        assert(count == 0);
+        assert(TurnipMetalDisplayCollectSurfaces(nullptr, 1, nullptr, nullptr, 0, out, &count) ==
+               static_cast<uint32_t>(TurnipMetalFrameInvalid));
+        assert(TurnipMetalDisplayCollectSurfaces(nullptr, 0, nullptr, nullptr, 0, nullptr, &count) ==
+               static_cast<uint32_t>(TurnipMetalFrameInvalid));
+        assert(TurnipMetalDisplayCollectSurfaces(nullptr, 0, nullptr, nullptr, 0, out, nullptr) ==
+               static_cast<uint32_t>(TurnipMetalFrameInvalid));
+    }
+
     std::puts("TurnipMetal display fence tests passed");
     return 0;
 }
