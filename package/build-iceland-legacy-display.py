@@ -408,7 +408,8 @@ public:
     require(old_pwr in disp_text, 'announcePoweredByFirmware state request not found in NativeLegacyDisplay.cpp')
     disp_src.write_text(disp_text.replace(old_pwr, new_pwr, 1))
     disp_obj = out / 'NativeLegacyDisplay.o'
-    compile_cpp(disp_src, disp_obj, ('-I', str(out), '-I', str(gop_dir), '-I', str(dp_dir)))
+    compile_cpp(disp_src, disp_obj, ('-I', str(out), '-I', str(gop_dir), '-I', str(dp_dir),
+                                     '-I', str(pkg / 'turnipmetal')))
 
     raw = disp_obj.read_bytes()
     syms = object_symbols(raw)
@@ -769,7 +770,7 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
     run(['xcrun', 'ar', 'rcs', str(archive), *map(str, archive_objs)])
 
     sources = [
-        disp_src, gop_dir / 'NativeLegacyRequest.h', gop_dir / 'NativeGOPPresenter.cpp',
+        disp_src, pkg / 'turnipmetal' / 'TurnipMetalDisplay.h', gop_dir / 'NativeLegacyRequest.h', gop_dir / 'NativeGOPPresenter.cpp',
         gop_dir / 'NativeGOPWire.h', gop_dir / 'NativeHalfCodes.h', gop_dir / 'NativeLatchSchedule.h',
         gop_dir / 'NativeScanReturn.h', gop_dir / 'NativeSnapshotPin.h', gop_dir / 'NativeTimedPresent.h',
         probe_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,

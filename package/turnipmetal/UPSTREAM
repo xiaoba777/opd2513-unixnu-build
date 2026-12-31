@@ -23,8 +23,9 @@ Local OPD C2 changes (not upstream):
   40c4984ee1e39c11037a52fec6cfd980d2567cba3dcddeb100d367d001e94093, and
   GpuPlatform.h
   311fda0f5b54da1d9947fa99d65931ad77dd83f831b36bd0efbea304e0e30e0e.
-- tests/kernel/surface-snapshot.cpp and tests/run-kernel-host.sh are OPD
-  additions, not upstream files.
+- tests/kernel/surface-snapshot.cpp, tests/run-kernel-host.sh,
+  package/turnipmetal/TurnipMetalDisplay.h, tests/TurnipMetalDisplayTest.cpp
+  and README.md are OPD additions, not upstream files.
 The SHA-256 section below covers the current upstream files after these
 changes; the pre-change hashes remain in git history at commit 80d99d1.
 
