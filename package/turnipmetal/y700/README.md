@@ -75,10 +75,16 @@ cross-checking.
 
 ## Current state
 
-The imported tree is not yet compiled against the OPD 4 KiB XNU. The next
-blockers are the real A840 CLX input, the OPD 4K compile gate, and the XNU
-GPU-power support listed in `XNU_DEPS.md`. OPD's board, OPP and profile
-headers are generated under
+The Y700 A840 static set now compiles against the OPD 4 KiB XNU:
+`package/build-iceland-y700-a840.py` produces 41 objects (33 C++, 8 C) with no
+warnings in `build/y700-a840/libY700A840.a`. The native-kext
+service/accelerator/display/glue units are excluded; `BaldurGpuTries.cpp`
+stays because the watch code depends on its counter I/O. The gate has not
+applied the core's C-ABI ptrauth annotations and has not been linked with the
+TurnipMetal core or XNU yet. The next blockers are that ABI/link pass, the
+real A840 CLX input, the XNU GPU-power support listed in `XNU_DEPS.md`, and
+the OPD static startup/accelerator/display wiring. OPD's board, OPP and
+profile headers are generated under
 `../opd/y700/`; the old hand-written C2 A840 units under `../opd/` are still on
 the branch but are no longer the active hardware layer. Nothing here is linked
 into an XNU image and the tablet has not been touched.

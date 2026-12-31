@@ -119,6 +119,30 @@ macro and must provide `A840ClxOpd.h` with `kA840ClxOpd` generated from a
 local A6XX catalog; the GPL source values stay out of Git. Without that
 generated header the build fails instead of silently using the fixture.
 
+## Y700 A840 compile-only gate
+
+`package/build-iceland-y700-a840.py` builds the first static Y700 A840 object
+set with the OPD 4 KiB XNU compile record: **41 objects (33 C++, 8 C)** with
+no compiler warnings, archived as `build/y700-a840/libY700A840.a`
+(3,496,560 bytes, SHA-256
+`0ed4d22c8e51d681d394147a48480972f3c6c896c85a2bfe477d35a4516ad76c` at this
+run). The gate uses the OPD `Profile.h`, `BaldurGpuBoard.h`,
+`A840_OPD_COMPILE_ONLY`, OPD firmware metadata and the imported Y700 sources.
+
+Excluded from the static set: `BaldurGpu.cpp` (native-kext entry/firmware
+service), `BaldurGpuAccelerator.cpp`, `BaldurGpuDisplay.cpp` and
+`NativeKextGlue.cpp`. `BaldurGpuTries.cpp` stays because `BaldurGpuWatch.cpp`
+reads/writes its none-stays counter; automatic recovery itself remains off in
+the first static path. The TurnipMetal core is not compiled by this gate; the
+separate core gate owns it and the final link must combine both object sets.
+
+The gate does not apply the core's C-ABI ptrauth annotations to the Y700 C
+kit headers (the report records `ptrauth_c_abi_annotations_applied: false`).
+That ABI pass and a relocatable/link-only check of core + Y700 are still
+required before an XNU image. The archive and report are kept outside Git
+under `turnipmetal-opd/artifacts/c2-slice-y700-a840/` and
+`turnipmetal-opd/logs/c2-slice-y700-a840-*`.
+
 ## Still open
 
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
@@ -128,13 +152,12 @@ generated header the build fails instead of silently using the fixture.
 - The real A840 CLX operating limits are not available in this checkout. A
   bootable image must generate `A840ClxOpd.h` from a local A6XX catalog; the
   compile-only protocol fixture is not hardware data.
-- The runtime AOP catalog code is in source and its Profile/CLX fixture is in
-  the host tests. `A840Catalog.cpp` has not yet been compiled against the OPD
-  4K XNU headers, and the final boot arg/backend still needs to set
-  `baldur-gpu-db=1` and call `A840Catalog::load()`.
-- The full A840 sources still need the OPD 4K XNU headers/IOKit include set
-  (the board/static-assert headers, RSCC bound and Profile/CLX fixture compile
-  host-side).
+- The runtime AOP catalog code compiles in the Y700 gate, but the final boot
+  arg/backend still needs to set `baldur-gpu-db=1` and call
+  `A840Catalog::load()`.
+- The Y700 A840 static archive is compile-only. The C-ABI ptrauth annotations
+  for its C kit headers, a combined core + Y700 relocatable/link-only gate,
+  and the final XNU link are still outstanding.
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
   Y700 GPU platform, so `XNU_DEPS.md` lists the XNU RPMh/QMP/shared-word
   dependencies to port; the exact minimal set is not verified yet.

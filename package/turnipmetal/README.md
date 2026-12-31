@@ -26,7 +26,18 @@ power/clock/ICC/DRV-2), so the required Y700 XNU support listed in
 generated from the OPD live.dts into `opd/y700/A840ProfileOpd.h`, and the OPD
 board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
 `Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
-input and the 4K compile gate are still pending.
+input and the XNU link are still pending. The static Y700 A840 source set has
+passed a 4K XNU compile-only gate: 41 objects (33 C++, 8 C), 3,496,560 B
+archive, no compiler warnings. The compile gate is:
+
+```sh
+python3 package/build-iceland-y700-a840.py \
+  --tree "$TREE" --device "$DEVICE" --compile-only
+```
+
+It excludes the Y700 native-kext entry/accelerator/display/glue units and does
+not compile the TurnipMetal core; a later link gate must combine both archives
+and apply the C-ABI ptrauth annotations. See `y700/PORTING.md`.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is
