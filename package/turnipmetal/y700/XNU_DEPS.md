@@ -1,6 +1,6 @@
 # Y700 GPU platform: XNU dependencies for OPD 4K XNU
 
-Status 2027-01-01 (R42). The user chose the full Y700 GPU platform, including
+Status 2027-01-01 (R43). The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
 OPD 4K XNU tree. The GPU platform's ArmCpu, CPU-idle, IOSurface and RPMh/QMP
@@ -16,7 +16,8 @@ branches. The relocatable gate resolves 464/464 and
 use the gate's `ld -r` combined object: it force-loads the filtered core and
 Y700 archives and adds the legacy compat archive. R42 built full host boot
 images with the R42 kernel and a TurnipMetal-only addon; no device validation
-has run. The gate
+has run. R43 added the committed full-image wrapper without changing the kernel
+or the R42 host images. The gate
 reads the 4K XNU kernel image only as a symbol reference; no XNU source was
 changed for it. The reproducible profile overlays are tracked under
 `profiles/y700-4k/` and materialized by
@@ -151,8 +152,9 @@ shared words and must not be duplicated.
 The link gate fails on any undefined symbol not in the allowlist and on stale
 allowlist entries. The allowlist is empty now and must remain empty for the
 final link. The full host suite passes, including `QcomOwnerLockTest`,
-`A840ClxHeaderTest`, `Y700CompatContractTest` and `Y700ProfileTest`; the latest
-log is `turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`.
+`A840ClxHeaderTest`, `Y700CompatContractTest`, `Y700ProfileTest` and
+`Y700FullImageTest`; the latest log is
+`turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
 
 ## Candidate Y700 XNU patches
 
@@ -291,6 +293,7 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `scripts/build-iceland-y700-kernel.py` materializing it in a separate board
   worktree and running the kernel build. The root 16 KiB NativeMetal board and
   defconfig stay the default. R42 built the full host payload, TurnipMetal-only
-  addon and boot images; a committed full-image wrapper and device validation
+  addon and boot images. R43 added the committed full-image wrapper and host
+  tests; the first wrapper-driven full-image rebuild and device validation
   (requiring explicit user approval) remain. The link gate still needs an
   existing native kernel baseline in the selected output root.

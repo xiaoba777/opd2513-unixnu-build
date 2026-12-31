@@ -14,8 +14,8 @@ Two host stages have been exercised:
   wrapper) through UniXNU's `payload`/`firmware`/`bootimg` steps and
   `scripts/pack-opd2513-bootimg.py`. R41 built the first complete
   TurnipMetal-only host images; R42 rebuilt the kernel and images with the GPU
-  TSENS telemetry bridge. A dedicated wrapper for this stage is not in this
-  repository yet.
+  TSENS telemetry bridge, and R43 added the committed wrapper
+  `scripts/build-iceland-y700-full-image.py` for this stage.
 
 No command here accesses the tablet, uses `adb`/`fastboot`, or writes `boot_a`
 or `/data/adb/macos`. The R41 and R42 images are host-only and carry
@@ -126,6 +126,9 @@ git worktree remove <board-dir>
 
 ## Full host image (R41)
 
+R43's wrapper automates this stage; the R41 manual sequence below remains the
+validated command reference and the provenance of the R41 images.
+
 The kernel-only wrapper above stops after the kernel. A full host image needs
 the runtime/payload and firmware stages as well. The R41 image reused the R40
 kernel (`60633425...`) and an already-built package, then rebuilt payload and
@@ -174,8 +177,8 @@ python3 /absolute/path/to/wrap-opd2513-avb96.py \
 
 On a clean output root, build the kernel and package first. The R41 image
 reused the R40 kernel and package; payload/firmware and the boot images were
-rebuilt with the final runtime settings. A dedicated wrapper for the full
-image stage is still to be added.
+rebuilt with the final runtime settings. At R41 this stage was manual; R43 adds
+the wrapper described below.
 
 R41 checks:
 
@@ -272,8 +275,70 @@ argument without removing a retained one, and no device validation has run.
 The R42 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r42/`
 and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r42/`;
 kernel-only evidence is under `turnipmetal-opd/artifacts/y700-4k-kernel-r42/`
-and `.../backups/y700-4k-kernel-r42/`. The latest host suite log is
+and `.../backups/y700-4k-kernel-r42/`. The R42 host suite log is
 `turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`.
+
+## Full-image wrapper (R43)
+
+`scripts/build-iceland-y700-full-image.py` automates the full-image stage
+above. It consumes the board worktree and kernel/package outputs produced by
+`scripts/build-iceland-y700-kernel.py`; it does not rebuild the kernel. It
+requires the same external inputs as the R41/R42 runs (UEFI checkout, seed,
+prebuilt runtime base addon/trust, TurnipMetal bundle and metadata, gen80200
+firmware directory and the external AVB wrapper).
+
+The wrapper:
+
+- validates that the materialized board is the verified 4K Y700 profile
+  (required Y700 GPU boot arguments, `payload.runtime.gpu_addon=true`, the
+  4K/NativeMetal-off defconfig and the 1000-byte command-line limit) and that
+  `kernel.json` reports a 4096-byte, completely mapped `MH_FILESET`;
+- runs `ipsw fetch` (unless `--skip-ipsw-fetch`), `build payload firmware`,
+  `bootimg`, `pack-opd2513-bootimg.py` and the 96 MiB AVB wrapper in order,
+  using the direct Y700 link archives and runtime environment of the R42 build;
+- refuses to overwrite an existing `--out` and fails if the full-image stage
+  changes `kernel.macho`;
+- collects the images, metadata, addon, owner trust cache, runtime reports and
+  a copy of the board profile into the new output directory; verifies hashes
+  and sizes, the 224 MiB trailer limit, `hardware_tested=false`, the 991-byte
+  command line, the absence of old C2 GPU arguments, zero NativeMetal addon
+  entries, the TurnipMetal bundle files and hashes, the ShengAudio and bootshim
+  entries, the GPU firmware files and helper, and the owner trust cache's
+  loader format with both TurnipMetal CDHashes and the helper CDHash; and
+  writes `summary.json` and `SHA256SUMS`;
+- is host-only. It never calls `adb`/`fastboot`, never boots or reboots a
+  device, and never writes `boot_a` or `/data/adb/macos`. It does not enable
+  `baldur-gpu-top`; that stays whatever the materialized profile specifies.
+
+Example (the kernel must already be built, and paths must be absolute without
+shell-unsafe characters):
+
+```sh
+python3 scripts/build-iceland-y700-full-image.py \
+  --core-dir ../UniXNU --board-dir ../opd2513-unixnu-build-y700-4k \
+  --out-root ../UniXNU/out --target DEBUG \
+  --uefi ../uefi-iceland --seed ../data-seed.dbr \
+  --runtime-base ../inputs/y700-runtime-base-4k \
+  --turnipmetal-bundle /absolute/path/TurnipMetal.bundle \
+  --turnipmetal-metadata /absolute/path/TurnipMetal.json \
+  --gpu-firmware-dir ../inputs/gpu-fw \
+  --avb-wrapper /absolute/path/wrap-opd2513-avb96.py \
+  --out ../dist-y700-r43
+```
+
+Use `--dry-run` to validate the inputs and print the commands without building.
+The wrapper needs the prebuilt runtime base; a from-source runtime base build
+is still not supported by this tool.
+
+`tests/Y700FullImageTest.py` is part of `scripts/test-gpu-policy.sh` and covers
+the profile/argument guards, command plan, environment, output verification
+(including negative cases), summary/checksums and a CLI dry-run. The wrapper was
+also run with `--dry-run` against the actual R42 board and kernel, and its
+verifier was run against the actual R42 full-image evidence; both passed. No
+new host image was produced in R43, so the R42 host images remain the latest
+images and the first wrapper-driven full-image rebuild remains. The latest host
+suite log is
+`turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
 
 ## Output and limits
 

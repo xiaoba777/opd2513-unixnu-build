@@ -1,9 +1,10 @@
 # Y700 A840 stack to OPD 4K XNU: port plan
 
-Status 2027-01-01 (R42). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
+Status 2027-01-01 (R43). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
 plus the OPD surface-wait additions in `package/turnipmetal/kernel/`. The R42 4K
-Y700 kernel and full host boot images are built and prelinked; no device
-validation has run. R42 adds the live GPU TSENS bridge described below.
+Y700 kernel and full host boot images remain the latest built images; no device
+validation has run. R42 added the live GPU TSENS bridge and R43 added the
+committed full-image wrapper.
 
 ## First 4K link: static, not a native kext
 
@@ -283,8 +284,35 @@ rebuilt, so the R42 addon, trust cache and firmware FD hashes differ from R41.
 The R42 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r42/`
 and `.../UniXNUBuild/backups/y700-4k-full-image-r42/`; kernel-only evidence is
 under `turnipmetal-opd/artifacts/y700-4k-kernel-r42/` and
-`.../UniXNUBuild/backups/y700-4k-kernel-r42/`. The latest host suite log is
+`.../UniXNUBuild/backups/y700-4k-kernel-r42/`. The R42 host suite log is
 `turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`.
+
+## R43 full-image wrapper
+
+R43 adds `scripts/build-iceland-y700-full-image.py`, which wraps the full-image
+stages validated in R41/R42: `ipsw fetch`, `build payload firmware`, `bootimg`,
+`pack-opd2513-bootimg.py` and the 96 MiB AVB wrapper. It consumes the
+materialized 4K Y700 board and the kernel/package outputs of
+`scripts/build-iceland-y700-kernel.py`; it does not rebuild the kernel and does
+not support a from-source runtime base yet.
+
+The wrapper rejects the default 16 KiB/NativeMetal board, a non-4096 or
+incompletely mapped kernel, an existing output directory and an unexpected
+kernel change. It verifies hashes and sizes, the 224 MiB trailer limit,
+`hardware_tested=false`, the 991-byte command line, the absence of old C2 GPU
+arguments, zero NativeMetal addon entries, the TurnipMetal bundle files and
+hashes, the ShengAudio and bootshim entries, the GPU firmware files and helper,
+and the owner trust cache's loader format with both TurnipMetal CDHashes and the
+helper CDHash. It writes `summary.json` and `SHA256SUMS` in the new output
+directory. It is host-only and never calls `adb`/`fastboot` or touches a device.
+
+Host validation: `tests/Y700FullImageTest.py` is included in
+`scripts/test-gpu-policy.sh`; `--dry-run` was run against the actual R42 board
+and kernel, and the verifier was run against the actual R42 full-image
+evidence. Both passed. No new host image was built in R43, so R42 remains the
+latest host image; the first wrapper-driven full-image rebuild remains. The
+R43 host suite log is
+`turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
 
 ## Legacy GPU/SMMU compatibility archive
 
@@ -839,9 +867,10 @@ firmware preparation still need device validation.
   full-image profile adds the 991-byte boot argument set and
   `payload.runtime.gpu_addon=true`. `scripts/build-iceland-y700-kernel.py` builds
   the kernel in a separate board worktree while the 16 KiB NativeMetal default
-  stays untouched. The R42 host boot images are built, but a full-image wrapper
-  is not yet committed and the Y700 link gate still needs a native kernel
-  baseline under the selected output root.
+  stays untouched. The R42 host boot images are built and the R43 full-image
+  wrapper is committed and host-tested; the first wrapper-driven full-image
+  rebuild and device validation remain, and the Y700 link gate still needs a
+  native kernel baseline under the selected output root.
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
   resolves the IRQ and window data above and the OPD IDR2/IRQ-list match gives
   confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU

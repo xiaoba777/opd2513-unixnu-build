@@ -35,6 +35,7 @@ python3 tests/IOSurfaceBindingsTest.py
 python3 tests/A840ClxHeaderTest.py
 python3 tests/Y700CompatContractTest.py
 python3 tests/Y700ProfileTest.py
+python3 tests/Y700FullImageTest.py
 
 for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest TapAutoPolicyTest TurnipMetalDisplayTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \

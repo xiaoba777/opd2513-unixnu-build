@@ -39,8 +39,10 @@ payload and boot images using the R40 kernel and a 66-entry TurnipMetal-only
 addon (zero NativeMetal entries, with audio and GPU firmware); the images are
 host-only and no device validation has run. R42 rebuilt the 4K kernel with the
 live GPU TSENS telemetry bridge and regenerated the host images, runtime addon,
-trust cache and firmware; those images are also host-only. The reproducible
-opt-in overlays
+trust cache and firmware; those images are also host-only. R43 added the
+committed full-image wrapper `scripts/build-iceland-y700-full-image.py`; no
+new host image was built in R43, so R42 remains the latest host image. The
+reproducible opt-in overlays
 are tracked in `profiles/y700-4k/` and materialized by
 `scripts/build-iceland-y700-kernel.py`; the root board/defconfig remain the
 default 16 KiB NativeMetal route. The static Y700 A840 source set has also

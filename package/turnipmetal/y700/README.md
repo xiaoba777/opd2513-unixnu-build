@@ -161,8 +161,9 @@ profile is in `../opd/y700/BOOT_ARGS.md`; the R42 full-image profile has it in
 `payload.kernel_args` and refuses `fb-gpu=1`, and `payload.runtime.gpu_addon` is
 true for the full-image stage. The R42 host image built the complete 66-entry
 TurnipMetal-only addon (ShengAudio HAL and GPU firmware included) plus the boot
-images. The kernel-only wrapper still stops at the kernel; the full-image
-command is in `profiles/y700-4k/README.md`. The device series also contains
+images. The kernel-only wrapper still stops at the kernel; R43's
+`scripts/build-iceland-y700-full-image.py` wraps the full-image stage with
+input and output validation (see `profiles/y700-4k/README.md`). The device series also contains
 `iceland-turnipmetal-gpu-addon-probe.patch` and
 `iceland-cpuidle-honor-hold-mask.patch`; both are built into the R42 kernel used
 by the R42 image (compiled-source checks in `PORTING.md`). Device validation of
