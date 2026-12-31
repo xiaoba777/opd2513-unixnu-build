@@ -231,6 +231,29 @@ still to be built. The host gate `tests/kernel/a840-context.cpp` uses a real
 zeroed tails, client-pool start, duplicate preparation and rollback after a
 fixed-address collision.
 
+## Slice 3h: TurnipMetal IOAccelerator service (compile-only)
+
+`A840TurnipAccelerator.h/.cpp` defines the new accelerator service. It looks up
+(or loads once) IOGraphicsFamily's `IOAccelerator` metaclass, registers an
+`AGXAccelerator` class at runtime, attaches an instance to the platform, and
+sets `MetalPluginName=TurnipMetal`, `MetalPluginClassName=TurnipMetalDevice`,
+the Qualcomm vendor id, the chip id and the usual
+`NativeSandboxGrantProcess` list. It calls `GpuStart(device, this, config)`
+before `registerService()`, and its `newUserClient` forwards to
+`GpuNewUserClient`. The `AGXAccelerator` class name is kept from the native
+path for Metal discovery and sandbox compatibility; this is a new class, not
+the old `NativeAdrenoAccelerator.o`, which stays out of the image. A bounded
+3.15 s wait loads IOGraphicsFamily once; an existing class with that name or an
+unexpected base layout is refused. The sandbox client list can be overridden
+with `turnipmetal-clients` (or the older `iceland-gpu-clients`).
+
+No backend calls this yet and there is no host test for it; the 4K XNU
+compile-only gate compiles the new object. The future startup backend must call
+`a840::A840TurnipAcceleratorPublish(device, config)` after the GPU
+context/SMMU/ring are ready, and the final link must pull this object in. The
+device-side behavior (class name/base, sandbox grants and timing against
+IOGraphicsFamily) still needs validation.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the
@@ -251,12 +274,11 @@ path (`NativeAdrenoGpuContext`, `NativeAdrenoSubmit`, `NativeAdrenoUserClient`,
 `ArmSmmu4KProgram/Context` objects must not be force-loaded into the final
 image; new `ArmSmmu4KPaged` is required.
 
-The GPU context buffer layout is now in `A840TurnipGpuContext`; its SMMU/CP
-start wiring is still to be built. This leaves the CP and SMMU start sequence,
-the new TurnipMetal `IOAccelerator` service
-(`MetalPluginName=TurnipMetal`, `MetalPluginClassName=TurnipMetalDevice`,
-`newUserClient` to `GpuNewUserClient`), and a relocatable link-only gate that
-checks the old/new object split and remaining unresolved symbols. The old DCVS
+The GPU context buffer layout is in `A840TurnipGpuContext`; the accelerator
+service is in `A840TurnipAccelerator` (not yet called by any backend). Their
+SMMU/CP start wiring and the new service's device-side behavior are still to
+be built. This leaves the CP and SMMU start sequence and a relocatable link-only
+gate that checks the old/new object split and remaining unresolved symbols. The old DCVS
 thread also reads `gRing.completedFence()`, which must be fed by the new ring
 bridge's completion value if the old DCVS is kept.
 

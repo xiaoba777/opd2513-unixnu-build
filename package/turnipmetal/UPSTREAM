@@ -30,6 +30,7 @@ Local OPD C2 changes (not upstream):
   opd/A840GpuRing.cpp, opd/A840GpuSmmu.h, opd/A840GpuSmmu.cpp,
   opd/A840GpuHangMonitor.h, opd/A840GpuHangMonitor.cpp,
   opd/A840TurnipGpuContext.h, opd/A840TurnipGpuContext.cpp,
+  opd/A840TurnipAccelerator.h, opd/A840TurnipAccelerator.cpp,
   tests/kernel/a840-adapter.cpp,
   tests/kernel/a840-scheduler.cpp, tests/kernel/a840-hangcheck.cpp,
   tests/kernel/a840-recover.cpp, tests/kernel/a840-space.cpp,
