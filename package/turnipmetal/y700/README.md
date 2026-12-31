@@ -167,4 +167,7 @@ the rebuilt native kernel entry plus retained Apple kexts, including
 `com.apple.iokit.IOSurface`. The Y700 hardware layer links into the kernel entry,
 not as a separate kext; its calls to retained kexts use XnuPrelink N_ABS
 adapters. No full host boot payload or boot image has been built, no device boot
-has run, and the tablet has not been touched.
+has run, and the tablet has not been touched. The reproducible profile overlays
+are in `profiles/y700-4k/` and are materialized by
+`scripts/build-iceland-y700-kernel.py`; the default 16 KiB NativeMetal board
+and defconfig are unchanged.

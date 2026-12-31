@@ -35,7 +35,10 @@ host gates. The R39 final 4K Y700 kernel was then linked and prelinked
 `3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`;
 `mapping_complete=true`, 10/10 IOSurface redirects to
 `com.apple.iokit.IOSurface`). It is still only a kernel: no full host boot
-payload/addon and no device validation. The static Y700 A840 source set has also
+payload/addon and no device validation. The reproducible opt-in overlays are
+now tracked in `profiles/y700-4k/` and materialized by
+`scripts/build-iceland-y700-kernel.py`; the root board/defconfig remain the
+default 16 KiB NativeMetal route. The static Y700 A840 source set has also
 passed a 4K XNU compile-only gate: 46 source objects (37 C++, 9 C),
 3,916,176 B archive, no compiler warnings. That gate applies the shared C-ABI
 ptrauth annotations, keeps XNU's `-mkernel` for C objects, verifies every file

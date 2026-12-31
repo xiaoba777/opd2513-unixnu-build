@@ -1,0 +1,248 @@
+# Opt-in OPD2513 Y700 A840 4K TurnipMetal-only kernel profile.
+# Materialize with scripts/build-iceland-y700-kernel.py; it substitutes the
+# external CLX header path from --clx-header. The repository root board.toml and
+# configs/iceland_macos_defconfig stay on the default 16 KiB NativeMetal route.
+
+schema_version = 2
+
+[board]
+name = "iceland"
+soc = "SM8850P"
+soc_source = "sm8850"
+os_profile = "macos-27.3-26C5035r"
+description = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 16 GB RAM, 3392x2400)"
+kit = "iceland"
+
+[userdata]
+# Dedicated non-overlapping 300.000 GiB UniXNU partition (sda20 "unixnu", merged 155 GiB WinData sda21 back into unixnu).
+first_lba = 45801216
+last_lba = 124444415
+lba_bytes = 4096
+
+[components]
+# Phase 1-2 core bring-up components registered in upstream UniXNU components.toml.
+# Phase 3 adds UFS 4.1 + watchdog/persistent log; Phase 6-7 add display/touch/Adreno840/Wi-Fi/BT/USB.
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "RamBlock",
+  "VerifiedRoot",
+  "ArmSmmu4K",
+  "AdrenoFirmware",
+  "AdrenoPM4",
+]
+
+[kernel]
+defconfig = "iceland_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/macos.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-libpthread-kernel.py",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  "build-iceland-source-storage.py",
+  "build-iceland-legacy-display.py --y700-gpu --output-dir build/native-legacy-display",
+  "build-iceland-turnipmetal.py --compile-only",
+  "build-iceland-y700-a840.py --bootable --clx-header @Y700_CLX_HEADER@",
+  "link-iceland-y700-a840.py --link-only --require-bootable",
+  "build-iceland-y700-compat.py",
+  "prepare-iceland-y700-link.py",
+]
+
+[kernel.prelink]
+# Exclude stock AppleCredentialManager.kext so MinimalAppleACM (package/acm, boot-arg acm=3) owns the class without OSMetaClass clash.
+extra_args = [
+  "--root", "!com.apple.driver.AppleCredentialManager",
+]
+
+[device_tree]
+source = "device:dts/iceland.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+config = "iceland"
+dsc = "Platforms/OnePlus/icelandPkg/iceland.dsc"
+fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/OnePlus",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/OnePlus",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+DEVICE_MODEL = "iceland"
+BUILDID_STRING = "iceland-macos"
+OPD2513_UFS_AUTOREBOOT = "0"
+OPD2513_WDT_SELFTEST = "1"
+
+[adt.product.string]
+"artwork-display-gamut" = "sRGB"
+"product-soc-name" = "Qualcomm Snapdragon 8 Elite Gen 5"
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 78848
+
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+
+[payload]
+volume = "ICELANDESP"
+size_mib = 200
+timeout = 1
+loader = "firmware"
+title = "UniXNU macOS (OPD2513)"
+tools = true
+panic_screen = false
+text_fixups = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "dyld_shared_cache_arm64e.03,5b6ce84,8a782036,2a062036",
+]
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "timebase-hz=19200000",
+  "timebase-user=1",
+  "data-persist=2",
+  "offline-apfs-load=1",
+  "offline-mobile-graphics-load=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-cpu-present=1",
+  "offline-legacy-phase=4",
+  "offline-key-events=1",
+  "aks=1",
+  "aks-sls=3",
+  "acm=3",
+  "ethernet=1",
+  "fb-half=2",
+  "fb-bgra=1",
+  "no-lc=1",
+  "ca-triple-buffer=1",
+  "ca-free-wakeup=1",
+  "ci-mps=0",
+  "vsync=120",
+  "dpu-direct=1",
+  "msgbuf=1048576",
+  "iceland-llcc=3",
+  "gpu-metal=2",
+  "gpu-addon=1",
+  "gpu-bundle-system=1",
+  "baldur-gpu-platform=12",
+  "baldur-gpu-db=1",
+  "baldur-gpu-idle=300",
+  "baldur-gpu-idle-host=1",
+  "baldur-gpu-irq=1",
+  "baldur-gpu-active=1",
+  "touch-split=1",
+  "window-auto=0",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "offline-hid-input=1",
+  "touch-hid=1",
+  "touch=4",
+  "usb=2",
+  "adsp=2",
+  "audio=3",
+  "wifi=3",
+  "bt=2",
+  "backlight=1",
+  "buttons=1",
+  "battery=2",
+  "cpufreq=2",
+  "apfs-boot-shim=1",
+  "cs-lazy=1",
+  "boot-payload-release=1",
+  "use_contiguous_hint=0",
+  "interrupt-masked-debug-mode=0",
+  "sched_preemption_disable_debug_mode=0",
+  "opd2513-panic-reboot=1",
+]
+
+[payload.adt]
+# Mac17,11 identity chip_id from upstream macos-27.3-26C5035r profile
+chip_id = "6050"
+unique_chip_id = "required"
+owned_memory_size = "0x180000000"
+owned_memory_floor = "0xA60000000"
+owned_memory_excluded_ranges = 64
+loader_inputs = true
+owned_memory_outside_ranges = 64
+# Fixed Low-DDR DMA arenas used by board drivers (must NOT be adopted by XNU VM)
+owned_memory_outside_reserved = [
+  "0xac000000:0x00100000", # IcelandAudioProbe kLowDmaPa (64 KiB 32-bit DMA)
+  "0xb0000000:0x08000000", # IcelandWifiRuntime kWifiDmaPa (128 MiB Peach DMA arena)
+]
+packed_data_ramdisk = true
+persistent_data = true
+
+[payload.install]
+title = "Install macOS (Reset 200 GiB Data)"
+confirm = "Reset 200 GiB persistent APFS Data volume? Existing macOS data will be erased."
+confirm_titles = ["Cancel (normal boot)", "Reset Data and boot"]
+confirm_args = ["", "data-reset=1"]
+
+[payload.runtime]
+gpu_addon = false
+tool = "scripts/build-opd2513-runtime.py"
+target = "macos27"
+build = "26C5035r"
+data_seed_tool = "scripts/make-macos-data-seed.py"
+data_gib = 200
+skip_setup = true
+boot_shims = true
+audio_tool = "scripts/build-opd2513-audio-hal.py"
+audio_target = "arm64e-apple-macos26.0"
+wifi_tool = "scripts/build-opd2513-wifi-userspace.py"
+wifi_target = "macos27"
+bluetooth_tool = "scripts/build-opd2513-bluetooth-userspace.py"
+bluetooth_target = "macos27"
+firmware_tools = ["scripts/stage-opd2513-video-firmware.py"]
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[bootimg]
+dtb = "../device-tree/hardware.dtb"
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "iceland_macos_defconfig"

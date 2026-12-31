@@ -17,7 +17,10 @@ use the gate's `ld -r` combined object: it force-loads the filtered core and
 Y700 archives and adds the legacy compat archive. This is still only a kernel;
 no full host payload or boot image, GPU addon, or device validation. The gate
 reads the 4K XNU kernel image only as a symbol reference; no XNU source was
-changed for it.
+changed for it. The reproducible profile overlays are tracked under
+`profiles/y700-4k/` and materialized by
+`scripts/build-iceland-y700-kernel.py`; the root 16 KiB NativeMetal
+board/defconfig stay the default.
 
 ## Symbols the GPU platform needs
 
@@ -143,8 +146,8 @@ shared words and must not be duplicated.
 The link gate fails on any undefined symbol not in the allowlist and on stale
 allowlist entries. The allowlist is empty now and must remain empty for the
 final link. The full host suite passes, including `QcomOwnerLockTest`,
-`A840ClxHeaderTest` and `Y700CompatContractTest`; the latest log is
-`turnipmetal-opd/logs/y700-final-link-host-tests.log`.
+`A840ClxHeaderTest`, `Y700CompatContractTest` and `Y700ProfileTest`; the latest
+log is `turnipmetal-opd/logs/y700-profile-host-tests.log`.
 
 ## Candidate Y700 XNU patches
 
@@ -280,6 +283,9 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `.cache/xnu-work` sources. OPD's power/audio sources were modified for the
   shared owner words and wait-bit clearing; those are OPD device-driver sources,
   not XNU source.
-- The R39 Y700 build profile (`configs/iceland_macos_defconfig`, `board.toml`,
-  `run-y700-final-kernel.sh`) is still only in host worktree/evidence, not Git;
-  codify it as an opt-in portable profile before building the full host image.
+- The R39 Y700 profile overlays are checked in as `profiles/y700-4k/`, with
+  `scripts/build-iceland-y700-kernel.py` materializing them in a separate board
+  worktree and running the kernel build. The root 16 KiB NativeMetal board and
+  defconfig stay the default. The link gate still needs an existing native
+  kernel baseline in the selected output root; the next step is a full host GPU
+  addon, payload and boot image, then device validation.

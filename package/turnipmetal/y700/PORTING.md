@@ -124,8 +124,8 @@ touched.
   The gate's combined object is 886,956 B, SHA-256
   `d45900ee70ccb1da7bb625dd6ccd828be83673df11bef0fb3887deeea24dae2d`.
 
-The host worktree was based on `989c752` with these uncommitted profile files
-(saved in evidence `profile/`):
+At the time of the R39 build the host worktree was based on `989c752` with these
+profile overlays uncommitted (saved in evidence `profile/`):
 
 - `configs/iceland_macos_defconfig`: 4K (`CONFIG_XNU_ARM64_16K_PAGES=n`) and
   `CONFIG_XNU_NATIVE_ADRENO=n`; no `ICELAND_VM16K` compile flag.
@@ -143,6 +143,13 @@ The host worktree was based on `989c752` with these uncommitted profile files
 ```sh
 XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,$TREE/build/y700-a840-link/libTurnipMetal-y700-core.a -Wl,-force_load,$TREE/build/y700-a840/libY700A840.a $TREE/build/y700-a840-compat/libY700A840Compat.a"
 ```
+
+These two overlays are now tracked under `profiles/y700-4k/`.
+`scripts/build-iceland-y700-kernel.py` materializes them in a separate board
+worktree and runs the kernel build; the root `board.toml` and
+`configs/iceland_macos_defconfig` remain the default 16 KiB NativeMetal route.
+The external CLX header path is injected through `--clx-header`, and the sample
+build is documented in `profiles/y700-4k/README.md`.
 
 **Final-link rule.** Do not pass the gate's `ld -r` combined object
 (`build/y700-a840-link/libTurnipMetalY700A840.o`) to the final XNU link. In
@@ -165,7 +172,7 @@ The complete final evidence is under
 on the Mac mini at
 `/Users/xiao/Documents/unixnu-opd2513/UniXNUBuild/backups/y700-4k-kernel-final-20261231/`.
 The latest host-suite log is
-`turnipmetal-opd/logs/y700-final-link-host-tests.log`.
+`turnipmetal-opd/logs/y700-profile-host-tests.log`.
 
 ## Legacy GPU/SMMU compatibility archive
 
@@ -691,21 +698,22 @@ The test report, helper and combined addon are under
 `turnipmetal-opd/logs/y700-gpu-firmware-loader-test.log`. The host tests now
 compile/sign the helper and reject bad firmware metadata; the full
 `scripts/test-gpu-policy.sh` suite passes with `PreemptA840Test` skipped for
-the missing upstream checkout. The latest full-suite log after the R39 compat
-move is `turnipmetal-opd/logs/y700-final-link-host-tests.log`; it includes the
-A840 CLX extraction test and `Y700CompatContractTest`. The R39 final kernel link
-now includes the 25-object core archive, the 46-object Y700 archive, the
-4-object compat archive and the rebuilt display archive (see the candidate
-section above). No device boot has run: `BaldurGpu` service registration, the
+the missing upstream checkout. The latest full-suite log after adding the
+portable profile is `turnipmetal-opd/logs/y700-profile-host-tests.log`; it
+includes the A840 CLX extraction test, `Y700CompatContractTest` and
+`Y700ProfileTest`. The R39 final kernel link now includes the 25-object core
+archive, the 46-object Y700 archive, the 4-object compat archive and the rebuilt
+display archive (see the candidate section above). No device boot has run: `BaldurGpu` service registration, the
 root IORegistry property set, launchd execution from Data and the platform's
 firmware preparation still need device validation.
 
 ## Still open
 
-- The R39 Y700 build profile is not yet in Git: `configs/iceland_macos_defconfig`,
-  `board.toml` and `run-y700-final-kernel.sh` are host-worktree/evidence files on
-  top of `989c752`. Codify it as an opt-in portable profile while keeping the
-  16 KiB NativeMetal fallback default untouched.
+- The R39 Y700 profile overlays are checked in as `profiles/y700-4k/`.
+  `scripts/build-iceland-y700-kernel.py` builds the kernel in a separate board
+  worktree while the 16 KiB NativeMetal default stays untouched. The Y700 link
+  gate still needs an existing native kernel baseline under the selected output
+  root; a full host GPU addon, payload and boot image are the next steps.
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
   resolves the IRQ and window data above and the OPD IDR2/IRQ-list match gives
   confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU
