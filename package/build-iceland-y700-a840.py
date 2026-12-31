@@ -13,7 +13,9 @@ It also validates the OPD GPU boot-argument profile.  It never links the
 objects into XNU, creates a bootable image or touches the tablet.
 
 The TurnipMetal kernel core is deliberately not compiled here: the existing
-package/build-iceland-turnipmetal.py gate owns it.  The separate
+package/build-iceland-turnipmetal.py gate owns it.  The gate stages only the
+core's A840TurnipAccelerator.h so the Y700 publish path can hand its
+GpuDeviceConfig to the OPD accelerator.  The separate
 package/link-iceland-y700-a840.py gate combines the two archives for the
 first static link check.
 """
@@ -153,6 +155,7 @@ def main():
     package = device / 'package/turnipmetal'
     y700 = package / 'y700'
     opd = package / 'opd/y700'
+    core_opd = package / 'opd'
     core = package / 'kernel'
     sources_file = y700 / 'SOURCES'
     require(y700.is_dir(), f'missing {y700}')
@@ -162,6 +165,8 @@ def main():
     require((opd / 'Profile.h').is_file(), 'missing OPD Profile.h')
     require((opd / 'BaldurGpuBoard.h').is_file(), 'missing OPD BaldurGpuBoard.h')
     require((opd / 'baldur/StockFirmware.h').is_file(), 'missing OPD StockFirmware.h')
+    require((core_opd / 'A840TurnipAccelerator.h').is_file(),
+            'missing OPD A840TurnipAccelerator.h')
     require((package / 'gpu_abi.h').is_file(), 'missing TurnipMetal gpu_abi.h')
 
     recipe_path = tree / RECORD_REL
@@ -215,6 +220,7 @@ def main():
     shutil.copytree(y700, src / 'y700', dirs_exist_ok=True)
     shutil.copytree(opd, src / 'opd/y700', dirs_exist_ok=True)
     shutil.copytree(core, src / 'kernel', dirs_exist_ok=True)
+    shutil.copy2(core_opd / 'A840TurnipAccelerator.h', src / 'opd/A840TurnipAccelerator.h')
     shutil.copy2(package / 'gpu_abi.h', src / 'gpu_abi.h')
     bridge_c_src.unlink(missing_ok=True)
     archive.unlink(missing_ok=True)
@@ -230,6 +236,7 @@ def main():
     bridge_includes = tuple(x for d in ptrauth_dirs for x in ('-I', str(d)))
 
     common_includes = [
+        '-I', str(src / 'opd'),
         '-I', str(src / 'opd/y700'),
         '-I', str(src / 'y700/drivers/soc/gpu/baldur'),
         '-I', str(src / 'y700/drivers/soc/gpu/baldur/smmu'),

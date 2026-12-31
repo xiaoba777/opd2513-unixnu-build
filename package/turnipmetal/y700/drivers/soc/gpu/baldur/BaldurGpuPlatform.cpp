@@ -6,9 +6,8 @@
 #include "A830Clock.h"
 #include "../GpuFrame.h"
 #include "../VendorFirmware.h"
-#include "AppleARMIODevice.h"
+#include "A840TurnipAccelerator.h"
 #include "GpuUserClient.h"
-#include "NativeAdrenoPciIdentity.h"
 #include "board/Sm8750Gpu.h"
 #include "A840ProbeReport.h"
 #include "../../../common/include/Sm8750QmpLock.h"
@@ -628,28 +627,13 @@ constexpr uint64_t kRenderReserve = uint64_t(1536) << 20;
 
 } // namespace
 
+namespace {
+
 // Level 12's publish, after upstream's stageMetal (Adreno830Start.cpp) and Sm8750GpuPublished.cpp.
 // The info's UBWC fields describe the encoder A840CpStart programmed (board.toml's ubwc_version, ubwc_flags and
-// highest_bank_bit) through A840CpStart::deviceUbwc. The service keeps the space, the ring and the device for the boot:
+// highest_bank_bit) through A840CpStart::deviceUbwc. The OPD runtime accelerator is the sole GpuStart owner in this
+// static route: it creates the AGXAccelerator service and keeps the space, the ring and the device for the boot;
 // nothing here is ever freed. Records 103, 104.
-class NativeAdrenoGpuPublished final : public AppleARMIODevice {
-    OSDeclareFinalStructors(NativeAdrenoGpuPublished)
-public:
-    IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties,
-                           IOUserClient **handler) APPLE_KEXT_OVERRIDE {
-        return GpuNewUserClient(this, task, security, type, properties, handler);
-    }
-};
-OSDefineMetaClassAndFinalStructors(NativeAdrenoGpuPublished, AppleARMIODevice)
-
-namespace {
-static void setPublishedBytes(IOService *service, const char *key, const void *bytes, unsigned count) {
-    if (OSData *data = OSData::withBytes(bytes, count)) {
-        service->setProperty(key, data);
-        data->release();
-    }
-}
-
 IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &start, unsigned &step) {
     namespace B = BaldurGpuBoard;
     step = 1;
@@ -672,7 +656,7 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
     info.cores = 6;
     info.max_bo_bytes = GpuMemoryMaxBytes;
     info.budget_bytes = uint64_t(sm8750_a830_memory_default(max_mem)) << 20;
-    // baldurGpuRing() hangs the ring's state on the service whatever becomes of the steps below; its published says which.
+    // baldurGpuRing() hangs the ring's state on the loader service whatever becomes of the steps below; its published says which.
     constexpr size_t clockAt = A840CpPages::page - sizeof(uint64_t);   // past what the start used
     gRing = {&start.rings(), &platform, &start,
              reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile uint8_t *>(scratch.cpu) + clockAt),
@@ -732,26 +716,12 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
     config.info = info;
     config.output_bits = gpu.outputBits();
     config.render_reserve = kRenderReserve;
-    auto *service = new NativeAdrenoGpuPublished;
-    if (!service || !service->init() || !service->attach(IOService::getPlatform())) {
-        OSSafeReleaseNULL(service);
-        if (completion) completion->stop();
-        return kIOReturnNoMemory;
-    }
-    service->setName("NativeAdrenoGpu");
-    rc = GpuStart(&gDevice, service, config);
+    rc = a840::A840TurnipAcceleratorPublish(&gDevice, config);
     if (rc) {
-        service->detach(IOService::getPlatform());
-        service->release();
+        IOLog("BaldurGpu: OPD accelerator publish failed (%#x)\n", rc);
         if (completion) completion->stop();
         return rc;
     }
-    const NativeAdrenoPciBytes vendor = NativeAdrenoPciLe32(NativeAdrenoPciVendorQualcomm);
-    const NativeAdrenoPciBytes chip = NativeAdrenoPciLe32(info.chip_id);
-    setPublishedBytes(service, NativeAdrenoPciVendorKey, vendor.b, sizeof vendor.b);
-    setPublishedBytes(service, NativeAdrenoPciDeviceKey, chip.b, sizeof chip.b);
-    setPublishedBytes(service, "device_type", "sgx", sizeof "sgx");
-    service->registerService();
     if (paired) gDevice.setClock(clocks.gpu, clocks.cpu);
     registerMemory();
     step = 4;

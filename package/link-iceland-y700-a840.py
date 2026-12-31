@@ -17,6 +17,8 @@ Checks:
 - the excluded Y700 native-kext objects are absent;
 - the retired C2 core objects are filtered out and the required OPD
   accelerator/display and new ArmSmmu4K objects are present;
+- only the core A840TurnipAccelerator object references GpuStart; the Y700
+  platform hands its config to it instead of starting a second device;
 - ld -r succeeds with no warnings (including arm64e ABI mismatches or duplicate
   strong symbols);
 - every undefined symbol not defined by the 4K XNU baseline is in
@@ -78,6 +80,12 @@ REQUIRED_CORE_OBJECTS = (
     'ArmSmmu4KPaged.o',
     'ArmSmmu4KProgram.o',
 )
+
+# The OPD runtime accelerator is the sole owner of GpuStart in the static
+# route.  The Y700 platform's native publish path now calls
+# a840::A840TurnipAcceleratorPublish instead of creating a second owner.
+GPU_START_SYMBOL = '__Z8GpuStartP9GpuDeviceP9IOService15GpuDeviceConfig'
+GPU_START_CALLERS_ALLOWED = (('core', 'A840TurnipAccelerator.o'),)
 
 
 def require(cond, msg):
@@ -240,16 +248,36 @@ def main():
 
     # Extract only into a temporary directory and build a link-specific core
     # archive.  The source core archive is not modified.
-    with tempfile.TemporaryDirectory(prefix='core-objects-', dir=out) as tmp:
+    with tempfile.TemporaryDirectory(prefix='link-objects-', dir=out) as tmp:
         tmpdir = Path(tmp)
-        run(['xcrun', 'ar', 'x', core_archive], cwd=tmpdir)
-        extracted = sorted(path.name for path in tmpdir.glob('*.o'))
+        core_dir = tmpdir / 'core'
+        y700_dir = tmpdir / 'y700'
+        core_dir.mkdir()
+        y700_dir.mkdir()
+        run(['xcrun', 'ar', 'x', core_archive], cwd=core_dir)
+        extracted = sorted(path.name for path in core_dir.glob('*.o'))
         require(sorted(core_members) == extracted,
                 'core archive extraction does not match its member list')
         require(set(EXCLUDED_CORE_OBJECTS) <= set(extracted),
                 'retired C2 core objects were not extracted')
+        run(['xcrun', 'ar', 'x', y700_archive], cwd=y700_dir)
+        y700_extracted = sorted(path.name for path in y700_dir.glob('*.o'))
+        require(sorted(y700_members) == y700_extracted,
+                'Y700 archive extraction does not match its member list')
+
+        gpu_start_callers = []
+        for label, directory, names in (('core', core_dir, selected_core_objects),
+                                       ('y700', y700_dir, y700_members)):
+            for name in names:
+                if GPU_START_SYMBOL in nm_symbols(directory / name, ['-u']):
+                    gpu_start_callers.append((label, name))
+        require(tuple(gpu_start_callers) == GPU_START_CALLERS_ALLOWED,
+                'GpuStart must have exactly one caller (' +
+                ', '.join(f'{label}/{name}' for label, name in GPU_START_CALLERS_ALLOWED) +
+                '); found ' +
+                (', '.join(f'{label}/{name}' for label, name in gpu_start_callers) or 'none'))
         run(['xcrun', 'ar', 'rcs', filtered_core,
-             *(tmpdir / name for name in selected_core_objects)])
+             *(core_dir / name for name in selected_core_objects)])
     filtered_members = archive_members(filtered_core)
     require(sorted(filtered_members) == sorted(selected_core_objects),
             'filtered core archive members do not match the selected objects')
@@ -305,6 +333,9 @@ def main():
         'y700': y700_input,
         'link_inputs': [str(filtered_core.relative_to(tree)), Y700_ARCHIVE_REL],
         'excluded_objects_absent': list(EXCLUDED_OBJECTS),
+        'gpu_start_symbol': GPU_START_SYMBOL,
+        'gpu_start_callers': [f'{label}/{name}' for label, name in gpu_start_callers],
+        'gpu_start_single_owner': True,
         'ld_command': [str(x) for x in ld_cmd],
         'ld_exit': ld.returncode,
         'ld_output_lines': ld_lines,
@@ -340,7 +371,7 @@ def main():
           f'{combined} ({combined.stat().st_size} B); ld -r clean; '
           f'{len(undefined)} undefined, {len(missing)} not in baseline kernel '
           f'({len(allowlisted)} allowlisted, {len(unexpected)} unexpected, '
-          f'{len(stale_allowlist)} stale); '
+          f'{len(stale_allowlist)} stale); GpuStart owner: core/A840TurnipAccelerator.o; '
           f'report: {report_path}; no XNU link')
     if failed:
         problems = []

@@ -28,7 +28,7 @@ board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
 `Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
 input and the final XNU link are still pending. The static Y700 A840 source set
 has passed a 4K XNU compile-only gate: 45 source objects (36 C++, 9 C),
-3,598,528 B archive, no compiler warnings. That gate applies the shared C-ABI
+3,557,944 B archive, no compiler warnings. That gate applies the shared C-ABI
 ptrauth annotations, keeps XNU's `-mkernel` for C objects, verifies every file
 in `y700/UPSTREAM` against its SHA-256, and validates the first GPU
 boot-argument profile. It is:
@@ -43,13 +43,17 @@ not compile the TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
 15 selected core objects (the five retired C2 objects, including the old
 A840GpuHangMonitor, are filtered out) + 45 Y700 objects = 60 objects, no linker
-warnings, 474 undefined symbols, 455 resolved by the current 4K XNU baseline,
-and 19 allowlisted dependencies (0 unexpected). The link gate now also fails
-on a stale allowlist entry. The allowlist dropped from 24 to 19 because
-`A830Votes.cpp`,
+warnings, 471 undefined symbols, 455 resolved by the current 4K XNU baseline,
+and 16 allowlisted dependencies (0 unexpected). The link gate now also fails
+on a stale allowlist entry and enforces that only
+`A840TurnipAccelerator.o` references `GpuStart`. The allowlist dropped from 24
+to 16 because `A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
 `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
-Y700 stack. The allowlist is `y700/LINK_UNRESOLVED.txt`; see
+Y700 stack, and the Y700 platform's native `NativeAdrenoGpuPublished` service
+and `GpuStart` call were replaced by the OPD runtime accelerator, removing the
+three `AppleARMIODevice` dependencies. The allowlist is
+`y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 
 ```sh
@@ -317,18 +321,23 @@ the old `NativeAdrenoAccelerator.o`, which stays out of the image. A bounded
 unexpected base layout is refused. The sandbox client list can be overridden
 with `turnipmetal-clients` (or the older `iceland-gpu-clients`).
 
-No backend calls this yet and there is no host test for it; the 4K XNU
-compile-only gate compiles the new object. The future startup backend must call
-`a840::A840TurnipAcceleratorPublish(device, config)` after the GPU
-context/SMMU/ring are ready, and the final link must pull this object in. The
-device-side behavior (class name/base, sandbox grants and timing against
-IOGraphicsFamily) still needs validation.
+The Y700 platform's level-12 publish now builds its rings/space/power/info
+configuration in `BaldurGpuPlatform.cpp` and calls
+`a840::A840TurnipAcceleratorPublish(&gDevice, config)`; it no longer creates
+`NativeAdrenoGpuPublished` or calls `GpuStart`. The 4K compile-only gates
+compile both objects, and the link gate requires `A840TurnipAccelerator.o` to
+be the only selected object referencing `GpuStart`. There is still no host
+test for the accelerator and no OPD boot caller that supplies firmware and
+runs the Y700 platform preparation; those pieces must be provided before the
+first bootable image. The device-side behavior (class name/base, sandbox
+grants and timing against IOGraphicsFamily) still needs validation.
 
 `GpuStart` now enforces that single-owner rule by returning `kIOReturnBusy` on
 a repeated or concurrent start. In the static 4K route the OPD runtime
-accelerator is the intended sole owner; the Y700 platform's own
-`NativeAdrenoGpu` publish/start path must not run alongside it. The bootstrap
-that supplies the rings/space/power `GpuDeviceConfig` is still missing.
+accelerator is the sole owner: the Y700 platform's native
+`NativeAdrenoGpuPublished` publish/start path has been removed, and the link
+gate now checks the caller statically. The boot bootstrap that supplies
+firmware and invokes the Y700 platform preparation is still missing.
 
 The following paragraph is the previous C2 decision and is superseded by the
 Y700 route at the top of this file (the user later chose the full Y700 GPU

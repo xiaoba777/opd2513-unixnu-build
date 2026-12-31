@@ -88,11 +88,13 @@ profile is validated by `package/build-iceland-y700-a840.py`.
 
 - `GpuStart` now enforces a single owner: the core returns
   `kIOReturnBusy` on a repeated or concurrent start. The OPD runtime
-  `AGXAccelerator` is the intended owner of the static 4K GPU; the Y700
-  platform's own `NativeAdrenoGpu` publish/start path must not run alongside
-  it. The OPD bootstrap that calls `A840TurnipAcceleratorPublish(device,
-  config)` and supplies the rings/space/power configuration is still missing.
-  These boot arguments do not provide that configuration.
+  `AGXAccelerator` is the only owner of the static 4K GPU: the Y700 platform's
+  level-12 publish now calls `A840TurnipAcceleratorPublish(device, config)`
+  with the rings/space/power configuration and no longer creates
+  `NativeAdrenoGpuPublished` or calls `GpuStart`; the link gate enforces this
+  per object. The OPD boot bootstrap that delivers firmware and invokes the
+  Y700 platform preparation is still missing. These boot arguments do not
+  provide that configuration.
 - The Turnip, metal2vulkan and Metal plugin bundle is absent. Until it is
   vendored, `MetalPluginName=TurnipMetal` has nothing to load and the desktop
   cannot render through TurnipMetal even if the KMD starts.

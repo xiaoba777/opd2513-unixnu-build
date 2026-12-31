@@ -24,10 +24,12 @@ _sm8750_cpuidle_latency_release y700-cpuidle
 # OPD ArmCpu has armcpu_spi_attach/count but not the Y700 set_enabled export.
 _armcpu_spi_set_enabled armcpu-spi
 #
-# IOSurface / AppleARMIODevice platform symbols.  The Y700 native kext links
-# com.apple.iokit.IOSurface and IOGraphicsFamily and uses IOSurfaceRoot and
-# AppleARMIODevice; the TurnipMetal core user client also uses IOSurfaceRoot.
-# The current OPD 4K XNU baseline image has none of these definitions.
+# IOSurface platform symbols.  The TurnipMetal surface cache and the imported
+# Y700 GPU sources use IOSurfaceRoot, IOSurfaceDeviceCache,
+# IOSurfaceSharedEvent and IOSurface accessors; the current OPD 4K XNU
+# baseline image has none of these definitions.  The Y700 platform now uses
+# OPD's runtime accelerator instead of NativeAdrenoGpuPublished, so the three
+# AppleARMIODevice constructor/metaclass symbols are no longer needed.
 __ZN13IOSurfaceRoot13lookupSurfaceEjP4task iosurface-platform
 __ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj iosurface-platform
 __ZN20IOSurfaceDeviceCache10setCurrentEv iosurface-platform
@@ -38,6 +40,3 @@ __ZN9IOSurface25deviceCacheForAcceleratorEPvjj iosurface-platform
 __ZNK9IOSurface12getAllocSizeEv iosurface-platform
 __ZNK9IOSurface14getAllocOffsetEv iosurface-platform
 __ZNK9IOSurface19getMemoryDescriptorEv iosurface-platform
-__ZN16AppleARMIODevice10gMetaClassE iosurface-platform
-__ZN16AppleARMIODeviceC2EPK11OSMetaClass iosurface-platform
-__ZN16AppleARMIODeviceD2Ev iosurface-platform

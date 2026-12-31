@@ -40,10 +40,10 @@ imported tree.
 
 ## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has 19 expected unresolved
+The combined core + Y700 relocatable gate currently has 16 expected unresolved
 symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Six are missing
 entries in the table above (three RPMh/QMP owners, two CPU idle latency symbols
-and the ArmCpu export); the other 13 are IOSurface/AppleARMIODevice platform
+and the ArmCpu export); the other 10 are IOSurface platform
 symbols not shown in the table.
 
 - `armcpu_spi_set_enabled`: OPD's `drivers/ArmCpu/ArmCpu.cpp` exports
@@ -53,17 +53,18 @@ symbols not shown in the table.
   `kernel/patches/xnu-12377.121.6/platform/armcpu-spi-counts.patch` for ArmCpu
   SPI diagnostics; the set_enabled export is not in the OPD 4K source. It must
   be added to or ported into OPD's ArmCpu.
-- 13 IOSurface/AppleARMIODevice symbols: `IOSurfaceRoot` lookups, `IOSurface`
-  accessors, `IOSurfaceDeviceCache`, `IOSurfaceSharedEvent` and
-  `AppleARMIODevice` constructors/metaclass. The Y700 native kext declares
-  `com.apple.iokit.IOSurface` and IOGraphicsFamily as library dependencies and
-  subclasses `AppleARMIODevice`. The retained TurnipMetal core user client also
-  uses `IOSurfaceRoot`. The current 4K XNU kernel image has none of these
-  definitions. The final image must supply them through platform support or a
-  compatible layer. The current route plan is a static in-kernel first link,
-  so the first image needs a compatible in-kernel source for these symbols (or
-  a named static component that supplies them); a loadable-kext integration
-  would instead need explicit IOSurface/IOGraphicsFamily dependencies. Any
+- 10 IOSurface symbols: `IOSurfaceRoot` lookups, `IOSurface` accessors,
+  `IOSurfaceDeviceCache` and `IOSurfaceSharedEvent`. The retained TurnipMetal
+  core user client and surface cache use them. The current 4K XNU kernel image
+  has none of these definitions. The three `AppleARMIODevice`
+  constructor/metaclass symbols disappeared when the Y700 level-12 publish
+  moved to OPD's runtime accelerator instead of creating
+  `NativeAdrenoGpuPublished`; IOSurface is now the only platform dependency in
+  this group. The final image must supply these symbols through platform
+  support or a compatible layer. The current route plan is a static in-kernel
+  first link, so the first image needs a compatible in-kernel source for these
+  symbols (or a named static component that supplies them); a loadable-kext
+  integration would instead need explicit IOSurface dependencies. Any
   IOSurface callback shim must match the kernel's ptrauth ABI; the core's
   `GpuSurfaceCache.cpp` already has a compile-time check for its
   `IOSurfaceDeviceCache` callback discriminator.
@@ -78,7 +79,7 @@ port them into XNU unless they are removed from the static stack. Likewise,
 shared words and must not be duplicated.
 
 The link gate fails on any undefined symbol not in the allowlist and on stale
-allowlist entries. The 19 entries are the exact current gap list; the gate
+allowlist entries. The 16 entries are the exact current gap list; the gate
 should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
@@ -132,10 +133,15 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   helper sources and `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp`. Keep the new
   ArmSmmu4KProgram/Context/Paged objects; Y700 references
   ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.
+- The Y700 level-12 publish builds the Y700 `GpuDeviceConfig` and calls
+  `a840::A840TurnipAcceleratorPublish`; it no longer creates
+  `NativeAdrenoGpuPublished` or calls `GpuStart`. The link gate requires
+  `core/A840TurnipAccelerator.o` to be the only selected object referencing
+  `GpuStart`. The boot caller and firmware delivery are still open.
 - The current 4K output is a single `kernel.macho`; the baseline kernel already
   contains the old AGXAccelerator KMD symbols and there is no separate kext
-  payload. The first Y700 link is in-kernel, so the 13
-  IOSurface/AppleARMIODevice symbols need an in-kernel provider.
+  payload. The first Y700 link is in-kernel, so the 10 IOSurface symbols need an
+  in-kernel provider.
 - OPD XNU patches live under `patches/xnu-12377/` and its `series`. The ArmCpu
   component (`drivers/ArmCpu`, built as `libArmCpu.a`) is a UniXNU driver, not
   an XNU patch; the Y700 `armcpu_spi_set_enabled` export needs a component

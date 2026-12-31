@@ -77,7 +77,7 @@ cross-checking.
 
 The Y700 A840 static set compiles against the OPD 4 KiB XNU:
 `package/build-iceland-y700-a840.py` produces 45 source objects (36 C++, 9 C)
-with no warnings in `build/y700-a840/libY700A840.a` (3,598,528 bytes; the
+with no warnings in `build/y700-a840/libY700A840.a` (3,557,944 bytes; the
 archive SHA-256 is in the compile report). The gate
 applies the shared C-ABI ptrauth annotations (25 declarations in 6 headers, no
 C-parameter bridges) to staged headers and keeps XNU's `-mkernel` for C
@@ -90,6 +90,12 @@ native kext left to Y700's kernel, plus
 (`sm8750_gcc_vote_owner`, `sm8750_scm_owner` and the WCN/multimedia words).
 The helpers supply the helper and GPU level-selection functions called by the
 Y700 hardware layer.
+`BaldurGpuPlatform.cpp` is locally changed for the OPD route: its level-12
+publish builds the Y700 `GpuDeviceConfig` and calls
+`a840::A840TurnipAcceleratorPublish`, instead of creating the native
+`NativeAdrenoGpuPublished` service and calling `GpuStart`. The gate stages the
+core's `A840TurnipAccelerator.h` for that handoff and records the original
+imported hash and the change in `UPSTREAM`.
 The gate verifies every file in `UPSTREAM` against its SHA-256 (154 files at
 this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
@@ -98,18 +104,20 @@ the first GPU boot-argument profile.
 selection (15 of the 20 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
 are filtered out) with the 45 Y700 objects. The 60-object relocatable link has no linker
-warnings; 474 symbols are undefined, 455 resolve against the current 4K XNU
-baseline, and 19 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). The remaining blockers are those 19 dependencies
+warnings; 471 symbols are undefined, 455 resolve against the current 4K XNU
+baseline, and 16 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). The remaining blockers are those 16 dependencies
 (RPMh/QMP owners, cpuidle latency holds, the ArmCpu
-`armcpu_spi_set_enabled` export, and 13 IOSurface/AppleARMIODevice platform
-symbols), the real A840 CLX input, and the OPD static
+`armcpu_spi_set_enabled` export, and 10 IOSurface platform symbols), the real
+A840 CLX input, and the OPD static
 startup/accelerator/display wiring.
 
-The core `GpuStart` now rejects a repeated or concurrent start with
-`kIOReturnBusy`; the OPD runtime accelerator is the intended sole owner, but
-the bootstrap and its rings/space/power config are still missing. The first
-GPU boot-argument profile and its deferred thermal/display options are in
+The link gate now requires `core/A840TurnipAccelerator.o` to be the only
+selected object referencing `GpuStart`; the Y700 platform's own publish/start
+path was removed. The core `GpuStart` still rejects a repeated or concurrent
+start with `kIOReturnBusy`. The OPD boot caller that delivers firmware and
+runs the Y700 platform preparation is still missing. The first GPU
+boot-argument profile and its deferred thermal/display options are in
 `../opd/y700/BOOT_ARGS.md`.
 
 OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
