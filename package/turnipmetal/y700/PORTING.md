@@ -134,19 +134,22 @@ generated header the build fails instead of silently using the fixture.
 ## Y700 A840 compile-only gate
 
 `package/build-iceland-y700-a840.py` builds the first static Y700 A840 source
-set with the OPD 4 KiB XNU compile record: **45 source objects (36 C++, 9 C)**
+set with the OPD 4 KiB XNU compile record: **46 source objects (37 C++, 9 C)**
 with no compiler warnings, archived as `build/y700-a840/libY700A840.a`
-(3,557,944 bytes; the archive SHA-256 is recorded in the gate report). The
+(3,916,176 bytes; the archive SHA-256 is recorded in the gate report). The
 gate uses the OPD `Profile.h`, `BaldurGpuBoard.h`,
 `A840_OPD_COMPILE_ONLY`, OPD firmware metadata and the imported Y700 sources.
 
-Excluded from the static set: `BaldurGpu.cpp` (native-kext entry/firmware
-service), `BaldurGpuAccelerator.cpp`, `BaldurGpuDisplay.cpp` and
-`NativeKextGlue.cpp`. `BaldurGpuTries.cpp` stays because `BaldurGpuWatch.cpp`
-reads/writes its none-stays counter; automatic recovery itself remains off in
-the first static path. The TurnipMetal core is not compiled by this gate; the
-separate core gate owns it, and the combined link gate below covers the
-first-link object selection.
+Excluded from the static set: `BaldurGpuAccelerator.cpp`,
+`BaldurGpuDisplay.cpp` and `NativeKextGlue.cpp`. `BaldurGpu.cpp` is included as
+the firmware/platform service: it exports `baldur_gpu_probe()`, which registers
+the `BaldurGpu` service when `baldur-gpu-platform` is present, and it carries a
+weak `baldurGpuDisplayCall` fallback because `BaldurGpuDisplay.cpp` stays out.
+`BaldurGpuTries.cpp` stays because `BaldurGpuWatch.cpp` reads/writes its
+none-stays counter; automatic recovery itself remains off in the first static
+path. The TurnipMetal core is not compiled by this gate; the separate core gate
+owns it, and the combined link gate below covers the first-link object
+selection.
 
 The gate also stages the core OPD's `A840TurnipAccelerator.h` for the Y700
 publish handoff. `BaldurGpuPlatform.cpp` is locally changed so that level 12
@@ -204,14 +207,15 @@ accelerator/display and new-kit `ArmSmmu4KContext.o`, `ArmSmmu4KPaged.o`,
 layer; Y700's `BaldurGpuWatch` path owns hang sampling. It then adds all 45
 Y700 objects. Y700 references the new kit's
 `ArmSmmu4KEncodeContext` and `ArmSmmu4KSyncContextTlb*`, so those objects stay.
-The Y700 archive no longer references `GpuStart`; the gate checks each input
-object and accepts only `core/A840TurnipAccelerator.o` as a caller.
+The Y700 archive no longer references `GpuStart` and defines
+`_baldur_gpu_probe`; the gate checks each input object and accepts only
+`core/A840TurnipAccelerator.o` as a `GpuStart` caller.
 
-Current result: 15 selected core objects + 45 Y700 objects = **60 objects**;
-combined object 857,700 bytes. (The gate rebuilds its filtered-core archive on
+Current result: 15 selected core objects + 46 Y700 objects = **61 objects**;
+combined object 882,132 bytes. (The gate rebuilds its filtered-core archive on
 each run, so the report records the combined object's per-run SHA-256.) `ld -r`
 is clean: no warnings (including arm64e ABI mismatches), no duplicate strong
-symbols. The combined object has 471 undefined symbols; 455 are defined by the
+symbols. The combined object has 476 undefined symbols; 460 are defined by the
 current 4K XNU baseline image, and 16 are not. All 16 are listed in
 `LINK_UNRESOLVED.txt`; 0 are unexpected and 0 allowlist entries are stale.
 The only `GpuStart` caller among the selected objects is
@@ -271,7 +275,8 @@ The first static profile is `../opd/y700/gpu-bootargs-first.txt`; the argument
 rationale, deferred options and combination rules are in
 `../opd/y700/BOOT_ARGS.md`. It enables the Y700 platform (level 12), the OPD
 AOP database, the idle worker, host bandwidth votes, the completion interrupt
-and the active row. `package/check-baldur-bootargs.py` checks the source-level
+and the active row, plus `gpu-metal=2` for the OPD TurnipMetal display
+provider. `package/check-baldur-bootargs.py` checks the source-level
 combinations, and the Y700 compile gate runs it against the profile. The
 profile is not applied to any image or `boot_a` yet; the final 4K image builder
 must add it and remove the old C2 GPU arguments. The 16 KiB fallback keeps its
@@ -290,14 +295,16 @@ own command line.
   `A840_OPD_COMPILE_ONLY`, and the bootable branch has not been compiled. The
   gate also takes the 4 KiB page state from the 4K XNU compile record; it does
   not prove the built kernel's page size.
-- The runtime AOP catalog code compiles in the Y700 gate and the boot profile
-  sets `baldur-gpu-db=1`, but the final OPD backend still must call
-  `A840Catalog::load()` with the profile in force.
-- The first link pair (15 selected core + 45 Y700 objects) passes the
+- The runtime AOP catalog code compiles in the Y700 gate, the boot profile
+  sets `baldur-gpu-db=1`, and the included `BaldurGpu::prepare` calls
+  `A840Catalog::load()`. That path still needs the boot service to be started
+  and firmware to be delivered before it runs in a booted image.
+- The first link pair (15 selected core + 46 Y700 objects) passes the
   relocatable gate, but the final XNU image link has not been attempted. The
-  16 allowlisted dependencies, the rest of the XNU archives and the OPD static
-  startup backend must join it. The link gate must remain clean and its
-  allowlist must be trimmed to empty as dependencies are supplied.
+  16 allowlisted dependencies, the rest of the XNU archives, the OPD boot
+  probe call and the Y700 firmware loader must join it. The link gate must
+  remain clean and its allowlist must be trimmed to empty as dependencies are
+  supplied.
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
   Y700 GPU platform, so `XNU_DEPS.md` lists the remaining XNU RPMh/QMP
   dependencies to port. The GCC/SCM shared words are now owned by
@@ -307,13 +314,13 @@ own command line.
 - The first static KMD's level-12 publish now hands the Y700 config to the OPD
   runtime accelerator, and the link gate requires
   `core/A840TurnipAccelerator.o` to be the only `GpuStart` caller. `GpuStart`
-  also returns `kIOReturnBusy` on a repeated or concurrent start. What is still
-  missing is the boot bootstrap: no OPD boot caller delivers firmware, builds
-  the Y700 session (catalog/buffers/tables/stage) and invokes
-  `baldurGpuPlatform` with the boot profile. The Y700 `BaldurGpu.cpp` firmware
-  service is excluded, and the Y700 userspace firmware loader is not part of
-  this repository; the static path therefore cannot reach the publish handoff
-  on the tablet yet.
+  also returns `kIOReturnBusy` on a repeated or concurrent start. The static
+  archive now includes the Y700 firmware/platform service (`BaldurGpu.cpp`) and
+  exports `baldur_gpu_probe()`. What remains is to switch the OPD boot probe
+  from the old C2 `iceland_adreno840_probe()` to `baldur_gpu_probe()`, and to
+  provide the Y700 userspace firmware loader that sends `AdrenoFirmware` to the
+  `BaldurGpu` service; without those two attachments the service is never
+  started and the publish handoff is unreachable on the tablet.
 - The TurnipMetal userland plugin bundle (Turnip, metal2vulkan and the Metal
   front end) is not in this repository. `MetalPluginName=TurnipMetal` has no
   loadable bundle until that is vendored, so this KMD work alone cannot give

@@ -14,7 +14,8 @@ image is read only as a symbol reference for unresolved-symbol classification.
 Checks:
 - both archive reports match the archive contents and record the C-ABI
   ptrauth annotation pass;
-- the excluded Y700 native-kext objects are absent;
+- the excluded Y700 native-kext accelerator/display/glue objects are absent,
+  BaldurGpu.o is present, and the combined object defines baldur_gpu_probe;
 - the retired C2 core objects are filtered out and the required OPD
   accelerator/display and new ArmSmmu4K objects are present;
 - only the core A840TurnipAccelerator object references GpuStart; the Y700
@@ -49,17 +50,20 @@ OUT_REL = 'build/y700-a840-link'
 ALLOWLIST_REL = 'package/turnipmetal/y700/LINK_UNRESOLVED.txt'
 
 EXCLUDED_OBJECTS = (
-    'BaldurGpu.o',
     'BaldurGpuAccelerator.o',
     'BaldurGpuDisplay.o',
     'NativeKextGlue.o',
 )
 EXCLUDED_SOURCES = (
-    'drivers/soc/gpu/baldur/BaldurGpu.cpp',
     'drivers/soc/gpu/baldur/BaldurGpuAccelerator.cpp',
     'drivers/soc/gpu/baldur/BaldurGpuDisplay.cpp',
     'drivers/common/kext/NativeKextGlue.cpp',
 )
+REQUIRED_Y700_OBJECTS = (
+    'BaldurGpu.o',
+)
+
+BOOTSTRAP_PROBE_SYMBOL = '_baldur_gpu_probe'
 
 # The first Y700 static link keeps the core Gpu*/ArmSmmu4K objects, OPD's
 # runtime accelerator and the display provider.  The old C2 GPU hardware layer
@@ -219,6 +223,8 @@ def main():
     y700_members = archive_members(y700_archive)
     require(not (set(EXCLUDED_OBJECTS) & set(y700_members)),
             'excluded Y700 native-kext objects are present in the archive')
+    require(set(REQUIRED_Y700_OBJECTS) <= set(y700_members),
+            'required Y700 firmware/platform bootstrap object is missing from the archive')
 
     core_input = check_archive('core', core_archive, CORE_ARCHIVE_REL,
                                read_report(tree / CORE_REPORT_REL), core_members)
@@ -295,8 +301,11 @@ def main():
 
     undefined = sorted(nm_symbols(combined, ['-u']))
     kernel_defined = nm_symbols(baseline_kernel, ['-gU'])
+    combined_defined = nm_symbols(combined, ['-gU'])
     require(undefined, 'nm returned no undefined symbols for the combined object')
     require(kernel_defined, 'nm returned no defined symbols for the baseline kernel')
+    require(BOOTSTRAP_PROBE_SYMBOL in combined_defined,
+            f'missing Y700 bootstrap entry {BOOTSTRAP_PROBE_SYMBOL} in the combined object')
     missing = sorted(set(undefined) - kernel_defined)
     allowlisted = sorted(sym for sym in missing if sym in allowlist)
     unexpected = sorted(sym for sym in missing if sym not in allowlist)
@@ -333,6 +342,9 @@ def main():
         'y700': y700_input,
         'link_inputs': [str(filtered_core.relative_to(tree)), Y700_ARCHIVE_REL],
         'excluded_objects_absent': list(EXCLUDED_OBJECTS),
+        'required_y700_objects': list(REQUIRED_Y700_OBJECTS),
+        'bootstrap_probe_symbol': BOOTSTRAP_PROBE_SYMBOL,
+        'bootstrap_probe_defined': True,
         'gpu_start_symbol': GPU_START_SYMBOL,
         'gpu_start_callers': [f'{label}/{name}' for label, name in gpu_start_callers],
         'gpu_start_single_owner': True,
@@ -372,6 +384,7 @@ def main():
           f'{len(undefined)} undefined, {len(missing)} not in baseline kernel '
           f'({len(allowlisted)} allowlisted, {len(unexpected)} unexpected, '
           f'{len(stale_allowlist)} stale); GpuStart owner: core/A840TurnipAccelerator.o; '
+          f'bootstrap: {BOOTSTRAP_PROBE_SYMBOL}; '
           f'report: {report_path}; no XNU link')
     if failed:
         problems = []

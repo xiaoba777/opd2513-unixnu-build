@@ -76,12 +76,15 @@ cross-checking.
 ## Current state
 
 The Y700 A840 static set compiles against the OPD 4 KiB XNU:
-`package/build-iceland-y700-a840.py` produces 45 source objects (36 C++, 9 C)
-with no warnings in `build/y700-a840/libY700A840.a` (3,557,944 bytes; the
+`package/build-iceland-y700-a840.py` produces 46 source objects (37 C++, 9 C)
+with no warnings in `build/y700-a840/libY700A840.a` (3,916,176 bytes; the
 archive SHA-256 is in the compile report). The gate
 applies the shared C-ABI ptrauth annotations (25 declarations in 6 headers, no
 C-parameter bridges) to staged headers and keeps XNU's `-mkernel` for C
-objects. The native-kext service/accelerator/display/glue units are excluded;
+objects. The native-kext accelerator/display/glue units are excluded, but the
+firmware/platform service `BaldurGpu.cpp` is included as the static startup
+service; it exports `baldur_gpu_probe()` and uses a weak fallback for
+`baldurGpuDisplayCall` because `BaldurGpuDisplay.cpp` stays out.
 `BaldurGpuTries.cpp` stays because the watch code depends on its counter I/O.
 The static set includes the three Y700 GPU helper sources
 (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c`) that the
@@ -103,8 +106,8 @@ the first GPU boot-argument profile.
 `package/link-iceland-y700-a840.py` combines the intended first static core
 selection (15 of the 20 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 45 Y700 objects. The 60-object relocatable link has no linker
-warnings; 471 symbols are undefined, 455 resolve against the current 4K XNU
+are filtered out) with the 46 Y700 objects. The 61-object relocatable link has no linker
+warnings; 476 symbols are undefined, 460 resolve against the current 4K XNU
 baseline, and 16 are expected dependencies in `LINK_UNRESOLVED.txt` (0
 unexpected; 0 stale). The remaining blockers are those 16 dependencies
 (RPMh/QMP owners, cpuidle latency holds, the ArmCpu
@@ -115,8 +118,10 @@ startup/accelerator/display wiring.
 The link gate now requires `core/A840TurnipAccelerator.o` to be the only
 selected object referencing `GpuStart`; the Y700 platform's own publish/start
 path was removed. The core `GpuStart` still rejects a repeated or concurrent
-start with `kIOReturnBusy`. The OPD boot caller that delivers firmware and
-runs the Y700 platform preparation is still missing. The first GPU
+start with `kIOReturnBusy`. The link gate also requires the Y700 archive to
+define `baldur_gpu_probe`. The OPD boot probe still calls the old C2 GPU probe
+and has not been switched to `baldur_gpu_probe`; the Y700 userspace firmware
+loader that delivers `AdrenoFirmware` is not part of this repository. The first GPU
 boot-argument profile and its deferred thermal/display options are in
 `../opd/y700/BOOT_ARGS.md`.
 

@@ -11,6 +11,8 @@ The rules mirror the Y700 drivers under package/turnipmetal/y700/:
   storage need idle-host; top needs idle.
 - A840Catalog.cpp: OPD requires baldur-gpu-db=1 to load the live AOP command
   database.
+- NativeLegacyDisplay.cpp: only gpu-metal=2 selects the OPD TurnipMetal
+  surface-fence provider; the old C2/NativeMetal mode 1 and the default do not.
 
 This is a build-time/profile check. It does not modify an image, kernel command
 line, boot_a or the tablet.
@@ -39,11 +41,13 @@ INT_ARGS = (
     'baldur-gpu-storage',
     'baldur-gpu-usb-bw',
     'baldur-usb-rest',
+    'gpu-metal',
 )
 # Old C2/NativeMetal GPU arguments that the Y700 static 4K profile replaces.
+# gpu-metal is not listed here: the OPD display needs mode 2 for its TurnipMetal
+# provider, while the old C2 mode 1 is rejected by the mode check below.
 OLD_GPU_ARGS = (
     'iceland-gpu',
-    'gpu-metal',
     'gpu-addon',
     'gpu-bundle-system',
 )
@@ -84,6 +88,10 @@ def validate(values):
 
     # Mandatory OPD arguments: without these the Y700 GPU platform does not
     # start or the AOP command database is not loaded.
+    if 'gpu-metal' not in values:
+        errors.append('missing gpu-metal=2; NativeLegacyDisplay selects the OPD TurnipMetal fence provider only with mode 2')
+    elif ints.get('gpu-metal') != 2:
+        errors.append(f'gpu-metal={ints.get("gpu-metal")!r} is not the OPD TurnipMetal display mode; the first static image needs gpu-metal=2')
     if 'baldur-gpu-platform' not in values:
         errors.append('missing baldur-gpu-platform=12 or 13; the Y700 GPU platform does not start without it')
     else:

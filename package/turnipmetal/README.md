@@ -27,8 +27,8 @@ generated from the OPD live.dts into `opd/y700/A840ProfileOpd.h`, and the OPD
 board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
 `Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
 input and the final XNU link are still pending. The static Y700 A840 source set
-has passed a 4K XNU compile-only gate: 45 source objects (36 C++, 9 C),
-3,557,944 B archive, no compiler warnings. That gate applies the shared C-ABI
+has passed a 4K XNU compile-only gate: 46 source objects (37 C++, 9 C),
+3,916,176 B archive, no compiler warnings. That gate applies the shared C-ABI
 ptrauth annotations, keeps XNU's `-mkernel` for C objects, verifies every file
 in `y700/UPSTREAM` against its SHA-256, and validates the first GPU
 boot-argument profile. It is:
@@ -38,15 +38,17 @@ python3 package/build-iceland-y700-a840.py \
   --tree "$TREE" --device "$DEVICE" --compile-only
 ```
 
-It excludes the Y700 native-kext entry/accelerator/display/glue units and does
-not compile the TurnipMetal core. The combined core + Y700 relocatable link
+It excludes the Y700 native-kext accelerator/display/glue units, includes the
+firmware/platform service (`BaldurGpu.cpp`) and does not compile the
+TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
 15 selected core objects (the five retired C2 objects, including the old
-A840GpuHangMonitor, are filtered out) + 45 Y700 objects = 60 objects, no linker
-warnings, 471 undefined symbols, 455 resolved by the current 4K XNU baseline,
+A840GpuHangMonitor, are filtered out) + 46 Y700 objects = 61 objects, no linker
+warnings, 476 undefined symbols, 460 resolved by the current 4K XNU baseline,
 and 16 allowlisted dependencies (0 unexpected). The link gate now also fails
 on a stale allowlist entry and enforces that only
-`A840TurnipAccelerator.o` references `GpuStart`. The allowlist dropped from 24
+`A840TurnipAccelerator.o` references `GpuStart`, and that the Y700 archive
+defines the `baldur_gpu_probe` boot entry. The allowlist dropped from 24
 to 16 because `A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
 `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
@@ -62,7 +64,8 @@ python3 package/link-iceland-y700-a840.py \
 ```
 
 The first static GPU boot-argument profile is in `opd/y700/BOOT_ARGS.md`; it
-is not applied to an image yet. The Turnip/metal2vulkan/Metal userland plugin
+includes `gpu-metal=2` for the OPD TurnipMetal display provider and is not
+applied to an image yet. The Turnip/metal2vulkan/Metal userland plugin
 bundle is not in this repository, so `MetalPluginName=TurnipMetal` has no
 loadable plugin until that is vendored. The final 4K XNU link and the OPD static
 startup backend are still pending. See `y700/PORTING.md` for the gate and port
@@ -325,19 +328,31 @@ The Y700 platform's level-12 publish now builds its rings/space/power/info
 configuration in `BaldurGpuPlatform.cpp` and calls
 `a840::A840TurnipAcceleratorPublish(&gDevice, config)`; it no longer creates
 `NativeAdrenoGpuPublished` or calls `GpuStart`. The 4K compile-only gates
-compile both objects, and the link gate requires `A840TurnipAccelerator.o` to
-be the only selected object referencing `GpuStart`. There is still no host
-test for the accelerator and no OPD boot caller that supplies firmware and
-runs the Y700 platform preparation; those pieces must be provided before the
-first bootable image. The device-side behavior (class name/base, sandbox
-grants and timing against IOGraphicsFamily) still needs validation.
+compile these objects, and the link gate requires `A840TurnipAccelerator.o` to
+be the only selected object referencing `GpuStart`.
+
+The Y700 firmware/platform service (`BaldurGpu.cpp`) is now part of the static
+Y700 archive. It exports `baldur_gpu_probe()`, which registers a `BaldurGpu`
+service when the `baldur-gpu-platform` boot argument is present; the standard
+Y700 firmware loader then delivers `AdrenoFirmware` through IOKit
+`setProperties`, and the service builds the session, loads the AOP catalog and
+calls `baldurGpuPlatform`. The service's display bridge is not compiled in this
+route, so a weak `baldurGpuDisplayCall` fallback returns false. The current OPD
+boot probe still calls the old C2 `iceland_adreno840_probe()` and does not call
+`baldur_gpu_probe()` yet, and the Y700 userspace firmware loader is not in this
+repository; those two pieces must be provided before the first bootable image.
+There is still no host test for the accelerator or the firmware service. The
+device-side behavior (class name/base, sandbox grants and timing against
+IOGraphicsFamily) still needs validation.
 
 `GpuStart` now enforces that single-owner rule by returning `kIOReturnBusy` on
 a repeated or concurrent start. In the static 4K route the OPD runtime
 accelerator is the sole owner: the Y700 platform's native
 `NativeAdrenoGpuPublished` publish/start path has been removed, and the link
 gate now checks the caller statically. The boot bootstrap that supplies
-firmware and invokes the Y700 platform preparation is still missing.
+firmware and invokes the Y700 platform preparation is now in the static
+archive, but the OPD boot probe must call `baldur_gpu_probe()` and the userland
+firmware loader is still missing.
 
 The following paragraph is the previous C2 decision and is superseded by the
 Y700 route at the top of this file (the user later chose the full Y700 GPU

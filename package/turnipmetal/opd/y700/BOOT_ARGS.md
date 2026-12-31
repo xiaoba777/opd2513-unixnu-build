@@ -3,26 +3,30 @@
 Status 2026-12-31. This is the GPU-argument contract for the first static Y700
 link on OPD2513. The final 4K image builder must add this profile to the kernel
 command line and remove the old C2 GPU arguments (`iceland-gpu=11`,
-`gpu-metal=1`, `gpu-addon=1`, `gpu-bundle-system=1`). This repository does not
-write these arguments to an image, a boot argument store or `boot_a` yet; the
-16 KiB NativeMetal fallback keeps its own command line unchanged.
+`gpu-metal=1`, `gpu-addon=1`, `gpu-bundle-system=1`). The profile's
+`gpu-metal=2` replaces mode 1 and selects the OPD TurnipMetal surface-fence
+provider. This repository does not write these arguments to an image, a boot
+argument store or `boot_a` yet; the 16 KiB NativeMetal fallback keeps its own
+command line unchanged.
 
 The driver defaults are all off. Without `baldur-gpu-platform` the Y700
 platform does not start; if it starts without idle it holds its 826 MHz start
 row and the launch bandwidth vote. The rules here mirror the Y700 source at
 `c542ef4`: `BaldurGpuWatch.h` (`parts()`), `BaldurGpuIdle.cpp`,
-`BaldurGpuPlatform.cpp`, and `A840Catalog.cpp` for the OPD AOP database.
+`BaldurGpuPlatform.cpp`, and `A840Catalog.cpp` for the OPD AOP database; the
+display provider uses `NativeLegacyDisplay.cpp`'s `gpu-metal=2` selection.
 
 ## First static profile
 
 The profile is [gpu-bootargs-first.txt](gpu-bootargs-first.txt):
 
 ```text
-baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1
+gpu-metal=2 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1 baldur-gpu-active=1
 ```
 
 | Argument | What it does | Why in this profile |
 | --- | --- | --- |
+| `gpu-metal=2` | `NativeLegacyDisplay` selects the OPD TurnipMetal surface-fence provider. Mode 1 or the default keeps the old NativeMetal path. | The TurnipMetal route needs the fixed provider; the old C2 command line's `gpu-metal=1` must be removed rather than kept. |
 | `baldur-gpu-platform=12` | Runs the Y700 platform provider through publish. Level 13 adds the probe report; levels 5-9 are refused. | Without it `platformSteps` returns null. Level 12 is the Y700 daily value; level 13 is only for a probe session. |
 | `baldur-gpu-db=1` | `A840Catalog` loads the live OPD AOP command DB (`requested()` requires exactly 1). | OPD's rails/BCMs come from that database; the catalog must load it. |
 | `baldur-gpu-idle=300` | Starts the idle worker (300 ms). It drops the GMU row and host bandwidth vote when the GPU has nothing to do. | Y700 daily value. Without it the GPU stays at the start row, which is the overheating pattern the review called out. |
@@ -54,6 +58,8 @@ The values are copied from Y700 policy and are not yet OPD-validated.
 
 The checker encodes the Y700 source dependencies:
 
+- The profile requires `gpu-metal=2`; mode 1 or the default leaves the
+  display on the old NativeMetal path.
 - `baldur-gpu-irq=1` and `baldur-gpu-active=1` need `baldur-gpu-idle=<ms>`
   with ms > 0.
 - `baldur-gpu-idle-host=1` needs the idle worker; `baldur-gpu-dark-bw=1`,
@@ -78,7 +84,7 @@ if the profile violates an error rule.
 ```sh
 python3 package/check-baldur-bootargs.py
 python3 package/check-baldur-bootargs.py --file package/turnipmetal/opd/y700/gpu-bootargs-first.txt
-python3 package/check-baldur-bootargs.py "baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1"
+python3 package/check-baldur-bootargs.py "gpu-metal=2 baldur-gpu-platform=12 baldur-gpu-db=1 baldur-gpu-idle=300 baldur-gpu-idle-host=1 baldur-gpu-irq=1"
 ```
 
 The command prints `OK` or `FAILED`, with warnings and errors. The OPD first
@@ -92,9 +98,14 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   level-12 publish now calls `A840TurnipAcceleratorPublish(device, config)`
   with the rings/space/power configuration and no longer creates
   `NativeAdrenoGpuPublished` or calls `GpuStart`; the link gate enforces this
-  per object. The OPD boot bootstrap that delivers firmware and invokes the
-  Y700 platform preparation is still missing. These boot arguments do not
-  provide that configuration.
+  per object. The static Y700 archive now includes the firmware/platform
+  service (`BaldurGpu.cpp`) and exports `baldur_gpu_probe()`, which registers
+  the `BaldurGpu` service when `baldur-gpu-platform` is present. The current
+  OPD boot probe still calls the old C2 GPU probe and has not been switched to
+  `baldur_gpu_probe()`; the Y700 userspace firmware loader that delivers
+  `AdrenoFirmware` to that service is also not in this repository. Those two
+  attachments are still missing. These boot arguments do not provide the
+  firmware bytes or start the service.
 - The Turnip, metal2vulkan and Metal plugin bundle is absent. Until it is
   vendored, `MetalPluginName=TurnipMetal` has nothing to load and the desktop
   cannot render through TurnipMetal even if the KMD starts.

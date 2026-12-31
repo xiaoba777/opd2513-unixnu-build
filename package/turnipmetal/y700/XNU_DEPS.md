@@ -128,16 +128,21 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
 - The link gate's first static selection is the 15 core objects left after
   filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
-  A840GpuHangMonitor plus the 45 Y700 objects. The Y700 archive includes the
+  A840GpuHangMonitor plus the 46 Y700 objects. The Y700 archive includes the
   imported `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c`
-  helper sources and `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp`. Keep the new
+  helper sources, `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` and the
+  firmware/platform service `BaldurGpu.cpp`. Keep the new
   ArmSmmu4KProgram/Context/Paged objects; Y700 references
   ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.
 - The Y700 level-12 publish builds the Y700 `GpuDeviceConfig` and calls
   `a840::A840TurnipAcceleratorPublish`; it no longer creates
   `NativeAdrenoGpuPublished` or calls `GpuStart`. The link gate requires
   `core/A840TurnipAccelerator.o` to be the only selected object referencing
-  `GpuStart`. The boot caller and firmware delivery are still open.
+  `GpuStart`, and requires the Y700 archive to define `baldur_gpu_probe`.
+  `BaldurGpu.cpp` is now included and exports that probe, which registers the
+  `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD boot probe
+  still calls the old C2 entry and the Y700 userland firmware loader is still
+  missing, so the service is compiled but not started in a booted image yet.
 - The current 4K output is a single `kernel.macho`; the baseline kernel already
   contains the old AGXAccelerator KMD symbols and there is no separate kext
   payload. The first Y700 link is in-kernel, so the 10 IOSurface symbols need an

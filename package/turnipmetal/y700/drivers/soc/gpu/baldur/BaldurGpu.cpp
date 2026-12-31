@@ -8,6 +8,8 @@
 #include "A840Catalog.h"
 #include "A840Trace.h"
 #ifndef ADRENO830_HOST_TEST
+#include <IOKit/IOPlatformExpert.h>
+#include <pexpert/pexpert.h>
 #include <mach/mach_time.h>
 #endif
 
@@ -195,7 +197,13 @@ void BaldurGpu::close() {
 
 #ifndef ADRENO830_HOST_TEST
 // The displays' GPU contracts, the old one and GpuFrame.h's (BaldurGpuDisplay.cpp): true when it answered.
-bool baldurGpuDisplayCall(const OSSymbol *, void *, void *, void *, void *, IOReturn *);
+// OPD's static first link does not include BaldurGpuDisplay.cpp; the weak
+// fallback keeps this hook linkable, and a strong definition still wins if the
+// Y700 display bridge is linked later.
+__attribute__((weak)) bool baldurGpuDisplayCall(const OSSymbol *, void *, void *, void *, void *, IOReturn *)
+{
+    return false;
+}
 // Sm8750PowerContract.h gpuDisplayScanout (BaldurGpuIdle.cpp).
 IOReturn baldurGpuIdleDisplay(bool scanout);
 IOReturn baldurGpuIdleVideo(bool powered);   // and gpuVideoPowered
@@ -226,3 +234,41 @@ void BaldurGpu::free() {
     if (lock_) IOLockFree(lock_);
     IOService::free();
 }
+
+#ifndef ADRENO830_HOST_TEST
+// OPD static boot hook. The final image calls this once from its boot probe
+// when the Y700 boot profile names baldur-gpu-platform; the standard Y700
+// firmware loader then matches the registered BaldurGpu service and delivers
+// AdrenoFirmware through setProperties.  No user client or native accelerator
+// is published here.
+extern "C" void baldur_gpu_probe(void)
+{
+    unsigned level = 0;
+    if (!PE_parse_boot_argn("baldur-gpu-platform", &level, sizeof level)) return;
+    static uint32_t tried;
+    if (__atomic_exchange_n(&tried, 1u, __ATOMIC_ACQ_REL)) return;
+    IOService *provider = IOService::getPlatform();
+    if (!provider) {
+        IOLog("BaldurGpu: no platform root for the firmware service\n");
+        return;
+    }
+    auto *service = new BaldurGpu;
+    if (!service || !service->init()) {
+        OSSafeReleaseNULL(service);
+        return;
+    }
+    service->setName("BaldurGpu");
+    if (!service->attach(provider)) {
+        service->release();
+        IOLog("BaldurGpu: firmware service did not attach\n");
+        return;
+    }
+    if (!service->start(provider)) {
+        service->detach(provider);
+        service->release();
+        IOLog("BaldurGpu: firmware service did not start\n");
+        return;
+    }
+    service->release();
+}
+#endif

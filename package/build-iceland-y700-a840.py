@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile the imported Y700 A840 GPU hardware stack against OPD's 4 KiB XNU.
 
-This is a compile-only gate.  It builds the static first-link object set of
-the Y700 A840 stack (the source list in package/turnipmetal/y700/SOURCES,
-minus the native-kext service/accelerator/display/glue units), using the
-same OPD XNU compile record as the TurnipMetal core gate.  C headers shared
+This is a compile-only gate.  It builds the static first-link object set from
+package/turnipmetal/y700/SOURCES: the Y700 firmware/platform service
+(BaldurGpu.cpp) is included, while the native accelerator, display bridge and
+glue units are excluded.  It uses the same OPD XNU compile record as the
+TurnipMetal core gate.  C headers shared
 between C and C++ get the same callback ptrauth annotations as the
 TurnipMetal core.  The gate verifies every file listed in y700/UPSTREAM
 against its SHA-256 and requires every SOURCES entry to be listed there.
@@ -35,13 +36,13 @@ from c_ptrauth_abi import annotate_c_abi_headers
 DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
 RECORD_REL = 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 
-# Native kext service/accelerator/display/glue units are not part of the
-# static 4K KMD.  The OPD runtime accelerator and display provider replace
-# them.  BaldurGpuTries.cpp stays because BaldurGpuWatch.cpp calls its
-# none-stays counter read/write; recovery itself remains disabled in this
-# first static path.
+# Native kext accelerator/display/glue units are not part of the static 4K
+# KMD.  The Y700 firmware/platform loader (BaldurGpu.cpp) is included as the
+# OPD static startup service; OPD's runtime accelerator and display provider
+# replace the native accelerator and display.  BaldurGpuTries.cpp stays
+# because BaldurGpuWatch.cpp calls its none-stays counter read/write; recovery
+# itself remains disabled in this first static path.
 EXCLUDED = {
-    'drivers/soc/gpu/baldur/BaldurGpu.cpp',
     'drivers/soc/gpu/baldur/BaldurGpuAccelerator.cpp',
     'drivers/soc/gpu/baldur/BaldurGpuDisplay.cpp',
     'drivers/common/kext/NativeKextGlue.cpp',

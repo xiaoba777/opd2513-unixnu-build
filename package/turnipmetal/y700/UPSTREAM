@@ -42,6 +42,12 @@ Local OPD changes in this tree:
   GpuDeviceConfig to OPD's A840TurnipAcceleratorPublish, the sole GpuStart
   owner in the static route. The original imported SHA-256 was
   b652c3e5c84639c1a26b543925ac0e90ea8731bc27f5befecafa4dbc2de9ab49.
+- drivers/soc/gpu/baldur/BaldurGpu.cpp: included as the OPD static firmware
+  and platform service instead of being left to the native kext. It gains the
+  baldur_gpu_probe() boot hook (gated by baldur-gpu-platform) and a weak
+  fallback for baldurGpuDisplayCall while BaldurGpuDisplay.cpp stays excluded.
+  The original imported SHA-256 was
+  983002699ac5a492579661aafa76bbe4e6d3f2f6dbd66cca98955d9edb90554f.
 SHA-256:
 ebe1a7f4dea1f2300521cf6c8f9cbad3d4d76d0659c8ca0fee2645b02139499a  LICENSE
 d819b4a682d211b1ea28064c827efc4c4bf48b901719870fab90adef767ae8c0  LICENSES/BSD-2-Clause-Patent.txt
@@ -167,7 +173,7 @@ d42e145e1a0d6037f32070971ec529256d7b733a35ef409b0119303d357ab5a7  drivers/soc/gp
 46d0c14318a6cedc659aff1581040a70a3467e39804d677f628b06547d89a4d1  drivers/soc/gpu/baldur/A840Translation.h
 40f94f531abc4e725de8d94b1c53155d595b2ad50fcf233bebbfad5586c80efa  drivers/soc/gpu/baldur/A840Windows.h
 a091174b8135e07e7a0c02c109a7fb0e92208889513cdfdf8624b8afd3c8d560  drivers/soc/gpu/baldur/BaldurFenceWait.h
-983002699ac5a492579661aafa76bbe4e6d3f2f6dbd66cca98955d9edb90554f  drivers/soc/gpu/baldur/BaldurGpu.cpp
+639b81eaefc41ed33edfafe05b380188abdeeb3e1498701c02071488b83e6e10  drivers/soc/gpu/baldur/BaldurGpu.cpp
 6b53eda431fde4a1fba3dfb5b9266e24a584aac81ad6df1d0b25c6b9b007a014  drivers/soc/gpu/baldur/BaldurGpu.json
 5a7b8e74b8d0e8420576df243b35320220d77632b5245449d40519c3032cca27  drivers/soc/gpu/baldur/BaldurGpu.json.license
 04ebcf226c5aa4a39ec1356bacce9e02921390436e7b31c0c3f76fbd01de3be0  drivers/soc/gpu/baldur/BaldurGpuAccelerator.cpp
