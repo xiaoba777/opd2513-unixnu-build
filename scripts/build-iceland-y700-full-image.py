@@ -9,11 +9,14 @@ XNU kernel.  This wrapper runs the full-image stage validated by R42:
   pack-opd2513-bootimg.py -> 96 MiB AVB wrapper
 
 It requires an already-built 4K Y700 kernel under the selected output root and
-the prebuilt runtime base addon/trust inputs.  It never rebuilds the kernel and
-does not support a from-source runtime base yet.  It is host-only: it never
-calls adb/fastboot, starts a device, or writes boot_a or /data/adb/macos.  A
-host image built here still has hardware_tested=false; any device validation
-needs explicit user approval first.
+an explicit prebuilt runtime base addon/trust.  It never rebuilds the kernel
+and does not support a from-source runtime base: UniXNU's source-GPU-addon ABI
+guard requires a NativeMetal ABI record, which this TurnipMetal-only kernel
+does not carry.  The OPD runtime wrapper strips the base's NativeMetal entries
+and stages TurnipMetal.  The wrapper is host-only: it never calls adb/fastboot,
+starts a device, or writes boot_a or /data/adb/macos.  A host image built here
+still has hardware_tested=false; any device validation needs explicit user
+approval first.
 """
 from __future__ import annotations
 

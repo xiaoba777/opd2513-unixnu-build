@@ -145,7 +145,10 @@ firmware with the final runtime inputs:
   entries and NativeMetal GPU entries; the runtime staging below removed all
   NativeMetal GPU entries and installed TurnipMetal. Without `--gpu-addon` and
   `--owner-trust-cache`, UniXNU builds a fresh NativeMetal base from source
-  (requiring the NativeMetal/Rust build inputs) before stripping it.
+  (requiring the NativeMetal/Rust build inputs) before stripping it. That
+  source-built-base path cannot be used with the TurnipMetal-only kernel:
+  UniXNU's source-addon ABI guard requires a kernel NativeMetal ABI record,
+  and this kernel is built with `CONFIG_XNU_NATIVE_ADRENO=n` (R45; see below).
 
 Set the external runtime inputs:
 
@@ -328,8 +331,10 @@ python3 scripts/build-iceland-y700-full-image.py \
 ```
 
 Use `--dry-run` to validate the inputs and print the commands without building.
-The wrapper needs the prebuilt runtime base; a from-source runtime base build
-is still not supported by this tool.
+The wrapper needs an explicit prebuilt runtime base. A source-built runtime
+base is rejected for this TurnipMetal-only kernel by UniXNU's source-addon ABI
+guard; R45 confirmed this before any NativeMetal compile or image output. See
+the R45 section below.
 
 `tests/Y700FullImageTest.py` is part of `scripts/test-gpu-policy.sh` and covers
 the profile/argument guards, command plan, environment, output verification
@@ -390,6 +395,31 @@ The R44 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r44/`
 and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r44/`. No
 device validation has run; any tablet boot or reboot requires explicit user
 approval first.
+
+## R45 from-source runtime-base ABI finding
+
+R45 tested a prototype wrapper option that would let UniXNU build the runtime
+base from source without an explicit `--gpu-addon`/`--owner-trust-cache`. The
+NativeMetal/Rust/Mesa environment check passed, the prototype passed the full
+host suite, and a real-environment dry-run passed. The actual build stopped
+before any image or base addon was produced:
+
+> `unixnu: The kernel does not match the Adreno ABI used by the source-built GPU addon. Run unixnu build kernel runtime payload with the same OS and Data seed.`
+
+The guard is `scripts/unixnu/kernel.py:require_adreno_abi`, reached from
+`scripts/unixnu/cli.py` when no explicit GPU addon is supplied. It requires the
+kernel's `adreno_abi_sha256` to match the hash of
+`drivers/Adreno740/NativeAdrenoABI.h` (`94c04889...`). The TurnipMetal-only 4K
+Y700 kernel is built with `CONFIG_XNU_NATIVE_ADRENO=n`, so its `kernel.json`
+has `adreno_abi_sha256=null`; the build is rejected before the NativeMetal
+plugin is compiled. Supplying the explicit prebuilt base skips that
+source-addon check, and the OPD runtime wrapper still strips every NativeMetal
+entry and stages TurnipMetal. R44 remains the latest host candidate.
+
+The prototype was not committed; its diff and logs are under
+`turnipmetal-opd/artifacts/y700-source-base-r45/` and on the Mac mini at
+`.../UniXNUBuild/backups/y700-source-base-r45/` (manifest SHA-256
+`12f85b82...`). No device operation was performed.
 
 ## Output and limits
 

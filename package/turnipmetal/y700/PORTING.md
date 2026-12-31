@@ -1,10 +1,12 @@
 # Y700 A840 stack to OPD 4K XNU: port plan
 
-Status 2027-01-01 (R44). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
+Status 2027-01-01 (R45). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
 plus the OPD surface-wait additions in `package/turnipmetal/kernel/`. The R42 4K
 Y700 kernel and the R44 full host boot images are the latest built images; no
 device validation has run. R42 added the live GPU TSENS bridge, R43 added the
-committed full-image wrapper, and R44 ran it end to end.
+committed full-image wrapper, and R44 ran it end to end. R45 confirmed that
+UniXNU's source-addon ABI guard rejects a from-source runtime base for this
+TurnipMetal-only kernel.
 
 ## First 4K link: static, not a native kext
 
@@ -298,7 +300,9 @@ stages validated in R41/R42: `ipsw fetch`, `build payload firmware`, `bootimg`,
 `pack-opd2513-bootimg.py` and the 96 MiB AVB wrapper. It consumes the
 materialized 4K Y700 board and the kernel/package outputs of
 `scripts/build-iceland-y700-kernel.py`; it does not rebuild the kernel and does
-not support a from-source runtime base yet.
+not support a from-source runtime base. UniXNU's source-GPU-addon guard
+requires the kernel's NativeMetal ABI record, which this TurnipMetal-only
+kernel does not carry (R45; see below).
 
 The wrapper rejects the default 16 KiB/NativeMetal board, a non-4096 or
 incompletely mapped kernel, an existing output directory and an unexpected
@@ -317,6 +321,22 @@ evidence. Both passed. R44 then ran the wrapper end to end on the Mac mini and
 built `dist-y700-r44`, reusing the R42 kernel and addon/trust with a regenerated
 UEFI FD; R44 is now the latest host image. The R43 host suite log is
 `turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
+
+## R45 runtime-base ABI finding
+
+R45 tested the no-base path for the full-image wrapper. The NativeMetal/Rust/
+Mesa host environment check, the prototype host suite and a real-environment
+dry-run passed, but the build failed at
+`scripts/unixnu/kernel.py:require_adreno_abi`: a source-built NativeMetal GPU
+addon requires `kernel.json` `adreno_abi_sha256` to match
+`drivers/Adreno740/NativeAdrenoABI.h` (`94c04889...`), while the
+TurnipMetal-only 4K kernel has `adreno_abi_sha256=null`
+(`CONFIG_XNU_NATIVE_ADRENO=n`). An explicit prebuilt base skips that
+source-addon guard; the runtime still strips all NativeMetal entries. The
+wrapper therefore keeps requiring an explicit prebuilt base, and R44 remains
+the latest image. Evidence:
+`turnipmetal-opd/artifacts/y700-source-base-r45/` and
+`.../UniXNUBuild/backups/y700-source-base-r45/`. No device was touched.
 
 ## Legacy GPU/SMMU compatibility archive
 
@@ -943,8 +963,9 @@ firmware preparation still need device validation.
   against the private y38 catalog, and the 991-byte command line has no room
   for the argument without removing another retained one.
 - The R41, R42 and R44 host images used a prebuilt 4K runtime base addon/trust to
-  keep the ShengAudio HAL, then stripped all NativeMetal entries; a from-source
-  runtime base build has not been validated. The R42 runtime and UEFI firmware
+  keep the ShengAudio HAL, then stripped all NativeMetal entries. A from-source
+  runtime base is not usable for this TurnipMetal-only kernel: UniXNU's
+  source-addon ABI guard rejects it (R45). The R42 runtime and UEFI firmware
   were regenerated, so its addon, trust cache and FD hashes differ from R41;
   R44 regenerated the UEFI firmware again, changing the FD and boot-image
   hashes, while its addon and trust cache are identical to R42. The R44 boot
