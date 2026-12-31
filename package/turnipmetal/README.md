@@ -163,7 +163,9 @@ through `GpuDevice::completed()`/`retired()`. It checks the encoded
 `CP_INDIRECT_BUFFER` (the BO's IOVA and dword count), the no-IB `CP_NOP`, the
 context callback, the queue value's publication in the client page and the
 teardown of the connection. The SMMU, power and ring behind the adapter are
-host fakes; no OPD header, MMIO, XNU link or device is involved.
+host fakes, except that the walker is the real A840 SMMU TLB walker over a fake
+SMMU register file; freeing the IB buffer must issue TLBIVAL for its IOVA. No
+OPD header, MMIO, XNU link or device is involved.
 
 ## Slice 3e-4: A840 SMMU TLB walker (host-only)
 

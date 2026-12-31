@@ -3,6 +3,7 @@
  * GpuDevice (host fakes only: no MMIO, no OPD headers, no device). */
 #include "A840GpuAdapter.h"
 #include "A840GpuRing.h"
+#include "A840GpuSmmu.h"
 #include "GpuRig.h"
 #include "HostSched.h"
 #include <cstdio>
@@ -75,11 +76,103 @@ bool fakePolled(void *) { return true; }
 void fakeRingFailed(void *context) { ++static_cast<FakePower *>(context)->ringFailed; }
 void fakeLog(const char *) {}
 
-IOReturn fakeFlush(void *, uint64_t, uint64_t) { return kIOReturnSuccess; }
-bool fakeStill(void *) { return true; }
-IOReturn fakeSettle(void *) { return kIOReturnSuccess; }
-void fakeFault(void *) {}
-IOReturn fakeDiscard(void *, uint64_t) { return kIOReturnUnsupported; }
+struct FakeSmmu {
+    unsigned beginCalls = 0, endCalls = 0, stillCalls = 0;
+    unsigned asidWrites = 0, pageWrites = 0, syncWrites = 0, statusReads = 0;
+    uint32_t asidValues[4]{};
+    uint64_t pageValues[16]{};
+};
+
+constexpr size_t kSmmuContext = 0x1000;
+
+int smmuRead32(void *cookie, size_t offset, uint32_t *value)
+{
+    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
+    if (offset == kSmmuContext + 0x7f4) {
+        ++smmu.statusReads;
+        *value = 0;
+        return 0;
+    }
+    return 1;
+}
+
+int smmuRead64(void *, size_t, uint64_t *)
+{
+    return 1;
+}
+
+int smmuWrite32(void *cookie, size_t offset, uint32_t value)
+{
+    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
+    if (offset == kSmmuContext + 0x610) {
+        if (smmu.asidWrites < sizeof smmu.asidValues / sizeof smmu.asidValues[0])
+            smmu.asidValues[smmu.asidWrites] = value;
+        ++smmu.asidWrites;
+        return 0;
+    }
+    if (offset == kSmmuContext + 0x7f0) {
+        ++smmu.syncWrites;
+        return 0;
+    }
+    return 1;
+}
+
+int smmuWrite64(void *cookie, size_t offset, uint64_t value)
+{
+    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
+    if (offset == kSmmuContext + 0x620) {
+        if (smmu.pageWrites < sizeof smmu.pageValues / sizeof smmu.pageValues[0])
+            smmu.pageValues[smmu.pageWrites] = value;
+        ++smmu.pageWrites;
+        return 0;
+    }
+    return 1;
+}
+
+int smmuBarrier(void *)
+{
+    return 0;
+}
+
+bool smmuBegin(void *cookie)
+{
+    ++static_cast<FakeSmmu *>(cookie)->beginCalls;
+    return true;
+}
+
+void smmuEnd(void *cookie)
+{
+    ++static_cast<FakeSmmu *>(cookie)->endCalls;
+}
+
+bool smmuStill(void *cookie)
+{
+    ++static_cast<FakeSmmu *>(cookie)->stillCalls;
+    return true;
+}
+
+ArmSmmu4KIo smmuIo(FakeSmmu &smmu)
+{
+    ArmSmmu4KIo io{};
+    io.cookie = &smmu;
+    io.register_bytes = 0x2000;
+    io.read32 = smmuRead32;
+    io.read64 = smmuRead64;
+    io.write32 = smmuWrite32;
+    io.write64 = smmuWrite64;
+    io.barrier = smmuBarrier;
+    return io;
+}
+
+A840GpuSmmuPower smmuPower(FakeSmmu &smmu)
+{
+    A840GpuSmmuPower power{};
+    power.context = &smmu;
+    power.begin = smmuBegin;
+    power.end = smmuEnd;
+    power.still = smmuStill;
+    return power;
+}
 
 bool pageFreed;
 void testPageDone(void *page)
@@ -107,13 +200,11 @@ void boardDevice()
     CHECK(ring.requestContextResetCalls == 1);
 
     FakePower power;
+    FakeSmmu smmu;
+    A840GpuSmmuWalker walker(smmuIo(smmu), kSmmuContext, 7, 4, smmuPower(smmu));
     A840GpuOps ops{};
     ops.rings = submit.ringOps();
-    ops.walker.flush = fakeFlush;
-    ops.walker.still = fakeStill;
-    ops.walker.settle = fakeSettle;
-    ops.walker.fault = fakeFault;
-    ops.walker.discard = fakeDiscard;
+    ops.walker = walker.walkerOps();
     ops.power.context = &power;
     ops.power.acquire = fakeAcquire;
     ops.power.release = fakeRelease;
@@ -159,6 +250,7 @@ void boardDevice()
     create.flags = GpuBoNoCpu;
     GpuBoCreated bo{};
     CHECK(device.createBo(connection, nullptr, create, &bo) == kIOReturnSuccess);
+    const uint64_t ibIova = bo.iova;
 
     const GpuIb ib{bo.iova, uint32_t(GpuPageSize / 4), uint32_t(GpuIbBegins)};
     uint8_t jobBytes[sizeof(GpuSubmit) + sizeof(GpuIb)]{};
@@ -208,6 +300,12 @@ void boardDevice()
     connection = nullptr;
     drainCalls(64);
     CHECK(pageFreed);
+    bool flushed = false;
+    for (unsigned i = 0; i < smmu.pageWrites && i < sizeof smmu.pageValues / sizeof smmu.pageValues[0]; ++i)
+        if (smmu.pageValues[i] == ((ibIova >> 12) | (7ull << 48)))
+            flushed = true;
+    CHECK(flushed);
+    CHECK(smmu.syncWrites > 0 && smmu.beginCalls > 0 && smmu.endCalls > 0);
     HostShutdown();
 }
 
