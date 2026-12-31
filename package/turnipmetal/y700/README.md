@@ -33,6 +33,11 @@ files are roots/shared sources and that the core and its `ArmSmmu4K` C files
 come from `package/turnipmetal/kernel/` (upstream `20f5184` plus the OPD
 surface-wait additions).
 
+The first 4K link will be static: OPD's runtime `AGXAccelerator` and display
+provider stay, while Y700's native-kext JSON/vtable/accelerator/display units
+are not linked. The port plan, confirmed OPD data and open blockers are in
+`PORTING.md`.
+
 ## Hardware truth
 
 The imported Y700 source is a logic reference. It contains Y700 names and
@@ -65,8 +70,7 @@ cross-checking.
 ## Current state
 
 The imported tree is not yet compiled against the OPD 4 KiB XNU. The next
-blockers are the two generated OPD headers, then the kext-vs-static-link choice
-and the XNU/IOGraphicsFamily pieces the provider needs. The old hand-written
-C2 A840 units under `../opd/` are still on the branch but are no longer the
-active hardware layer. Nothing here is linked into an XNU image and the tablet
-has not been touched.
+blockers are the two generated OPD headers, the GPU platform/provider scope and
+the XNU symbols that scope needs. The old hand-written C2 A840 units under
+`../opd/` are still on the branch but are no longer the active hardware layer.
+Nothing here is linked into an XNU image and the tablet has not been touched.

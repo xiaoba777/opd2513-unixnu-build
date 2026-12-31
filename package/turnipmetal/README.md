@@ -16,6 +16,9 @@ deliberately not imported, and the Y700-specific ICC/TCS/bandwidth assumptions
 in the source must be checked against OPD's live.dts and the hardware
 baseline before they are built into an image. The OPD firmware lengths and
 hashes are in `opd/y700/baldur/StockFirmware.h`; no firmware bytes are in Git.
+The first 4K link will be static; Y700's native-kext vtable/accelerator and
+display units stay out of it, while OPD's runtime accelerator and display
+provider remain. See `y700/PORTING.md`.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is
