@@ -181,12 +181,18 @@ def main():
     parser.add_argument('--device', type=Path, default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
     parser.add_argument('--y700-gpu', action='store_true',
                         help='probe the Y700 A840 static firmware/platform service instead of the old C2 GPU')
+    parser.add_argument('--output-dir', type=Path, default=None,
+                        help='archive output directory (default: build/native-legacy-display for the '
+                             'C2 probe, build/native-legacy-display-y700 for the Y700 probe)')
     args = parser.parse_args()
 
     tree = args.tree.resolve()
     device = args.device.resolve()
     pkg = device / 'package'
-    out = tree / ('build/native-legacy-display-y700' if args.y700_gpu else 'build/native-legacy-display')
+    if args.output_dir is not None:
+        out = args.output_dir if args.output_dir.is_absolute() else tree / args.output_dir
+    else:
+        out = tree / ('build/native-legacy-display-y700' if args.y700_gpu else 'build/native-legacy-display')
     out.mkdir(parents=True, exist_ok=True)
 
     # Unify C-kit callback ptrauth schemas with C++ callers before compiling any

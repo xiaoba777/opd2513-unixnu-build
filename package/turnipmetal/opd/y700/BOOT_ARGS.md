@@ -62,7 +62,7 @@ The values are copied from Y700 policy and are not yet OPD-validated.
 
 | Argument | Why it stays off for the first static profile |
 | --- | --- |
-| `baldur-gpu-top=MHz` | Goes above the 826 MHz boot row (902/1000/1050/1200 in Y700). It needs idle and, for sustained use, a GPU heat input. The imported stack has no BaldurCpu equivalent feeding `gHeatMilliC`, and real A840 CLX limits are still missing. Enabling top without those would remove the thermal guard. |
+| `baldur-gpu-top=MHz` | Goes above the 826 MHz boot row (902/1000/1050/1200 in Y700). It needs idle and, for sustained use, a GPU heat input. The imported stack has no BaldurCpu equivalent feeding `gHeatMilliC`. Enabling top without that would remove the thermal guard. |
 | `baldur-gpu-recover=1`, `baldur-gpu-restart=5..600` | Recovery needs the interrupt and a restart value; the first static path leaves automatic recovery off. A reboot-loop policy on OPD needs its own validation. |
 | `baldur-gpu-dark-bw=1` | Low bandwidth with the display dark needs idle, idle-host and a display signal that the timing engines are stopped. The OPD display provider's dark/timing wiring is not validated. |
 | `baldur-gpu-dark-off=1` | Needs recover, idle-host and dark-bw; it inherits all of their open items. |
@@ -163,9 +163,11 @@ profile is validated by `package/build-iceland-y700-a840.py`.
   4,728,793 including 3,728,793 display; `kWorkPeakKbps` 5,414,400). OPD's
   3392x2400@144 panel has about 22% more pixels/s than Y700's
   3040x1904@165 panel. They need OPD measurement or underrun validation.
-- Real A840 CLX limits are missing; the compile-only gate uses the protocol
-  fixture. A bootable build must generate `A840ClxOpd.h` locally from an A6XX
-  catalog and compile without `A840_OPD_COMPILE_ONLY`.
+- The A840 CLX operating-limit header can be generated locally with
+  `package/turnipmetal/opd/y700/gen_clx.py` and the Y700 archive builder's
+  `--bootable --clx-header` mode; the R39 host gate compiled and linked it.
+  The generated header is kept outside Git. The final 4K XNU image and device
+  validation still remain.
 - The old C2 GPU arguments in the current 4K command line belong to the
   retired path (`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`). The final Y700
   image builder must replace them with this profile while keeping

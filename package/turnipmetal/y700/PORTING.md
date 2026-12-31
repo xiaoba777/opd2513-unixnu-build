@@ -136,9 +136,20 @@ call `load()`.
 For CLX, compile-only builds define `A840_OPD_COMPILE_ONLY` and use
 `A840ClxPlaceholder.h`, which is the Y700 public protocol-test fixture and
 **not** A840 hardware operating limits. A bootable build does not define the
-macro and must provide `A840ClxOpd.h` with `kA840ClxOpd` generated from a
-local A6XX catalog; the GPL source values stay out of Git. Without that
-generated header the build fails instead of silently using the fixture.
+macro and must provide `A840ClxOpd.h` with `kA840ClxOpd`.
+`package/turnipmetal/opd/y700/gen_clx.py` reads a local Linux y38
+`a6xx_catalog.c` and writes that header; the GPL source and generated values
+stay out of Git. `package/build-iceland-y700-a840.py --bootable --clx-header
+FILE` copies the supplied header into the staged tree, and
+`package/link-iceland-y700-a840.py --require-bootable` refuses a fixture
+archive. `tests/A840ClxHeaderTest.py` checks the extractor with synthetic
+values. The R39 host gate generated the header from a local A840 CLX catalog
+excerpt (catalog SHA-256 `d7222dec...`, header SHA-256 `c591274a...`) and
+compiled and linked the bootable branch. The values came from the public A840
+CLX patch; the input and generated header are kept under
+`turnipmetal-opd/inputs/` and `turnipmetal-opd/artifacts/y700-a840-clx/`. If
+the maintainer's private y38 catalog differs, regenerate the header and
+rebuild.
 
 ## Y700 A840 compile-only gate
 
@@ -200,6 +211,16 @@ The archive, report and log are kept outside Git under
 `turnipmetal-opd/artifacts/c2-slice-y700-a840/` and
 `turnipmetal-opd/logs/c2-slice-y700-a840-*`.
 
+The same builder has a bootable mode:
+`package/build-iceland-y700-a840.py --bootable --clx-header FILE` removes
+`A840_OPD_COMPILE_ONLY`, copies the locally generated header into the staged
+tree, and builds the same 46 source objects with the real CLX branch. The R39
+archive is 3,916,176 bytes with SHA-256
+`584be1c9f12a7037d4aec802d54b3ec11ed636643e06791120a68e39ad06de34`; the
+bootable gate report has `slice: y700-a840-bootable`, `bootable: true` and
+`clx_source: a6xx-catalog`. The compile-only gate remains available for hosts
+without the private catalog.
+
 ## Combined core + Y700 relocatable link gate
 
 `package/link-iceland-y700-a840.py --tree "$TREE" --device "$DEVICE" --link-only`
@@ -234,6 +255,16 @@ the current 4K XNU baseline image, and 0 are not. `LINK_UNRESOLVED.txt` is
 empty; 0 are unexpected and 0 allowlist entries are stale.
 The only `GpuStart` caller among the selected objects is
 `core/A840TurnipAccelerator.o`.
+
+The R39 bootable pass used the generated CLX header and has the same 66-object
+and 464/464/0 counts. With `--require-bootable` the gate refuses a Y700
+archive built from the protocol fixture; the R39 combined bootable object has
+SHA-256 `c4049e117d74bba4ed48627888f0ad620548a39867bdbe596bbd2d44f02c424b`.
+Compile-only evidence is retained under
+`turnipmetal-opd/artifacts/c2-slice-y700-a840*/` and
+`turnipmetal-opd/logs/c2-slice-y700-a840*`; bootable evidence is under
+`turnipmetal-opd/artifacts/y700-a840-bootable*/` and
+`turnipmetal-opd/logs/y700-a840-bootable-*`.
 
 The allowlist is now empty. The previously expected
 `_sm8750_rpmh_drv2_owner`, `_sm8750_rpmh_write_batch` and `_sm8750_qmp_owner`
@@ -336,7 +367,11 @@ The gate checks that the probe object references `_baldur_gpu_probe` and not
 `_iceland_adreno840_probe`, and writes
 `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The default
 build still produces the C2 archive at `build/native-legacy-display/`. The
-final Y700 image builder must use the Y700 display archive and link the Y700
+optional `--output-dir DIR` writes the same Y700-mode archive elsewhere; the
+final 4K builder can use
+`--y700-gpu --output-dir build/native-legacy-display` so build-xnu's
+`build/native-legacy-display/` input is the Y700-probe archive. The final Y700
+image builder must use the Y700 display archive and link the bootable Y700
 A840 archive.
 
 ## GPU boot arguments
@@ -523,7 +558,9 @@ compile/sign the helper and reject bad firmware metadata; the full
 the missing upstream checkout (latest full-suite log:
 `turnipmetal-opd/logs/y700-rpmh-qmp-host-tests.log`; the earlier
 firmware-focused run is
-`turnipmetal-opd/logs/y700-gpu-firmware-host-tests.log`). The Y700 compile/link
+`turnipmetal-opd/logs/y700-gpu-firmware-host-tests.log`). The latest
+full-suite log after adding the A840 CLX extractor test is
+`turnipmetal-opd/logs/y700-a840-clx-host-tests.log`. The Y700 compile/link
 gates also pass: 46 source objects / 3,916,176 B; 886,956 B combined; 0
 allowlisted, 0 unexpected/stale; no XNU link. No device boot has run: `BaldurGpu` service
 registration, the root IORegistry property set, launchd execution from Data
@@ -535,13 +572,14 @@ and the platform's firmware preparation still need device validation.
   resolves the IRQ and window data above and the OPD IDR2/IRQ-list match gives
   confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU
   ACTLR readback still need direct OPD confirmation.
-- The real A840 CLX operating limits are not available in this checkout. A
-  bootable image must generate `A840ClxOpd.h` from a local A6XX catalog; the
-  compile-only protocol fixture is not hardware data. The generator script is
-  still outside this repository, the compile gate keeps
-  `A840_OPD_COMPILE_ONLY`, and the bootable branch has not been compiled. The
-  gate also takes the 4 KiB page state from the 4K XNU compile record; it does
-  not prove the built kernel's page size.
+- The A840 CLX generator `package/turnipmetal/opd/y700/gen_clx.py` and the
+  archive builder's `--bootable --clx-header` mode are now in place; the R39
+  host gate compiled and linked the bootable archive. The local catalog
+  excerpt came from the public A840 CLX patch and is kept outside Git; if the
+  maintainer's private y38 catalog differs, regenerate the header and rebuild.
+  The final 4K XNU image/prelink and device validation remain. The gates take
+  the 4 KiB page state from the 4K XNU compile record; they do not prove the
+  built kernel's page size.
 - The runtime AOP catalog code compiles in the Y700 gate, the boot profile
   sets `baldur-gpu-db=1`, and the included `BaldurGpu::prepare` calls
   `A840Catalog::load()`. The runtime wrapper can now stage the firmware helper
@@ -554,7 +592,9 @@ and the platform's firmware preparation still need device validation.
   must join it. The final prelink must retarget the 10 generated IOSurface
   adapters; XnuPrelink has not yet run with the Y700 kernel. The shared
   QMP/RPMh lock integration still needs a device boot. `LINK_UNRESOLVED.txt`
-  must remain empty.
+  must remain empty. The final image builder and link gate must use the
+  bootable Y700 archive (`--bootable --clx-header`) and
+  `--require-bootable`.
 - Two device patches are in the board series and dry-run apply to the current
   4K source: `iceland-turnipmetal-gpu-addon-probe.patch` (`kern_exec.c`) and
   `iceland-cpuidle-honor-hold-mask.patch` (`iceland_cpuidle.c`). No 4K XNU

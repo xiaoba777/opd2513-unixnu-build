@@ -26,9 +26,12 @@ Checks:
   package/turnipmetal/y700/LINK_UNRESOLVED.txt.  Both a new unexpected
   unresolved symbol and a stale allowlist entry fail the gate; trim the
   allowlist when a dependency is resolved.
+- with --require-bootable, the Y700 report must record the real A6XX-catalog
+  CLX source and must not define A840_OPD_COMPILE_ONLY.
 
 Usage:
     python3 package/link-iceland-y700-a840.py --tree "$TREE" --device "$DEVICE" --link-only
+    python3 package/link-iceland-y700-a840.py --tree "$TREE" --device "$DEVICE" --link-only --require-bootable
 """
 import argparse
 import hashlib
@@ -192,6 +195,8 @@ def main():
                         default=Path(DEVICE_DEFAULT))
     parser.add_argument('--link-only', action='store_true',
                         help='required: relocatable gate only; never links into XNU')
+    parser.add_argument('--require-bootable', action='store_true',
+                        help='refuse a Y700 archive built with the CLX protocol fixture')
     args = parser.parse_args()
     if not args.link_only:
         parser.error('this gate only supports --link-only; it never links the archives into XNU')
@@ -228,9 +233,17 @@ def main():
 
     core_input = check_archive('core', core_archive, CORE_ARCHIVE_REL,
                                read_report(tree / CORE_REPORT_REL), core_members)
+    y700_report = read_report(tree / Y700_REPORT_REL)
     y700_input = check_archive('Y700', y700_archive, Y700_ARCHIVE_REL,
-                               read_report(tree / Y700_REPORT_REL), y700_members,
+                               y700_report, y700_members,
                                excluded_sources=EXCLUDED_SOURCES)
+    if args.require_bootable:
+        require(y700_report.get('bootable') is True,
+                'Y700 archive is the compile-only CLX fixture; a bootable final image needs --bootable')
+        require(y700_report.get('clx_source') == 'a6xx-catalog',
+                'Y700 archive CLX source is not an A6XX catalog')
+        require('A840_OPD_COMPILE_ONLY' not in y700_report.get('defines', []),
+                'Y700 archive still defines A840_OPD_COMPILE_ONLY')
 
     allowlist = load_allowlist(allowlist_path)
 
@@ -340,6 +353,10 @@ def main():
             'required_objects': list(REQUIRED_CORE_OBJECTS),
         },
         'y700': y700_input,
+        'y700_bootable': y700_report.get('bootable') is True,
+        'bootable_required': bool(args.require_bootable),
+        'y700_clx_source': y700_report.get('clx_source'),
+        'y700_clx_header_sha256': y700_report.get('clx_header_sha256'),
         'link_inputs': [str(filtered_core.relative_to(tree)), Y700_ARCHIVE_REL],
         'excluded_objects_absent': list(EXCLUDED_OBJECTS),
         'required_y700_objects': list(REQUIRED_Y700_OBJECTS),

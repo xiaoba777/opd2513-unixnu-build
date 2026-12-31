@@ -25,9 +25,13 @@ power/clock/ICC/DRV-2), so the required Y700 XNU support listed in
 `y700/XNU_DEPS.md` is part of the port. OPD's GPU/GMU OPP table has been
 generated from the OPD live.dts into `opd/y700/A840ProfileOpd.h`, and the OPD
 board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
-`Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
-input and the final XNU link are still pending. The static Y700 A840 source set
-has passed a 4K XNU compile-only gate: 46 source objects (37 C++, 9 C),
+`Profile.h` wrapper and runtime AOP-DB usage are in source.
+`opd/y700/gen_clx.py` now generates the real A840 CLX header from a local A6XX
+catalog (values kept outside Git). The Y700 archive builder has a bootable
+mode (`--bootable --clx-header`) and the link gate has `--require-bootable`.
+A bootable 46-object / 3,916,176 B archive and 66-object link passed the R39
+host gates; the final XNU image is still pending. The static Y700 A840 source
+set has also passed a 4K XNU compile-only gate: 46 source objects (37 C++, 9 C),
 3,916,176 B archive, no compiler warnings. That gate applies the shared C-ABI
 ptrauth annotations, keeps XNU's `-mkernel` for C objects, verifies every file
 in `y700/UPSTREAM` against its SHA-256, and validates the first GPU
@@ -37,6 +41,10 @@ boot-argument profile. It is:
 python3 package/build-iceland-y700-a840.py \
   --tree "$TREE" --device "$DEVICE" --compile-only
 ```
+
+The bootable variant is
+`python3 package/build-iceland-y700-a840.py --bootable --clx-header FILE`;
+see `y700/PORTING.md` for the generated-header and private-catalog rules.
 
 It excludes the Y700 native-kext accelerator/display/glue units, includes the
 firmware/platform service (`BaldurGpu.cpp`) and does not compile the
@@ -89,6 +97,9 @@ gate now has no unresolved symbols. The allowlist file
 python3 package/link-iceland-y700-a840.py \
   --tree "$TREE" --device "$DEVICE" --link-only
 ```
+
+Final-image runs add `--require-bootable` to reject an archive built from the
+CLX protocol fixture.
 
 The first static GPU boot-argument profile is in `opd/y700/BOOT_ARGS.md`; it
 includes `gpu-metal=2` for the OPD TurnipMetal display provider, keeps

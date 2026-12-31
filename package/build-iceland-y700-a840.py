@@ -2,16 +2,19 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile the imported Y700 A840 GPU hardware stack against OPD's 4 KiB XNU.
 
-This is a compile-only gate.  It builds the static first-link object set from
-package/turnipmetal/y700/SOURCES: the Y700 firmware/platform service
+This archive gate has two host modes.  --compile-only uses the CLX protocol
+fixture for compile/host checks; --bootable requires a locally generated
+A840ClxOpd.h with the real A840 CLX operating limits.  Neither mode links the
+objects into XNU, creates a bootable image or touches the tablet.  It builds
+the static first-link object set from package/turnipmetal/y700/SOURCES: the
+firmware/platform service
 (BaldurGpu.cpp) is included, while the native accelerator, display bridge and
 glue units are excluded.  It uses the same OPD XNU compile record as the
 TurnipMetal core gate.  C headers shared
 between C and C++ get the same callback ptrauth annotations as the
 TurnipMetal core.  The gate verifies every file listed in y700/UPSTREAM
 against its SHA-256 and requires every SOURCES entry to be listed there.
-It also validates the OPD GPU boot-argument profile.  It never links the
-objects into XNU, creates a bootable image or touches the tablet.
+It also validates the OPD GPU boot-argument profile.
 
 The TurnipMetal kernel core is deliberately not compiled here: the existing
 package/build-iceland-turnipmetal.py gate owns it.  The gate stages only the
@@ -59,15 +62,14 @@ PTRAUTH_HEADER_DIRS = (
     'y700/drivers/soc/gpu/baldur/smmu',
 )
 
-# The compile-only gate uses the CLX protocol fixture; a bootable build must
-# drop A840_OPD_COMPILE_ONLY and supply the locally generated A840ClxOpd.h.
+# The compile-only gate uses the CLX protocol fixture; a bootable build drops
+# A840_OPD_COMPILE_ONLY and supplies the locally generated A840ClxOpd.h.
 #
 # Y700's own builder sets a 4 ms fence-wait slice instead of the 16 ms default
 # in A830Regs.h. Its docs/baldur-gpu-arguments.md records the reason: a lost
 # completion interrupt then costs a wait at most 4 ms. This is a driver timing
 # choice, not an OPD hardware value.
-OPD_DEFINES = (
-    '-DA840_OPD_COMPILE_ONLY',
+OPD_BASE_DEFINES = (
     '-DA830_FENCE_WAIT_SLICE_US=4000',
     '-DSM8750_GPU_STOCK_FIRMWARE="baldur/StockFirmware.h"',
 )
@@ -146,13 +148,27 @@ def main():
     parser.add_argument('--device', type=Path,
                         default=Path(os.environ.get('UNIXNU_DEVICE', str(DEVICE_DEFAULT))))
     parser.add_argument('--compile-only', action='store_true',
-                        help='required: build the archive only; never link it into XNU')
+                        help='build the archive with the CLX protocol fixture; never link it into XNU')
+    parser.add_argument('--bootable', action='store_true',
+                        help='build the archive with real A840 CLX operating limits; '
+                             'this still only builds the archive')
+    parser.add_argument('--clx-header', type=Path, default=None,
+                        help='A840ClxOpd.h generated from a local A6XX catalog; '
+                             'required with --bootable')
     args = parser.parse_args()
-    if not args.compile_only:
-        parser.error('this batch only supports --compile-only; it never links the archive into XNU')
+    if args.bootable and args.compile_only:
+        parser.error('choose either --compile-only or --bootable')
+    if args.bootable:
+        if args.clx_header is None:
+            parser.error('--bootable requires --clx-header')
+    elif not args.compile_only:
+        parser.error('one of --compile-only or --bootable is required')
+    elif args.clx_header is not None:
+        parser.error('--clx-header is only used with --bootable')
 
     tree = args.tree.resolve()
     device = args.device.resolve()
+    clx_header = args.clx_header.resolve() if args.clx_header is not None else None
     package = device / 'package/turnipmetal'
     y700 = package / 'y700'
     opd = package / 'opd/y700'
@@ -166,6 +182,10 @@ def main():
     require((opd / 'Profile.h').is_file(), 'missing OPD Profile.h')
     require((opd / 'BaldurGpuBoard.h').is_file(), 'missing OPD BaldurGpuBoard.h')
     require((opd / 'baldur/StockFirmware.h').is_file(), 'missing OPD StockFirmware.h')
+    if clx_header is not None:
+        require(clx_header.is_file(), f'missing external CLX header {clx_header}')
+        require(bool(re.search(r'\bkA840ClxOpd\b', clx_header.read_text())),
+                f'{clx_header} does not define kA840ClxOpd')
     require((core_opd / 'A840TurnipAccelerator.h').is_file(),
             'missing OPD A840TurnipAccelerator.h')
     require((package / 'gpu_abi.h').is_file(), 'missing TurnipMetal gpu_abi.h')
@@ -223,6 +243,8 @@ def main():
     shutil.copytree(core, src / 'kernel', dirs_exist_ok=True)
     shutil.copy2(core_opd / 'A840TurnipAccelerator.h', src / 'opd/A840TurnipAccelerator.h')
     shutil.copy2(package / 'gpu_abi.h', src / 'gpu_abi.h')
+    if clx_header is not None:
+        shutil.copy2(clx_header, src / 'opd/y700/A840ClxOpd.h')
     bridge_c_src.unlink(missing_ok=True)
     archive.unlink(missing_ok=True)
     objs_dir.mkdir(parents=True, exist_ok=True)
@@ -235,6 +257,7 @@ def main():
     bridge_text = bridge_c_src.read_text() if bridge_c_src.is_file() else ''
     bridge_functions = len(re.findall(r'\b__iceland_cb_bridge_[A-Za-z0-9_]+\s*\(', bridge_text))
     bridge_includes = tuple(x for d in ptrauth_dirs for x in ('-I', str(d)))
+    defines = (() if args.bootable else ('-DA840_OPD_COMPILE_ONLY',)) + OPD_BASE_DEFINES
 
     common_includes = [
         '-I', str(src / 'opd'),
@@ -283,7 +306,7 @@ def main():
                 '-Wno-unused-variable', '-Wno-unused-function', '-Wno-unused-const-variable',
                 '-Wno-unused-but-set-variable', '-Wno-unknown-warning-option', '-Wno-overloaded-virtual',
                 '-Wno-implicit-int-conversion',
-                *OPD_DEFINES,
+                *defines,
                 *common_includes, *extra]
         run(cmd, cwd=rec['directory'])
 
@@ -314,7 +337,7 @@ def main():
                 '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-unused-variable',
                 '-Wno-unused-function', '-Wno-unknown-warning-option', '-Wno-unused-command-line-argument',
                 '-Wno-implicit-int-conversion',
-                *OPD_DEFINES,
+                *defines,
                 *common_includes, *extra]
         # XNU compiles C with -mkernel; without it the C object gets the user
         # arm64e ABI and the link gate sees a user/kernel ABI mix.
@@ -360,7 +383,7 @@ def main():
                 ptrauth_header_hashes[header.relative_to(src).as_posix()] = sha(header)
     report = {
         'schema_version': 1,
-        'slice': 'y700-a840-compile-only',
+        'slice': 'y700-a840-bootable' if args.bootable else 'y700-a840-compile-only',
         'tree': str(tree),
         'device': str(device),
         'xnu_compile_record': RECORD_REL,
@@ -384,7 +407,11 @@ def main():
         'archive': str(archive.relative_to(tree)),
         'archive_sha256': sha(archive),
         'archive_bytes': archive.stat().st_size,
-        'defines': [d[2:] for d in OPD_DEFINES],
+        'defines': [d[2:] for d in defines],
+        'bootable': bool(args.bootable),
+        'clx_source': 'a6xx-catalog' if args.bootable else 'protocol-fixture',
+        'clx_header': clx_header.name if clx_header is not None else None,
+        'clx_header_sha256': sha(clx_header) if clx_header is not None else None,
         'ptrauth_c_abi_annotations_applied': True,
         'ptrauth_callback_declarations_annotated': ptrauth_annotated,
         'ptrauth_c_parameter_bridges': bridge_functions,
@@ -399,7 +426,8 @@ def main():
         'device_touched': False,
     }
     report_path.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'SUCCESS Y700 A840 compile-only: {len(selected)} source objects ({cpp_count} C++, {c_count} C), '
+    mode = 'bootable' if args.bootable else 'compile-only'
+    print(f'SUCCESS Y700 A840 {mode}: {len(selected)} source objects ({cpp_count} C++, {c_count} C), '
           f'{len(objects)} archive objects ({bridge_functions} ptrauth bridges) '
           f'-> {archive} ({archive.stat().st_size} B); report: {report_path}; no XNU link')
 
