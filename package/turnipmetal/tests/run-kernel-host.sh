@@ -33,7 +33,7 @@ for source in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.c
     "${CXX:-c++}" -std=c++23 "${flags[@]}" -c "$source" -o "$tempdir/obj/$(basename "$source" .cpp).o"
 done
 
-for test in gpu-device sparse-memory; do
+for test in gpu-device sparse-memory surface-snapshot; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
         -pthread -o "$tempdir/$test"
     ASAN_OPTIONS=detect_leaks=0 "$tempdir/$test"

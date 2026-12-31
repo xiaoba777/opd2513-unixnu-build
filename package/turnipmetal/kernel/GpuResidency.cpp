@@ -347,6 +347,39 @@ IOReturn GpuDevice::waitSurface(const void *surface,uint64_t deadline,GpuRun *ru
     return status;
 }
 
+/* OPD C2: what the display's provider samples without sleeping. The snapshot keeps the moment it found, so the
+ * display never chases a write submitted after it read the frame. */
+IOReturn GpuDevice::snapshotSurface(const void *surface,GpuSurfaceWait *out)
+{
+    if(!out)return kIOReturnBadArgument;
+    *out={};
+    if(lost())return kIOReturnNotResponding;
+    if(!lock_.tryLock())return kIOReturnBusy;
+    if(lost()) {lock_.unlock();return kIOReturnNotResponding;}
+    for(GpuSurface *s=surfaces_;s;s=s->next) {
+        if(s->surface!=surface && s->watch!=surface)continue;
+        if(s->written.timeline) {
+            s->written.timeline->retain();
+            out->moment=s->written;
+        }
+        lock_.unlock();
+        return kIOReturnSuccess;
+    }
+    lock_.unlock();
+    return kIOReturnNotFound;
+}
+
+bool GpuDevice::surfaceWaitDone(const GpuSurfaceWait &wait) const
+{
+    return !wait.moment.timeline || wait.moment.timeline->reached()>=wait.moment.value;
+}
+
+void GpuDevice::releaseSurfaceWait(GpuSurfaceWait &wait)
+{
+    if(wait.moment.timeline)wait.moment.timeline->release();
+    wait={};
+}
+
 /* ---- giving back */
 
 /* One buffer or surface; false when nothing is left. A program that waits for pages_ gets its turn in between. */

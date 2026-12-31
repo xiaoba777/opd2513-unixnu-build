@@ -61,6 +61,7 @@ public:
     bool init() {return lock_ || (lock_=IOLockAlloc());}
     void lock() {IOLockLock(lock_);}
     void unlock() {IOLockUnlock(lock_);}
+    bool tryLock() {return lock_ && IOLockTryLock(lock_);}
 };
 class GpuSpin {
     IOSimpleLock *lock_=nullptr;
@@ -92,6 +93,7 @@ public:
     bool init() {return true;}
     void lock() {m_.lock();}
     void unlock() {m_.unlock();}
+    bool tryLock() {return m_.try_lock();}
 };
 using GpuSpin=GpuMutex;
 #endif

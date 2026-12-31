@@ -13,6 +13,21 @@ kernel/ArmSmmu4K/ArmSmmu4KPaged.{c,h}. The test-only host-scheduler race fix
 from upstream bfbdd3e ("tests: let active callbacks finish when taking manual
 control") is in tests/kernel/HostSched.{cpp,h} and sparse-memory.cpp.
 
+Local OPD C2 changes (not upstream):
+- GpuPlatform.h adds GpuMutex::tryLock. GpuDevice.h and GpuResidency.cpp add
+  GpuSurfaceWait and the non-blocking snapshotSurface, surfaceWaitDone and
+  releaseSurfaceWait API used by the display provider.
+- The hashes before those changes were GpuDevice.h
+  ecb35649562c9fa70c238ea73eb5267cf8319592f3a5d52aeb6e07b94d48433f,
+  GpuResidency.cpp
+  40c4984ee1e39c11037a52fec6cfd980d2567cba3dcddeb100d367d001e94093, and
+  GpuPlatform.h
+  311fda0f5b54da1d9947fa99d65931ad77dd83f831b36bd0efbea304e0e30e0e.
+- tests/kernel/surface-snapshot.cpp and tests/run-kernel-host.sh are OPD
+  additions, not upstream files.
+The SHA-256 section below covers the current upstream files after these
+changes; the pre-change hashes remain in git history at commit 80d99d1.
+
 Licences: MIT (most files), BSD-2-Clause-Patent (kernel/ArmSmmu4K). Source
 files keep their SPDX identifiers. Texts are in LICENSES/ and beside the
 ArmSmmu4K sources. See LICENSE.
@@ -36,12 +51,12 @@ b29a84ec4e936bfdc676b5b77939207306711ebe93f06198477ec0a460300369  kernel/ArmSmmu
 1601c9f29d3c08059d858b008d5503e937c5d22dd705710a22e503af5ba3d36d  kernel/ArmSmmu4K/README.md.license
 f7c5640aaee77b7c723e0f1de98d61ab812c4e926162fb1d4e72ff27bb5c1a96  kernel/GpuCache.cpp
 81fe3b656f39ae37856232b1cf5f16566ef2b8f77b4ae27af456b01b57172e5c  kernel/GpuDevice.cpp
-ecb35649562c9fa70c238ea73eb5267cf8319592f3a5d52aeb6e07b94d48433f  kernel/GpuDevice.h
+893e45a4a7baab3e14b0721a59124b8542ee5d092e3a9d1534a4a9914d641e09  kernel/GpuDevice.h
 d2d571be74000871e234219ab3557ea13c8b376a75e9ac499d88a0608a98f05d  kernel/GpuHardware.h
 3a061e28ba41a7cb6001af88689f4d68239951ac974136353885f3101d905d20  kernel/GpuMemory.cpp
 8d96263c6cfb987d1f7b9df95d798053b55e77c56bb64cd936aa98ac20697342  kernel/GpuMemory.h
-311fda0f5b54da1d9947fa99d65931ad77dd83f831b36bd0efbea304e0e30e0e  kernel/GpuPlatform.h
-40c4984ee1e39c11037a52fec6cfd980d2567cba3dcddeb100d367d001e94093  kernel/GpuResidency.cpp
+e3747bd8d75f609ee0942034186375ef4921ec0afcad9bcb0c8357315febbe3a  kernel/GpuPlatform.h
+cc3b5bddf3bab2f19cd0dc32c35301ea048a29e48c3499d04d126f2075f8e21a  kernel/GpuResidency.cpp
 f0cddffb84d3ed79d3205a78aa57742a6618d534b6e6837e1aa918e3941423c9  kernel/GpuScheduler.cpp
 81c9402495f5e2faafa771a7cc2950d9ab0d88a48b74124f13983c2fb4b6a662  kernel/GpuScheduler.h
 fa5873f12c3741751f271b01bfcbc96e5c0dbeebb9f52a1e9cfb6287be2f01d5  kernel/GpuSpace.cpp

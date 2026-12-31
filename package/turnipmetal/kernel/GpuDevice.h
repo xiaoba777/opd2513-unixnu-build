@@ -30,6 +30,12 @@ struct GpuDeviceConfig {
     uint64_t render_reserve;                           /* what of the budget only the render server may take */
 };
 
+/* OPD C2: a non-blocking snapshot of one surface's newest write, for the display provider. surface or watch names the
+ * GpuSurface. moment.timeline is retained until GpuDevice::releaseSurfaceWait; a later write does not move it. */
+struct GpuSurfaceWait {
+    GpuMoment moment;
+};
+
 struct GpuBuffer {
     GpuConnection *owner=nullptr;
     GpuMemory memory;
@@ -131,6 +137,14 @@ public:
     /* For the other drivers: returns once the GPU's last write of the surface, of those submitted by now, is done. surface: or
      * its watch. run becomes that write's when it ended later than the run there. */
     IOReturn waitSurface(const void *surface,uint64_t deadline,GpuRun *run);
+
+    /* OPD C2: the display's non-blocking side of waitSurface. snapshotSurface returns success and either an empty moment
+     * (nothing writes the surface) or its newest write, which it holds; kIOReturnNotFound when the surface is not in the
+     * table, kIOReturnBusy when the device lock is contended (try again), kIOReturnNotResponding when the GPU is lost.
+     * surfaceWaitDone only looks at the captured moment, never at a write submitted after the snapshot. */
+    IOReturn snapshotSurface(const void *surface,GpuSurfaceWait *out);
+    bool surfaceWaitDone(const GpuSurfaceWait &wait) const;
+    static void releaseSurfaceWait(GpuSurfaceWait &wait);
 
     /* The fence interrupt. */
     void completed() {if(started_)scheduler_.complete();}
