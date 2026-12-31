@@ -104,18 +104,22 @@ this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
 
 `package/link-iceland-y700-a840.py` combines the intended first static core
-selection (19 of the 24 core archive objects; the five old C2 A840GpuAdapter,
+selection (20 of the 25 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 46 Y700 objects. The 65-object relocatable link has
-no linker warnings; 465 symbols are undefined, 462 resolve against the current
-4K XNU baseline, and 3 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). The remaining blockers are those 3 dependencies
-(the RPMh/QMP owners), the real A840 CLX input, and the OPD static
+are filtered out) with the 46 Y700 objects. The 66-object relocatable link has
+no linker warnings; 464 symbols are undefined, 464 resolve against the current
+4K XNU baseline, and 0 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). No XNU link symbol is left in `LINK_UNRESOLVED.txt`; the
+remaining blockers are the real A840 CLX input and the OPD static
 startup/accelerator/display wiring.
 
-The core's `ArmCpuBridge.o`, `CpuIdleBridge.o` and the two generated IOSurface
-binding objects supply the Y700 ArmCpu, cpuidle and IOSurface names. The
-CPU-idle hold becomes effective in OPD's idle path only after the new
+The core's `ArmCpuBridge.o`, `CpuIdleBridge.o`, the two generated IOSurface
+binding objects and `RpmhQmpBridge.o` supply the Y700 ArmCpu, cpuidle,
+IOSurface, QMP and DRV-2 owner/batch names. OPD's QMP lock and its WCN/ADSP
+RPMh paths now share the owner words and clear CMD_WAIT_FOR_CMPL after active
+transactions, so the GPU's DRV-2 owner lock and idle checks interoperate with
+the existing OPD power drivers. The CPU-idle hold becomes effective in OPD's
+idle path only after the new
 `iceland-cpuidle-honor-hold-mask.patch` is built into XNU. The IOSurface
 adapters are retargeted by XnuPrelink to the retained
 `com.apple.iokit.IOSurface` kext; no final Y700 prelink has been run yet.
@@ -128,7 +132,11 @@ define `baldur_gpu_probe`. The OPD boot probe still calls the old C2 GPU probe
 by default, but `package/build-iceland-legacy-display.py --y700-gpu` now
 compiles it to call `baldur_gpu_probe` and writes its archive to
 `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The final
-Y700 image builder must use that display archive and link this Y700 archive.
+Y700 image builder must use that rebuilt display archive, link the core
+owner-word objects and this Y700 archive. The display archive has been rebuilt
+with the shared OPD QMP/RPMh lock changes (14,431,776 B). On this host that
+build needed `ICELAND_ATH12K_OBJS_DIR=<UniXNUBuild>/ath12k-objs` because the
+old `~/unixnu-out/iceland/ath12k-wifi-macos27` object directory is absent.
 The OPD-adapted firmware helper source and plist are in `../opd/y700/firmware/`
 and `scripts/build-opd2513-runtime.py` builds/signs it with the four verified
 gen80200 images when `OPD_GPU_FIRMWARE_DIR` is set. The first GPU boot-argument
@@ -154,4 +162,5 @@ MH_FILESET `kernel.macho`: the rebuilt native kernel entry plus retained Apple
 kexts, including `com.apple.iokit.IOSurface`. The Y700 hardware layer still
 links into the kernel entry, not as a separate kext; its calls to retained
 kexts use XnuPrelink N_ABS adapters. No XNU image has been built with the Y700
-core or its IOSurface bindings, and the tablet has not been touched.
+core, its IOSurface bindings or the shared OPD QMP/RPMh locks, and the tablet
+has not been touched.

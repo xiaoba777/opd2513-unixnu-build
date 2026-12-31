@@ -10,7 +10,7 @@ cleanup_policy_tests() {
         "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
         "$tempdir/OskPolicyTest" "$tempdir/TapAutoPolicyTest" "$tempdir/TurnipMetalDisplayTest" \
         "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test" "$tempdir/ArmCpuBridgeTest" \
-        "$tempdir/CpuIdleBridgeTest"
+        "$tempdir/CpuIdleBridgeTest" "$tempdir/QcomOwnerLockTest"
     rm -rf "$tempdir/stubs"
     rmdir "$tempdir"
 }
@@ -26,6 +26,10 @@ trap cleanup_policy_tests EXIT
 "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
     tests/CpuIdleBridgeTest.cpp -o "$tempdir/CpuIdleBridgeTest"
 "$tempdir/CpuIdleBridgeTest"
+
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
+    tests/QcomOwnerLockTest.cpp -o "$tempdir/QcomOwnerLockTest"
+"$tempdir/QcomOwnerLockTest"
 
 python3 tests/IOSurfaceBindingsTest.py
 

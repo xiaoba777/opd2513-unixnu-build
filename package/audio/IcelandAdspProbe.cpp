@@ -14,6 +14,7 @@
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
+#include "IcelandQcomOwner.h"
 
 extern "C" void iceland_aoss_qmp_lock(void) __attribute__((weak_import));
 extern "C" void iceland_aoss_qmp_unlock(void) __attribute__((weak_import));
@@ -248,6 +249,32 @@ int gTcs = -1;
 IOLock *gRpmhLock = nullptr;
 uint8_t *gCmdDbCache = nullptr;
 
+class RpmhOwnerGuard final {
+    bool held_ = false;
+
+public:
+    RpmhOwnerGuard() {
+        for (unsigned attempt = 0; attempt < 1000u; ++attempt) {
+            if (iceland_owner_try(&sm8750_rpmh_drv2_owner, IcelandRpmhOwnerTagAdsp)) {
+                held_ = true;
+                return;
+            }
+            IOSleep(1);
+        }
+    }
+
+    ~RpmhOwnerGuard() { release(); }
+
+    void release() {
+        if (held_) {
+            (void)iceland_owner_give(&sm8750_rpmh_drv2_owner, IcelandRpmhOwnerTagAdsp);
+            held_ = false;
+        }
+    }
+
+    explicit operator bool() const { return held_; }
+};
+
 bool ensureRpmhReady() {
     if (!gRsc.va) {
         if (!mapWindow(gRsc, kRscDrv, 0x10000ULL)) return false;
@@ -256,7 +283,6 @@ bool ensureRpmhReady() {
     if (gTcs < 0) {
         gTcs = 1; // TCS 1 (TCS 0 is used by IcelandWcnPower)
         gRscIrqBits = 1u << gTcs;
-        wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
     }
     if (!gCmdDbCache) {
         uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
@@ -274,6 +300,9 @@ bool rpmhSendOneLocked(uint32_t addr, uint32_t val) {
     QcomRpmhWrite writes[16];
     const unsigned n = qcom_rpmh_active_request(&gLayout, (unsigned)gTcs, &addr, &val, 1u, writes, 16);
     if (!n) return false;
+    RpmhOwnerGuard owner;
+    if (!owner) return false;
+    wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
     __atomic_store_n(&gRscDone, 0u, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     uint64_t deadline;
@@ -289,6 +318,7 @@ bool rpmhSendOneLocked(uint32_t addr, uint32_t val) {
     }
     const unsigned m = qcom_rpmh_finish(&gLayout, (unsigned)gTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
+    wr(gRsc, kRscTcs + gLayout.wait_for_cmpl + gLayout.tcs_stride * (uint32_t)gTcs, 0u);
     return done;
 }
 
@@ -303,7 +333,6 @@ int vote(uint32_t lcx, uint32_t lmx, uint32_t xo = 0) {
     if (gTcs < 0) {
         gTcs = 1; // TCS 1 (TCS 0 is used by IcelandWcnPower)
         gRscIrqBits = 1u << gTcs;
-        wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
     }
     uint32_t addresses[3] = { gLcx.address, gLmx.address, gXo.address };
     uint32_t values[3]    = { lcx, lmx, xo };
@@ -311,6 +340,9 @@ int vote(uint32_t lcx, uint32_t lmx, uint32_t xo = 0) {
     QcomRpmhWrite writes[16];
     const unsigned n = qcom_rpmh_active_request(&gLayout, (unsigned)gTcs, addresses, values, cnt, writes, 16);
     if (!n) { if (gRpmhLock) IOLockUnlock(gRpmhLock); return -22; }
+    RpmhOwnerGuard owner;
+    if (!owner) { if (gRpmhLock) IOLockUnlock(gRpmhLock); return -22; }
+    wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
     __atomic_store_n(&gRscDone, 0u, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     uint64_t deadline;
@@ -320,7 +352,9 @@ int vote(uint32_t lcx, uint32_t lmx, uint32_t xo = 0) {
     if (!done && (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits)) done = true;
     const unsigned m = qcom_rpmh_finish(&gLayout, (unsigned)gTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
+    wr(gRsc, kRscTcs + gLayout.wait_for_cmpl + gLayout.tcs_stride * (uint32_t)gTcs, 0u);
     native_adsp_stats[15] = (native_adsp_stats[15] & ~0xffff) | (int32_t)(lcx | (lmx << 8) | (done ? 0u : (1u << 15)));
+    owner.release();
     if (gRpmhLock) IOLockUnlock(gRpmhLock);
     return 0;
 }

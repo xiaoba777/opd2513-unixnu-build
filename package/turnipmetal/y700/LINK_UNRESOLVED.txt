@@ -12,10 +12,12 @@
 #
 # Format: <Mach-O symbol> <category>
 #
-# Y700 XNU RPMh transport and QMP owner dependencies (see XNU_DEPS.md).
-_sm8750_rpmh_drv2_owner y700-rpmh-qmp
-_sm8750_rpmh_write_batch y700-rpmh-qmp
-_sm8750_qmp_owner y700-rpmh-qmp
+# The Y700 XNU RPMh transport and QMP owner dependencies are supplied by
+# package/turnipmetal/opd/RpmhQmpBridge.cpp (the two owner words and the
+# active batch adapter) together with OPD's shared owner-lock and TCS
+# wait-clear changes (see XNU_DEPS.md).
+#
+# No unresolved symbols are expected by this gate now.
 #
 # Y700 CPU idle latency hold/release are supplied by
 # package/turnipmetal/opd/CpuIdleBridge.cpp through OPD's

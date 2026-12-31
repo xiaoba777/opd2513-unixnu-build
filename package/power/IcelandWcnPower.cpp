@@ -12,6 +12,7 @@
 #include <IOKit/IOLocks.h>
 #include <stdint.h>
 #include <string.h>
+#include "IcelandQcomOwner.h"
 
 extern "C" {
 #include "QcomRpmh.h"
@@ -90,6 +91,32 @@ IOLock *getLock() {
     return cand;
 }
 
+class RpmhOwnerGuard final {
+    bool held_ = false;
+
+public:
+    RpmhOwnerGuard() {
+        for (unsigned attempt = 0; attempt < 1000u; ++attempt) {
+            if (iceland_owner_try(&sm8750_rpmh_drv2_owner, IcelandRpmhOwnerTagWcn)) {
+                held_ = true;
+                return;
+            }
+            IOSleep(1);
+        }
+    }
+
+    ~RpmhOwnerGuard() { release(); }
+
+    void release() {
+        if (held_) {
+            (void)iceland_owner_give(&sm8750_rpmh_drv2_owner, IcelandRpmhOwnerTagWcn);
+            held_ = false;
+        }
+    }
+
+    explicit operator bool() const { return held_; }
+};
+
 int voteWcnRails() {
     uint8_t *db = static_cast<uint8_t *>(IOMalloc(kCmdDbSize));
     if (!db) return -12;
@@ -108,6 +135,13 @@ int voteWcnRails() {
     if (!mapWin(rscW, kRscDrv, 0x10000)) {
         IOFree(db, kCmdDbSize);
         return -12;
+    }
+
+    RpmhOwnerGuard owner;
+    if (!owner) {
+        unmapWin(rscW);
+        IOFree(db, kCmdDbSize);
+        return -16;
     }
 
     const uint32_t drvId = rscW.va[0];
@@ -134,6 +168,7 @@ int voteWcnRails() {
         if (acked) rpmhAckOk++; else rpmhAckTo++;
         unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
         for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
+        rscW.va[(kRscTcs + layout.wait_for_cmpl + layout.tcs_stride * tcs) / 4] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
     };
 
@@ -251,6 +286,13 @@ int votePcie0PhyRails() {
         return -12;
     }
 
+    RpmhOwnerGuard owner;
+    if (!owner) {
+        unmapWin(rscW);
+        IOFree(db, kCmdDbSize);
+        return -16;
+    }
+
     const uint32_t drvId = rscW.va[0];
     const QcomRscLayout layout = qcom_rsc_layout(drvId);
     const unsigned tcs = 0;
@@ -272,6 +314,7 @@ int votePcie0PhyRails() {
         if (acked) ackOk++; else ackTo++;
         unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
         for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
+        rscW.va[(kRscTcs + layout.wait_for_cmpl + layout.tcs_stride * tcs) / 4] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
     };
 
@@ -332,6 +375,13 @@ int voteUsbRails() {
         return -12;
     }
 
+    RpmhOwnerGuard owner;
+    if (!owner) {
+        unmapWin(rscW);
+        IOFree(db, kCmdDbSize);
+        return -16;
+    }
+
     const uint32_t drvId = rscW.va[0];
     const QcomRscLayout layout = qcom_rsc_layout(drvId);
     const unsigned tcs = 0;
@@ -353,6 +403,7 @@ int voteUsbRails() {
         if (acked) ackOk++; else ackTo++;
         unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
         for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
+        rscW.va[(kRscTcs + layout.wait_for_cmpl + layout.tcs_stride * tcs) / 4] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
     };
 
@@ -903,6 +954,14 @@ extern "C" int iceland_video_rpmh_vote(uint32_t *outFoundMask) {
         return -12;
     }
 
+    RpmhOwnerGuard owner;
+    if (!owner) {
+        unmapWin(rscW);
+        IOFree(db, kCmdDbSize);
+        IOLockUnlock(l);
+        return -16;
+    }
+
     const uint32_t drvId = rscW.va[0];
     const QcomRscLayout layout = qcom_rsc_layout(drvId);
     const unsigned tcs = 0;
@@ -924,6 +983,7 @@ extern "C" int iceland_video_rpmh_vote(uint32_t *outFoundMask) {
         if (acked) ackOk++; else ackTo++;
         unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
         for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
+        rscW.va[(kRscTcs + layout.wait_for_cmpl + layout.tcs_stride * tcs) / 4] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
     };
 
@@ -959,6 +1019,7 @@ extern "C" int iceland_video_rpmh_vote(uint32_t *outFoundMask) {
     unmapWin(rscW);
     IOFree(db, kCmdDbSize);
     if (outFoundMask) *outFoundMask = mask;
+    owner.release();
     if ((mask & 7u) == 7u && ackTo == 0u) {
         gVideoRailsUp = true;
         IOLockUnlock(l);
@@ -1000,6 +1061,14 @@ extern "C" int iceland_video_rpmh_unvote(void) {
         return -12;
     }
 
+    RpmhOwnerGuard owner;
+    if (!owner) {
+        unmapWin(rscW);
+        IOFree(db, kCmdDbSize);
+        IOLockUnlock(l);
+        return -16;
+    }
+
     const uint32_t drvId = rscW.va[0];
     const QcomRscLayout layout = qcom_rsc_layout(drvId);
     const unsigned tcs = 0;
@@ -1021,6 +1090,7 @@ extern "C" int iceland_video_rpmh_unvote(void) {
         if (acked) ackOk++; else ackTo++;
         unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
         for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
+        rscW.va[(kRscTcs + layout.wait_for_cmpl + layout.tcs_stride * tcs) / 4] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
     };
 
@@ -1035,6 +1105,7 @@ extern "C" int iceland_video_rpmh_unvote(void) {
     unmapWin(rscW);
     IOFree(db, kCmdDbSize);
     gVideoRailsUp = false;
+    owner.release();
     IOLockUnlock(l);
     return (ackTo == 0u) ? 0 : -5;
 }

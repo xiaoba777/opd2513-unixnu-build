@@ -42,15 +42,16 @@ It excludes the Y700 native-kext accelerator/display/glue units, includes the
 firmware/platform service (`BaldurGpu.cpp`) and does not compile the
 TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
-19 selected core objects (the five retired C2 objects, including the old
-A840GpuHangMonitor, are filtered out; the OPD ArmCpu, CPU-idle and IOSurface
-binding objects are among the selected objects) + 46 Y700 objects = 65
-objects, no linker warnings, 465 undefined symbols, 462 resolved by the
-current 4K XNU baseline, and 3 allowlisted dependencies (0 unexpected). The
+20 selected core objects (the five retired C2 objects, including the old
+A840GpuHangMonitor, are filtered out; the OPD ArmCpu, CPU-idle, IOSurface
+binding and RPMh/QMP bridge objects are among the selected objects) + 46 Y700
+objects = 66 objects, no linker warnings, 464 undefined symbols, 464 resolved
+by the current 4K XNU baseline, and 0 allowlisted dependencies (0 unexpected).
+The
 link gate now also fails on a stale allowlist entry and enforces that only
 `A840TurnipAccelerator.o` references `GpuStart`, and that the Y700 archive
 defines the `baldur_gpu_probe` boot entry. The allowlist has dropped from 24
-to 3 over these steps: `A830Votes.cpp`,
+to 0 over these steps: `A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
 `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
 Y700 stack, and the Y700 platform's native `NativeAdrenoGpuPublished` service
@@ -74,7 +75,14 @@ IOMobileFramebufferLegacy adapters. The binding table pins the 26C5035r
 kernelcache and collection slide, and the 10 targets were checked against the
 original kernelcache and final fileset. No final Y700 prelink has been built
 yet. The host test `tests/IOSurfaceBindingsTest.py` checks the pin. The
-allowlist is `y700/LINK_UNRESOLVED.txt`; see
+`opd/RpmhQmpBridge.cpp` defines the two Y700 QMP/DRV-2 owner words and the
+active-only `sm8750_rpmh_write_batch` adapter over OPD's `qcom_rpmh_*`
+generator (TCS 2). OPD's QMP lock uses the same QMP owner word with its own
+tag, and the OPD WCN/ADSP RPMh paths use the shared DRV-2 owner word and
+clear CMD_WAIT_FOR_CMPL after each active transaction so A840Rsc's idle check
+holds. The host test `tests/QcomOwnerLockTest.cpp` checks the tags; the link
+gate now has no unresolved symbols. The allowlist file
+`y700/LINK_UNRESOLVED.txt` is empty; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 
 ```sh

@@ -23,7 +23,7 @@ def build_audio_objects(
     sheng_pkg = ws_root / 'checkouts/UniXNU-sheng/package'
     require((sheng_pkg / 'ShengAudioService.cpp').is_file(), f'Missing {sheng_pkg / "ShengAudioService.cpp"}')
 
-    inc_flags = ('-I', str(audio_dir), '-I', str(sheng_pkg))
+    inc_flags = ('-I', str(audio_dir), '-I', str(pkg / 'power'), '-I', str(sheng_pkg))
     c_sources = [
         (sheng_pkg / 'GeniI2c.c', 'GeniI2c.o'),
         (sheng_pkg / 'QcomSmem.c', 'QcomSmem.o'),

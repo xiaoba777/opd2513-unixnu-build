@@ -7,6 +7,7 @@
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include "IcelandQcomOwner.h"
 
 extern "C" {
 void opd2513_log_putc(char c) __attribute__((weak_import));
@@ -48,7 +49,6 @@ constexpr uint32_t kPsciSystemReset = 0x84000009u;
 int gOffAvail = 0;
 int gResetAvail = 0;
 volatile uint32_t gPowerInstalled = 0;
-volatile uint32_t gAossQmpLock = 0;
 
 uint64_t psciCall(uint64_t fid, uint64_t a1) {
     register uint64_t x0 __asm__("x0") = fid;
@@ -225,11 +225,11 @@ extern "C" void iceland_power_log(const char *fmt, ...) {
 }
 
 extern "C" void iceland_aoss_qmp_lock(void) {
-    while (__atomic_exchange_n(&gAossQmpLock, 1u, __ATOMIC_ACQ_REL) != 0u) IOSleep(1);
+    while (!iceland_owner_try(&sm8750_qmp_owner, IcelandQmpOwnerTag)) IOSleep(1);
 }
 
 extern "C" void iceland_aoss_qmp_unlock(void) {
-    __atomic_store_n(&gAossQmpLock, 0u, __ATOMIC_RELEASE);
+    (void)iceland_owner_give(&sm8750_qmp_owner, IcelandQmpOwnerTag);
 }
 
 extern "C" void iceland_power_probe(void) {

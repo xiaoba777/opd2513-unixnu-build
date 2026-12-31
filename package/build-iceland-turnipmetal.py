@@ -106,8 +106,10 @@ def main():
     iosurface_bindings_name = 'iosurface-bindings-26C5035r.json'
     iosurface_bindings_path = opd_dir / iosurface_bindings_name
     display_abi_path = device / 'package/legacy-display-26C5035r.json'
+    qcom_owner_header = device / 'package/power/IcelandQcomOwner.h'
     require(iosurface_bindings_path.is_file(), f'missing {iosurface_bindings_path}')
     require(display_abi_path.is_file(), f'missing {display_abi_path}')
+    require(qcom_owner_header.is_file(), f'missing {qcom_owner_header}')
     iosurface_bindings = json.loads(iosurface_bindings_path.read_text())
     display_abi = json.loads(display_abi_path.read_text())
     require(iosurface_bindings.get('schema_version') == 1,
@@ -164,6 +166,7 @@ def main():
         '-I', str(src),
         '-I', str(src / 'kernel'),
         '-I', str(src / 'kernel/ArmSmmu4K'),
+        '-I', str(qcom_owner_header.parent),
     ]
     osfmk_include = tree / '.cache/xnu-work/osfmk'
     if osfmk_include.is_dir():
@@ -293,6 +296,10 @@ def main():
                         for symbol in sorted(iosurface_targets)},
             'objects': ['IOSurfaceBindingsAddresses.generated.o',
                         'IOSurfaceBindingsStubs.generated.o'],
+        },
+        'qcom_owner_header': {
+            'file': 'package/power/IcelandQcomOwner.h',
+            'sha256': sha(qcom_owner_header),
         },
         'bridge_c': bridge_c_src.name if bridge_c_src.is_file() and bridge_c_src.stat().st_size else None,
         'ptrauth_c_abi_annotations_applied': True,

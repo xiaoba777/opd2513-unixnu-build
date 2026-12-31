@@ -57,9 +57,11 @@ The stock OPD2513 `live.dts` capture gives (GIC numbers include +32 for SPIs):
   metadata also fixes the SQE size (no Y700 119,156-byte constant is used).
 
 The OPD 4K XNU source already has `arm_vm_outside_range`,
-`pmap_has_managed_page` and `ml_memory_probe`. It does not have the Y700
-`sm8750_rpmh_write_batch`, `sm8750_qmp_owner`, `sm8750_scm_owner`,
-`sm8750_gcc_vote_owner` or `sm8750_rpmh_drv2_owner` support.
+`pmap_has_managed_page` and `ml_memory_probe`. It does not import the Y700
+kernel RPMh/QMP transport patches; the GPU stack's three RPMh/QMP names are
+supplied by the core `RpmhQmpBridge.cpp` and OPD's shared owner-lock changes
+below. The Y700 `sm8750_scm_owner` and `sm8750_gcc_vote_owner` shared words
+are already owned by the static `SharedWords.cpp`.
 
 ## GPU platform scope (chosen)
 
@@ -70,8 +72,9 @@ tries to keep OPD's old GPU power path. Y700's board/display code and the
 support is retained. The required Y700 GPU-power/XNU dependencies are listed
 in `XNU_DEPS.md`. The ArmCpu and CPU-idle names are supplied by core bridges
 and the IOSurface methods by fixed-address adapters to the retained Apple
-kext; the three RPMh/QMP XNU symbols remain unresolved and are not applied
-yet.
+kext. OPD's QMP/WCN/ADSP drivers now share the QMP/DRV-2 owner words and
+clear CMD_WAIT_FOR_CMPL after active requests. The relocatable link gate has
+no unresolved symbols; no XNU image has been rebuilt with the Y700 stack.
 
 ## OPD GPU/GMU OPPs
 
@@ -205,13 +208,14 @@ XNU or writes a bootable image. It reads the current 4K XNU kernel image only
 as a symbol reference. The source core archive is not modified.
 
 The gate builds a link-specific core archive from the intended first set:
-19 of the core archive's 24 objects. It filters the five retired C2 objects
+20 of the core archive's 25 objects. It filters the five retired C2 objects
 (`A840GpuAdapter.o`, `A840GpuRing.o`, `A840GpuSmmu.o`,
 `A840TurnipGpuContext.o`, `A840GpuHangMonitor.o`) and retains the OPD
 accelerator/display, the OPD ArmCpu SPI bridge (`ArmCpuBridge.o`), the OPD
 CPU-idle bridge (`CpuIdleBridge.o`), the generated IOSurface binding objects
 (`IOSurfaceBindingsStubs.generated.o`,
-`IOSurfaceBindingsAddresses.generated.o`) and the new-kit
+`IOSurfaceBindingsAddresses.generated.o`), the RPMh/QMP bridge
+(`RpmhQmpBridge.o`) and the new-kit
 `ArmSmmu4KContext.o`, `ArmSmmu4KPaged.o`, `ArmSmmu4KProgram.o`. The old
 hang monitor is retired with the C2 hardware
 layer; Y700's `BaldurGpuWatch` path owns hang sampling. It then adds all 46
@@ -221,20 +225,19 @@ The Y700 archive no longer references `GpuStart` and defines
 `_baldur_gpu_probe`; the gate checks each input object and accepts only
 `core/A840TurnipAccelerator.o` as a `GpuStart` caller.
 
-Current result: 19 selected core objects + 46 Y700 objects = **65 objects**;
-combined object 884,956 bytes. (The gate rebuilds its filtered-core archive on
+Current result: 20 selected core objects + 46 Y700 objects = **66 objects**;
+combined object 886,956 bytes. (The gate rebuilds its filtered-core archive on
 each run, so the report records the combined object's per-run SHA-256.) `ld -r`
 is clean: no warnings (including arm64e ABI mismatches), no duplicate strong
-symbols. The combined object has 465 undefined symbols; 462 are defined by the
-current 4K XNU baseline image, and 3 are not. All 3 are listed in
-`LINK_UNRESOLVED.txt`; 0 are unexpected and 0 allowlist entries are stale.
+symbols. The combined object has 464 undefined symbols; all 464 are defined by
+the current 4K XNU baseline image, and 0 are not. `LINK_UNRESOLVED.txt` is
+empty; 0 are unexpected and 0 allowlist entries are stale.
 The only `GpuStart` caller among the selected objects is
 `core/A840TurnipAccelerator.o`.
 
-The allowlist categories (3 entries):
-
-- 3 Y700 XNU RPMh/QMP dependencies: `_sm8750_rpmh_drv2_owner`,
-  `_sm8750_rpmh_write_batch`, `_sm8750_qmp_owner`.
+The allowlist is now empty. The previously expected
+`_sm8750_rpmh_drv2_owner`, `_sm8750_rpmh_write_batch` and `_sm8750_qmp_owner`
+are defined by the core bridge and OPD's shared owner-lock changes below.
 
 The former ArmCpu dependency `_armcpu_spi_set_enabled` is now supplied by the
 OPD core bridge `package/turnipmetal/opd/ArmCpuBridge.cpp`, which maps Y700's
@@ -271,6 +274,24 @@ final Y700 prelink has been run yet. The host test
 `turnipmetal-opd/logs/y700-iosurface-bindings-verification.log` record the pin
 and the checks.
 
+The former RPMh/QMP dependencies are supplied by
+`package/turnipmetal/opd/RpmhQmpBridge.cpp` (owner tags in
+`package/power/IcelandQcomOwner.h`) and OPD's shared owner-lock changes. The
+bridge defines `sm8750_qmp_owner` and `sm8750_rpmh_drv2_owner` and implements
+the active-only `sm8750_rpmh_write_batch` on APPS RSC TCS 2 over OPD's
+`qcom_rpmh_*` generator; the live GPU path uses its own A840Rsc and the shared
+DRV-2 word, not that batch helper. OPD's QMP lock uses the QMP owner word with
+tag "OPD1"; OPD's WCN (tag "WCNP") and ADSP (tag "ADSP") hold the DRV-2 owner
+word around their TCS transactions and clear CMD_WAIT_FOR_CMPL after each
+finish. The display late probe runs `baldur_gpu_probe` before
+`iceland_audio_probe`, so the GPU opens the QMP channel and ADSP later reuses
+it. `tests/QcomOwnerLockTest.cpp` checks tag ownership and interoperability.
+The OPD Y700 display archive was rebuilt with these changes (14,431,776 B,
+SHA-256 `3905710a483a1eb8f47b982c60f63a2257ac149c72677e999f95c9e903802033`);
+the final link still has to include the core owner-word objects. The display
+build needed `ICELAND_ATH12K_OBJS_DIR=<UniXNUBuild>/ath12k-objs` on this host
+because the old `~/unixnu-out/iceland/ath12k-wifi-macos27` directory is absent.
+
 The three Y700 GPU helper functions that the allowlist previously expected
 (`A830Votes::bwWord`, `NativeAdrenoGmuPlanRequests`,
 `NativeAdrenoGmuMemory::cpu`) are now supplied by the static Y700 stack. The
@@ -288,8 +309,8 @@ the allowlist no longer carries those three symbols.
 
 `XNU_DEPS.md` records the owners and candidate patches. The gate fails if a
 new undefined symbol is not in the allowlist or if an allowlist entry is stale;
-the file must be trimmed as those XNU/platform pieces land and should be empty
-before the final link. The baseline kernel lookup is by symbol name only, not
+the file is now empty and must stay empty for the final link. The baseline
+kernel lookup is by symbol name only, not
 an ABI/version check; the final XNU link must resolve the symbols against the
 real image. The external `armcpu_spi_attach` callback is C++ on both sides (XNU
 `drivers/ArmCpu/ArmCpu.cpp` and Y700's `A830Irq` path), so it needs no
@@ -299,9 +320,10 @@ ptrauth annotations.
 The current 4K XNU kernel image is read only for symbol lookup:
 `build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped`
 (SHA-256 `9865c341029674c8a98356f2700b73f1a74a8eb72693a091badfd1b012e34922`).
-This is not the final XNU image link. The remaining XNU archives, the OPD
-static startup backend and the 3 allowlisted dependencies are still outside
-this first-link pair. The link evidence is kept outside Git under
+This is not the final XNU image link. The remaining XNU archives and the OPD
+static startup backend are still outside this first-link pair; the previous
+three RPMh/QMP dependencies are now in the pair. The link evidence is kept
+outside Git under
 `turnipmetal-opd/artifacts/c2-slice-y700-a840-link/` and
 `turnipmetal-opd/logs/c2-slice-y700-a840-link-*`.
 
@@ -499,10 +521,10 @@ The test report, helper and combined addon are under
 compile/sign the helper and reject bad firmware metadata; the full
 `scripts/test-gpu-policy.sh` suite passes with `PreemptA840Test` skipped for
 the missing upstream checkout (latest full-suite log:
-`turnipmetal-opd/logs/y700-iosurface-bindings-host-tests.log`; the earlier
+`turnipmetal-opd/logs/y700-rpmh-qmp-host-tests.log`; the earlier
 firmware-focused run is
 `turnipmetal-opd/logs/y700-gpu-firmware-host-tests.log`). The Y700 compile/link
-gates also pass: 46 source objects / 3,916,176 B; 884,956 B combined; 3
+gates also pass: 46 source objects / 3,916,176 B; 886,956 B combined; 0
 allowlisted, 0 unexpected/stale; no XNU link. No device boot has run: `BaldurGpu` service
 registration, the root IORegistry property set, launchd execution from Data
 and the platform's firmware preparation still need device validation.
@@ -524,26 +546,27 @@ and the platform's firmware preparation still need device validation.
   sets `baldur-gpu-db=1`, and the included `BaldurGpu::prepare` calls
   `A840Catalog::load()`. The runtime wrapper can now stage the firmware helper
   and images (above); the service and delivery still need a device boot.
-- The first link pair (19 selected core + 46 Y700 objects) passes the
-  relocatable gate, but the final XNU image link has not been attempted. The
-  3 allowlisted RPMh/QMP dependencies, the rest of the XNU archives, the Y700
-  display archive (built with `--y700-gpu`) and the staged GPU firmware helper
-  must join it. The final prelink must also retarget the 10 generated IOSurface
-  adapters; XnuPrelink has not yet run with the Y700 kernel. The link gate must
-  remain clean and its allowlist must be trimmed to empty as the XNU RPMh/QMP
-  ports land.
+- The first link pair (20 selected core + 46 Y700 objects) passes the
+  relocatable gate with no unresolved symbols, but the final XNU image link
+  has not been attempted. The rest of the XNU archives, the rebuilt Y700
+  display archive (built with `--y700-gpu` and the updated OPD power/audio
+  objects), the core owner-word objects and the staged GPU firmware helper
+  must join it. The final prelink must retarget the 10 generated IOSurface
+  adapters; XnuPrelink has not yet run with the Y700 kernel. The shared
+  QMP/RPMh lock integration still needs a device boot. `LINK_UNRESOLVED.txt`
+  must remain empty.
 - Two device patches are in the board series and dry-run apply to the current
   4K source: `iceland-turnipmetal-gpu-addon-probe.patch` (`kern_exec.c`) and
   `iceland-cpuidle-honor-hold-mask.patch` (`iceland_cpuidle.c`). No 4K XNU
   image has been rebuilt with either. The final builder must apply the series
   so that `gpu-bundle-system=1` works with a TurnipMetal-only addon and the
   Y700 CPU-idle hold is effective.
-- The Y700 `A840Platform` needs its Provider services. The user chose the full
-  Y700 GPU platform, so `XNU_DEPS.md` lists the remaining XNU RPMh/QMP
-  dependencies to port. The GCC/SCM shared words are now owned by
-  `SharedWords.cpp` in the static stack; the link gate fixes the current
-  3-symbol gap in `LINK_UNRESOLVED.txt`; it must be trimmed as those ports
-  land.
+- The Y700 `A840Platform`'s Provider services remain part of the final wiring.
+  Its three XNU RPMh/QMP names are supplied by the core bridge and OPD's
+  shared owner-lock changes rather than Y700's kernel RPMh/QMP patches; the
+  GCC/SCM shared words are owned by `SharedWords.cpp` in the static stack.
+  `LINK_UNRESOLVED.txt` is empty. The final image builder must link the core
+  owner-word objects with the rebuilt OPD display archive.
 - The first static KMD's level-12 publish now hands the Y700 config to the OPD
   runtime accelerator, and the link gate requires
   `core/A840TurnipAccelerator.o` to be the only `GpuStart` caller. `GpuStart`
@@ -552,7 +575,8 @@ and the platform's firmware preparation still need device validation.
   exports `baldur_gpu_probe()`. The display gate now has an opt-in
   `--y700-gpu` mode that selects `baldur_gpu_probe` and writes its own archive;
   the default display archive still calls the old C2 probe. The final Y700
-  image builder must use the Y700 display archive and link the Y700 archive.
+  image builder must use the Y700 display archive and link the Y700 and core
+  archives.
   The OPD-adapted firmware helper is staged by the runtime wrapper when
   `OPD_GPU_FIRMWARE_DIR` is set; the final builder must set that variable and
   verify delivery on the tablet.
