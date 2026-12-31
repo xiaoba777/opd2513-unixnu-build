@@ -190,6 +190,25 @@ functions over a fake SMMU register file: page vs whole-ASID invalidation,
 sleep/NotReady, `still`, TLBSTATUS timeout, I/O failure, settle, fault,
 discard and the `A840WalkerOps` callbacks. No OPD SMMU is instantiated.
 
+## Slice 3f: external hang monitor (host-only)
+
+`A840GpuHangMonitor.h/.cpp` is the sample-loop layer around
+`A840GpuHangcheck`/`A840GpuHangAttempts` for the board's periodic worker.
+Each sample carries the ring's outstanding state, completed fence, CP read
+pointer, and the error interrupt since the previous look; the board must
+snapshot and clear its error latch so `told` is true once per interrupt. The
+monitor returns `ErrorPassed`, `Hung` or `Silent` and otherwise `None`. It
+never resets, power-cycles or reboots anything: the board decides that. The
+first C2 path leaves automatic recovery and device restart off; it can log,
+mark the ring failed and optionally lose the device. `takeRecoveryAttempt()`
+records a recovery only when a board explicitly starts one (at most three in
+ten minutes) and is unused while recovery stays disabled.
+
+The host gate `tests/kernel/a840-watch.cpp` covers the error timeout, `Passed`
+when work completes, silent detection, `told` with no work, clock-progress
+behaviour through the monitor and the recovery-attempt bound. No timer, IRQ or
+OPD code is bound yet.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the
