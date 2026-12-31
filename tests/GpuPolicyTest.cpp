@@ -23,12 +23,15 @@ static void thermalTests() {
     const auto perf = limitsFor(2, false);
     const auto saving = limitsFor(0, false);
     const int temperatures[] = {404, 405, 424, 425, 445};
-    const uint32_t expected[][5] = {{10, 9, 9, 8, 6}, {16, 12, 12, 10, 6},
-                                    {16, 15, 15, 14, 11}, {16, 15, 15, 14, 11}};
+    const uint32_t expected16[][5] = {{10, 9, 9, 8, 6}, {15, 12, 12, 10, 6},
+                                      {16, 15, 15, 13, 10}, {16, 15, 15, 13, 10}};
+    const uint32_t expected18[][5] = {{10, 9, 9, 8, 6}, {15, 12, 12, 10, 6},
+                                      {18, 15, 15, 13, 10}, {18, 15, 15, 13, 10}};
     for (unsigned mode = 0; mode < 4; ++mode) {
         for (unsigned i = 0; i < 5; ++i) {
             for (bool unlock : {false, true}) {
-                assert(steady(1, 16, 600, 600, temperatures[i], limitsFor(mode, unlock)) == expected[mode][i]);
+                assert(steady(1, 16, 600, 600, temperatures[i], limitsFor(mode, unlock)) == expected16[mode][i]);
+                assert(steady(1, 18, 600, 600, temperatures[i], limitsFor(mode, unlock)) == expected18[mode][i]);
             }
         }
     }
@@ -37,7 +40,7 @@ static void thermalTests() {
     assert(steady(1, 16, 830, 600, 250, balanced) == 10);
     assert(steady(1, 16, 900, 600, 250, balanced) == 6);
     assert(steady(1, 16, 700, 600, 250, saving) == 9);
-    assert(steady(1, 18, 600, 600, 405, perf) == 16);
+    assert(steady(1, 18, 600, 600, 405, perf) == 15);
     assert(limitsFor(3, false).hot == limitsFor(2, false).hot);
     assert(limitsFor(3, false).hot < limitsFor(3, true).hot);
 
@@ -75,19 +78,19 @@ static void thermalTests() {
     ThermalCap cap(1, 16);
     assert(cap.reason(0) == PowerSave && cap.reason(1) == Balanced && cap.reason(2) == Unrestricted);
     auto step = [&](int t) { return cap.sample(600, 600, t, perf); };
-    assert(step(445) == 14 && step(445) == 12 && step(445) == 11);
+    assert(step(445) == 14 && step(445) == 12 && step(445) == 10);
     for (int t : {425, 405, 400, 390, 390, 390, 395, 390, 390, 390, -1000})
-        assert(step(t) == 11);
-    for (int i = 0; i < 3; ++i) assert(step(390) == 11);
+        assert(step(t) == 10);
+    for (int i = 0; i < 3; ++i) assert(step(390) == 10);
     cap.resetCooling();
-    for (int i = 0; i < 3; ++i) assert(step(390) == 11);
-    assert(step(390) == 12);
+    for (int i = 0; i < 3; ++i) assert(step(390) == 10);
+    assert(step(390) == 11);
     for (int i = 0; i < 10; ++i) step(390);
     assert(cap.level() == 16);
     cap.sample(760, 600, 250, balanced);
-    assert(cap.reason(1) == GpuHeat && cap.effective(1) == 15);
+    assert(cap.reason(1) == GpuHeat && cap.effective(1) == 14);
     cap.sample(600, 920, 250, balanced);
-    assert(cap.reason(1) == CpuHeat && cap.level() == 13);
+    assert(cap.reason(1) == CpuHeat && cap.level() == 12);
     cap.sample(600, 600, 425, saving);
     assert(cap.reason(0) == BatteryHeat && cap.level() == 9);
     cap.sample(600, 600, 405, perf);

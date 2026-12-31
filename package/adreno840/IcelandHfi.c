@@ -3,11 +3,29 @@
 #include "IcelandHfi.h"
 
 const struct ihf_level ihf_gpu_levels[IHF_GPU_LEVELS] = {
-    {0, 0, 0}, {160000, 0x32, 1}, {191000, 0x33, 2}, {222000, 0x34, 2}, {282000, 0x36, 2}, {342000, 0x38, 2}, {382000, 0x3c, 2},
-    {422000, 0x40, 3}, {461000, 0x4c, 3}, {500000, 0x50, 3}, {539000, 0x60, 3}, {578000, 0x80, 3}, {646000, 0x90, 5},
-    {726000, 0xc0, 5}, {826000, 0xe0, 7}, {902000, 0x100, 7}, {967000, 0x140, 7}, {1050000, 0x1a0, 9}, {1200000, 0x1c0, 11},
+    {0, 0, 0, 0},
+    {160000, 0x32, 1, 0},
+    {191000, 0x33, 1, 0},
+    {222000, 0x34, 1, 0},
+    {282000, 0x36, 2, 0xca2e5ffd},
+    {342000, 0x38, 2, 0xe22a5ffd},
+    {382000, 0x3c, 2, 0xa22c5ffd},
+    {422000, 0x40, 3, 0xa22c5ffd},
+    {461000, 0x4c, 3, 0xe82e5ffd},
+    {500000, 0x50, 3, 0xe82c5ffd},
+    {578000, 0x80, 3, 0xc02c5ffd},
+    {646000, 0x90, 5, 0xc02c5ffd},
+    {726000, 0xc0, 5, 0x882f5ffd},
+    {826000, 0xe0, 7, 0xa82c5ffd},
+    {902000, 0x100, 7, 0xa82b5ffd},
+    {1000000, 0x180, 9, 0x882a5ffd},
+    {1050000, 0x1a0, 9, 0x88295ffd},
+    {1100000, 0x1b0, 11, 0x88295ffd},
+    {1200000, 0x1c0, 11, 0xa02e5ffd},
 };
-const struct ihf_level ihf_gmu_levels[IHF_GMU_LEVELS] = {{0, 0, 0}, {475000, 0x38, 0}, {700000, 0x80, 0}};
+const struct ihf_level ihf_gmu_levels[IHF_GMU_LEVELS] = {
+    {0, 0, 0, 0}, {475000, 0x38, 0, 0}, {575000, 0x40, 0, 0}, {700000, 0x80, 0, 0}, {750000, 0x100, 0, 0},
+};
 const uint32_t ihf_bw_kbps[IHF_BWS] = {
     0x0, 0x209a8e, 0x50a524, 0x5caf6a, 0x65ce03, 0x7cb163, 0xa3140c, 0xbdf5c2, 0xdbb3e5, 0xfbc520, 0x11ce903, 0x13ddf1f
 };
@@ -47,7 +65,13 @@ int ihf_build(const struct icd_result *db, struct ihf_tables *t) {
         if (fit >= 2) {gpu_levels = fit; e = arc_votes(&db->r[ICD_GFX], gx_sec, ihf_gpu_levels, gpu_levels, t->gx, &t->failed_level);}
     }
     if (e) return t->status = e == -2 ? IHF_GFX_LEVEL : IHF_GX_SECONDARY;
-    e = arc_votes(&db->r[ICD_CX], &db->r[ICD_MX], ihf_gmu_levels, IHF_GMU_LEVELS, t->cx, &t->failed_level);
+    unsigned gmu_levels = IHF_GMU_LEVELS;
+    e = arc_votes(&db->r[ICD_CX], &db->r[ICD_MX], ihf_gmu_levels, gmu_levels, t->cx, &t->failed_level);
+    if (e == -2 && t->failed_level) {
+        unsigned fit = 0;
+        while (fit < gmu_levels && ihf_gmu_levels[fit].level < (unsigned)t->failed_level) ++fit;
+        if (fit >= 2) {gmu_levels = fit; e = arc_votes(&db->r[ICD_CX], &db->r[ICD_MX], ihf_gmu_levels, gmu_levels, t->cx, &t->failed_level);}
+    }
     if (e) return t->status = e == -2 ? IHF_CX_LEVEL : IHF_CX_SECONDARY;
     const struct icd_resource *mx = &db->r[ICD_MX];
     unsigned mn = mx->aux_bytes / 2;
@@ -81,8 +105,23 @@ int ihf_build(const struct icd_result *db, struct ihf_tables *t) {
     *p++ = 0; *p++ = IHF_TABLE_GPU_PERF;
     *p++ = gpu_levels; *p++ = 3;
     for (unsigned i = 0; i < gpu_levels; ++i) {*p++ = t->gx[i]; *p++ = t->dep[i]; *p++ = ihf_gpu_levels[i].khz;}
-    *p++ = IHF_GMU_LEVELS; *p++ = 2;
-    for (unsigned i = 0; i < IHF_GMU_LEVELS; ++i) {*p++ = t->cx[i]; *p++ = ihf_gmu_levels[i].khz;}
+    *p++ = gmu_levels; *p++ = 2;
+    for (unsigned i = 0; i < gmu_levels; ++i) {*p++ = t->cx[i]; *p++ = ihf_gmu_levels[i].khz;}
+    t->gpu_levels = gpu_levels;
+    t->gmu_levels = gmu_levels;
+    t->perf_words = (uint32_t)(p - t->perf);
+    for (unsigned i = 1; i < gpu_levels; ++i) {
+        if (ihf_gpu_levels[i].acd) {
+            t->acd_mask |= 1u << i;
+            t->acd[4 + t->acd_count++] = ihf_gpu_levels[i].acd;
+        }
+    }
+    if (t->acd_count) {
+        t->acd[0] = 1;
+        t->acd[1] = t->acd_mask;
+        t->acd[2] = 1;
+        t->acd[3] = t->acd_count;
+    }
     uint32_t *w = t->bw;
     w[0] = IHF_BWS; w[1] = 1; w[2] = IHF_BCMS;
     w[3] = 1;

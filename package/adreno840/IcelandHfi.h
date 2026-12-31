@@ -9,21 +9,25 @@
 extern "C" {
 #endif
 #define IHF_MSG_BW_TABLE 3
+#define IHF_MSG_ACD_TABLE 7
 #define IHF_MSG_START 10
+#define IHF_MSG_FEATURE_CTRL 11
 #define IHF_MSG_CORE_FW_START 14
 #define IHF_MSG_TABLE 15
 #define IHF_MSG_GX_BW_PERF_VOTE 30
+#define IHF_FEATURE_ACD 12
 #define IHF_TABLE_GPU_PERF 1
 #define IHF_GPU_LEVELS 19
-#define IHF_GMU_LEVELS 3
+#define IHF_GMU_LEVELS 5
 #define IHF_BWS 12
 #define IHF_BCMS 3
+#define IHF_ACD_WORDS 36
 #define IHF_PERF_WORDS (6 + 3 * IHF_GPU_LEVELS + 2 * IHF_GMU_LEVELS)
 #define IHF_BW_WORDS 159
 #define IHF_BCM_CMD(commit, valid, x, y) \
     (((uint32_t)(commit) << 30) | ((uint32_t)(valid) << 29) | (((uint32_t)(x) & 0x3fff) << 14) | ((uint32_t)(y) & 0x3fff))
 
-struct ihf_level {uint32_t khz; uint16_t level; uint16_t bw;};
+struct ihf_level {uint32_t khz; uint16_t level; uint16_t bw; uint32_t acd;};
 extern const struct ihf_level ihf_gpu_levels[IHF_GPU_LEVELS];
 extern const struct ihf_level ihf_gmu_levels[IHF_GMU_LEVELS];
 extern const uint32_t ihf_bw_kbps[IHF_BWS];
@@ -34,8 +38,11 @@ struct ihf_tables {
     uint32_t gx[IHF_GPU_LEVELS], dep[IHF_GPU_LEVELS], cx[IHF_GMU_LEVELS];
     uint32_t bcm_unit[IHF_BCMS], bcm_width[IHF_BCMS], bcm_vcd[IHF_BCMS];
     uint32_t ib[IHF_BWS][IHF_BCMS];
+    uint32_t gpu_levels, gmu_levels, perf_words;
     uint32_t perf[IHF_PERF_WORDS];
     uint32_t bw[IHF_BW_WORDS];
+    uint32_t acd_mask, acd_count;
+    uint32_t acd[IHF_ACD_WORDS];
     uint32_t perf_index, bw_index;
 };
 int ihf_build(const struct icd_result *db, struct ihf_tables *t);

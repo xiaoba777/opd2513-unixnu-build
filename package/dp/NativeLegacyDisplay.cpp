@@ -2958,12 +2958,12 @@ public:
         const uint32_t colorimetry=dpOut?0u:16u;
         OSObject *color=native_legacy_ioav_color(2,8,0,0,0,colorimetry,false,nullptr,nullptr,nullptr,nullptr);
         OSDictionary *attributes=OSDictionary::withCapacity(16),*product=OSDictionary::withCapacity(8),*chromaticity=OSDictionary::withCapacity(3);
-        OSDictionary *white=point(20493,21561),*transport=OSDictionary::withCapacity(2),*source=OSDictionary::withCapacity(5),*scaling=OSDictionary::withCapacity(2);
+        OSDictionary *white=point(20493,21561),*transport=OSDictionary::withCapacity(2),*source=OSDictionary::withCapacity(6),*strides=OSDictionary::withCapacity(1),*scaling=OSDictionary::withCapacity(2);
         const bool dfpsMulti=!dpOut && !dpo && (&iceland_dpu_dfps_hz!=nullptr);
         OSArray *colors=OSArray::withCapacity(1),*timings=OSArray::withCapacity(dpo?ICELAND_DP_MODES:(dfpsMulti?4:1)),*timingColors=OSArray::withCapacity(1);
         bool done=false;
         do {
-            if(!color || !attributes || !product || !chromaticity || !white || !transport || !source || !scaling ||
+            if(!color || !attributes || !product || !chromaticity || !white || !transport || !source || !strides || !scaling ||
                !colors || !timings || !timingColors)break;
             auto ident=[](OSObject *element,uint64_t id,uint32_t score){
                 auto base=reinterpret_cast<uint8_t *>(element);
@@ -3056,13 +3056,15 @@ public:
             if(!putString(transport,"Upstream",dpOut?"DisplayPort":"Other") || !putString(transport,"Downstream",dpOut?"DisplayPort":"Other"))break;
             if(!putNumber(source,"MaxSrcBufferWidth",16384) || !putNumber(source,"MaxSrcBufferHeight",16384) ||
                !putNumber(source,"MaxSrcRectWidth",8192) || !putNumber(source,"MaxSrcRectTotal",0) ||
-               !putNumber(source,"IOMFBMaxCompressedSizeInBytes",0))break;
+               !putNumber(source,"IOMFBMaxCompressedSizeInBytes",0) || !putNumber(source,"IOMFBCompressionSupport",0))break;
+            if(!putNumber(strides,"StrideLinearVertical",4))break;
             if(!putNumber(scaling,"RGBLayer_MinScaleFraction",dpOut?1:4) || !putNumber(scaling,"RGBLayer_MaxScale",dpOut?1:4))break;
             done=setProperty("DisplayAttributes",attributes) && setProperty("Transport",transport) && setProperty("ColorElements",colors) &&
-                 setProperty("TimingElements",timings) && setProperty("IOMFBMaxSrcPixels",source) && setProperty("IOMFBScalingLimits",scaling);
+                 setProperty("TimingElements",timings) && setProperty("IOMFBMaxSrcPixels",source) &&
+                 setProperty("DisplayPipeStrideRequirements",strides) && setProperty("IOMFBScalingLimits",scaling);
         } while(false);
         OSSafeReleaseNULL(attributes);OSSafeReleaseNULL(product);OSSafeReleaseNULL(chromaticity);OSSafeReleaseNULL(white);
-        OSSafeReleaseNULL(transport);OSSafeReleaseNULL(source);OSSafeReleaseNULL(scaling);OSSafeReleaseNULL(colors);
+        OSSafeReleaseNULL(transport);OSSafeReleaseNULL(source);OSSafeReleaseNULL(strides);OSSafeReleaseNULL(scaling);OSSafeReleaseNULL(colors);
         OSSafeReleaseNULL(timings);OSSafeReleaseNULL(timingColors);OSSafeReleaseNULL(color);
         return done;
     }

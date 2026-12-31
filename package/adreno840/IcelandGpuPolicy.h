@@ -59,7 +59,7 @@ public:
     ThermalCap(uint32_t lo, uint32_t hi) : low_(lo), high_(hi), current_(hi) {}
     uint32_t level() const { return current_; }
     uint32_t profile(uint32_t mode) const {
-        return clampLevel(mode == 0 ? 10u : (mode == 1 ? 16u : high_), low_, high_);
+        return clampLevel(mode == 0 ? 10u : (mode == 1 ? 15u : high_), low_, high_);
     }
     uint32_t effective(uint32_t mode) const {
         return clampLevel(current_, low_, profile(mode));
@@ -80,14 +80,14 @@ public:
         uint32_t target = high_, step = 1;
         source_ = Recovering;
         if (gpu >= limits.emergency || cpu >= limits.cpuEmergency || battery >= 445) {
-            target = ceiling(top, daily ? 6 : 11, 3);
+            target = ceiling(top, daily ? 6 : 10, 3);
             step = 2;
             source_ = battery >= 445 ? BatteryHeat : (cpu >= limits.cpuEmergency ? CpuHeat : dieReason);
         } else if (gpu >= limits.warm || battery >= 425) {
-            target = ceiling(top, daily ? 10 : 14, 2);
+            target = ceiling(top, daily ? 10 : 13, 2);
             source_ = battery >= 425 ? BatteryHeat : dieReason;
         } else if (gpu >= limits.hot || battery >= 405) {
-            target = ceiling(top, daily ? 12 : 16, 1);
+            target = ceiling(top, daily ? 12 : 15, 1);
             source_ = battery >= 405 ? BatteryHeat : dieReason;
         } else if (gpu > -1000 && cpu > -1000 && battery > -1000 &&
                    gpu <= limits.cool && cpu < limits.cpuCool && battery < 395) {

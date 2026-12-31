@@ -69,6 +69,8 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "IcelandMetalBoot.h"
 #include "IcelandA840HwInit.h"
 extern "C" uint32_t iceland_dpu_dfps_hz(void) __attribute__((weak_import));
+extern "C" void iceland_aoss_qmp_lock(void) __attribute__((weak_import));
+extern "C" void iceland_aoss_qmp_unlock(void) __attribute__((weak_import));
 #include "NativeAdrenoGmuContext.h"
 #include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoCpInit.h"
@@ -192,9 +194,10 @@ struct Mode6 {
     unsigned step;
     unsigned sent;
     ihf_tables t;
-    AdrenoHfiStatus hs[5];
-    uint32_t fw_error[5];
-    size_t reply_words[5];
+    AdrenoHfiStatus hs[8];
+    uint32_t fw_error[8];
+    size_t reply_words[8];
+    int qmp_acd, acd_ok;
     int oob_ok;
     uint32_t oob_info, pwr_before, pwr_after, rpmh, gx_gdscr, gx_cfg, rbbm, rbbm_gfx, gbif_halt;
     unsigned oob_polls, gx_polls;
@@ -202,6 +205,8 @@ struct Mode6 {
 struct Mode7 {
     int ran;
     unsigned writes, io_errors;
+    int scache_on;
+    uint32_t scache_cntl0, scache_cntl1;
     uint32_t gbif_halt, rbbm_gbif_halt;
     unsigned checked, matched;
     uint32_t bad_reg, bad_got, bad_want;
@@ -290,6 +295,7 @@ void gmuProgress(uint32_t step) { iceland_gpu_stage = 0x50000000u | step; }
 int hfiWaitOnce(void *) { IODelay(100); return 0; }
 
 bool exchange(unsigned slot, unsigned id, const uint32_t *payload, size_t words) {
+    if (slot >= 8u) return false;
     Mode6 &m = gM6;
     uint32_t reply[16];
     iceland_gpu_stage = 0x60000000u | id << 8 | slot;
@@ -390,10 +396,78 @@ void mode5(ig_result &r) {
     igm_cold_start(&io, &config, &m.gmu);
 }
 
+int sendAossQmpAcd() {
+    constexpr uint64_t kAossPa = 0x0c300000ULL, kIpccPa = 0x01106000ULL;
+    constexpr uint32_t kAossSize = 0x400u, kIpccSize = 0x1000u;
+    constexpr uint32_t kIpccSend = 0x0cu, kIpccAopQmpId = 0u;
+    constexpr uint32_t kQmpMagic = 0x4d41494cu, kQmpUp = 0x0000ffffu, kQmpMsgBytes = 0x64u;
+    struct QmpGuard {
+        QmpGuard() { if (&iceland_aoss_qmp_lock) iceland_aoss_qmp_lock(); }
+        ~QmpGuard() { if (&iceland_aoss_qmp_unlock) iceland_aoss_qmp_unlock(); }
+    } lock;
+    struct WinGuard {
+        Window aoss, ipcc;
+        ~WinGuard() {
+            if (ipcc.map) ipcc.map->release();
+            if (aoss.map) aoss.map->release();
+        }
+    } wins{{kAossPa, kAossSize, nullptr, 0}, {kIpccPa, kIpccSize, nullptr, 0}};
+    if (!mapOne(wins.aoss, kIOMapInhibitCache) || !mapOne(wins.ipcc, kIOMapInhibitCache)) return -1;
+    volatile uint32_t *r = reinterpret_cast<volatile uint32_t *>(wins.aoss.va);
+    volatile uint32_t *ipcc = reinterpret_cast<volatile uint32_t *>(wins.ipcc.va + kIpccSend);
+    auto kickAop = [&]() {
+        __asm__ volatile("dsb sy" ::: "memory");
+        *ipcc = kIpccAopQmpId;
+        __asm__ volatile("dsb sy" ::: "memory");
+    };
+    auto waitEq = [&](uint32_t idx, uint32_t want, unsigned timeoutMs) -> bool {
+        for (unsigned i = 0; i < timeoutMs * 10u; ++i) {
+            if (r[idx] == want) return true;
+            IODelay(100);
+        }
+        return false;
+    };
+    if (r[0] != kQmpMagic || r[1] != 1u) return -2;
+    const uint32_t size = r[13], box = r[14];
+    if ((box & 3u) || size < kQmpMsgBytes + 4u || box < 0x3cu || box > kAossSize || size > kAossSize - box) return -3;
+    const bool open = (r[9] == kQmpUp && r[10] == kQmpUp && r[11] == kQmpUp && r[5] == kQmpUp && r[12] == kQmpUp);
+    if (!open) {
+        r[4] = r[3];
+        r[9] = kQmpUp;
+        kickAop();
+        if (!waitEq(10, kQmpUp, 1000)) return -4;
+        r[11] = kQmpUp;
+        kickAop();
+        if (!waitEq(5, kQmpUp, 1000)) return -5;
+        r[6] = kQmpUp;
+        kickAop();
+        if (!waitEq(12, kQmpUp, 1000)) return -6;
+    }
+    const uint32_t boxIdx = box / 4u;
+    if (!waitEq(boxIdx, 0u, 1000)) return -7;
+    static const char msg[] = "{class: gpu, res: acd, val: 1}";
+    uint32_t words[kQmpMsgBytes / 4u] = {};
+    for (unsigned i = 0; msg[i]; ++i) words[i / 4u] |= uint32_t(uint8_t(msg[i])) << (8u * (i % 4u));
+    for (unsigned i = 0; i < kQmpMsgBytes / 4u; ++i) r[boxIdx + 1u + i] = words[i];
+    __asm__ volatile("dsb sy" ::: "memory");
+    r[boxIdx] = kQmpMsgBytes;
+    (void)r[boxIdx];
+    __asm__ volatile("dsb sy" ::: "memory");
+    kickAop();
+    if (!waitEq(boxIdx, 0u, 1000)) {
+        r[boxIdx] = 0u;
+        __asm__ volatile("dsb sy" ::: "memory");
+        return -8;
+    }
+    return 0;
+}
+
 void mode6() {
     Mode6 &m = gM6;
     if (gM5.gmu.status != IGM_OK) return;
     m.ran = 1;
+    m.qmp_acd = -1;
+    m.acd_ok = 0;
     m.step = 1;
     int ihfRc = ihf_build(&gM4.db, &m.t);
     if (gCmdDbBuf) { IOFree(gCmdDbBuf, ICD_BYTES); gCmdDbBuf = nullptr; }
@@ -402,14 +476,35 @@ void mode6() {
         return;
     }
     m.step = 2;
-    if (!exchange(0, IHF_MSG_TABLE, m.t.perf, IHF_PERF_WORDS)) return;
+    if (!exchange(0, IHF_MSG_TABLE, m.t.perf, m.t.perf_words)) return;
     m.step = 3;
     if (!exchange(1, IHF_MSG_BW_TABLE, m.t.bw, IHF_BW_WORDS)) return;
+    unsigned acdOn = 1;
+    (void)PE_parse_boot_argn("iceland-gpu-acd", &acdOn, sizeof acdOn);
+    if (acdOn == 1u && m.t.acd_count > 0) {
+        m.qmp_acd = sendAossQmpAcd();
+        if (m.qmp_acd == 0) {
+            const uint32_t acdCtrl[3] = {IHF_FEATURE_ACD, 1u, 0u};
+            if (exchange(2, IHF_MSG_FEATURE_CTRL, acdCtrl, 3)) {
+                if (exchange(3, IHF_MSG_ACD_TABLE, m.t.acd, IHF_ACD_WORDS)) {
+                    m.acd_ok = 1;
+                } else {
+                    IOLog("iceland-gpu: ACD table HFI failed st=%d fw=0x%x\n", int(m.hs[3]), m.fw_error[3]);
+                    if (gHfi.poisoned) return;
+                }
+            } else {
+                IOLog("iceland-gpu: ACD enable HFI failed st=%d fw=0x%x\n", int(m.hs[2]), m.fw_error[2]);
+                if (gHfi.poisoned) return;
+            }
+        } else {
+            IOLog("iceland-gpu: AOSS QMP acd=1 failed rc=%d; continuing without ACD\n", m.qmp_acd);
+        }
+    }
     m.step = 4;
     static const uint32_t handle = 0;
-    if (!exchange(2, IHF_MSG_CORE_FW_START, &handle, 1)) return;
+    if (!exchange(4, IHF_MSG_CORE_FW_START, &handle, 1)) return;
     m.step = 5;
-    if (!exchange(3, IHF_MSG_START, nullptr, 0)) return;
+    if (!exchange(5, IHF_MSG_START, nullptr, 0)) return;
     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_GMU2HOST_INTR_CLR), 0xffffffffu);
     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_GMU2HOST_INTR_MASK), ~IGM_CM3_FAULT);
     m.step = 6;
@@ -421,7 +516,7 @@ void mode6() {
     }
     if (PE_parse_boot_argn("iceland-gpu-bw", &bw, sizeof bw) && bw >= 1 && bw < IHF_BWS) m.t.bw_index = bw;
     const uint32_t vote[3] = {1, m.t.perf_index, m.t.bw_index};
-    if (!exchange(4, IHF_MSG_GX_BW_PERF_VOTE, vote, 3)) return;
+    if (!exchange(6, IHF_MSG_GX_BW_PERF_VOTE, vote, 3)) return;
     m.step = 7;
     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_HOST2GMU_INTR_SET), 1u << 30);
     for (;;) {
@@ -456,6 +551,16 @@ void mode7() {
     if (gM6.step != 9 || (gM6.pwr_after & 3)) return;
     m.ran = 1;
     aperture(A840_PIPE_NONE);
+    unsigned gpuCache = 1;
+    (void)PE_parse_boot_argn("iceland-gpu-cache", &gpuCache, sizeof gpuCache);
+    if (gpuCache == 1u) {
+        gpuWr(A840_GBIF_SCACHE_CNTL1, A840_GBIF_SCACHE_CNTL1_SCID9);
+        gpuWr(A840_GBIF_SCACHE_CNTL0, A840_GBIF_SCACHE_CNTL0_SCID9);
+        __asm__ volatile("dsb sy" ::: "memory");
+        m.scache_on = 1;
+        m.scache_cntl0 = gpuRd(A840_GBIF_SCACHE_CNTL0);
+        m.scache_cntl1 = gpuRd(A840_GBIF_SCACHE_CNTL1);
+    }
     gpuWr(A840_GBIF_HALT, 0);
     m.gbif_halt = gpuRd(A840_GBIF_HALT);
     gpuWr(A840_RBBM_GBIF_HALT, 0);
@@ -480,6 +585,8 @@ void mode7() {
     aperture(A840_PIPE_NONE);
     gpuWr(A840_SP_NC_MODE_CNTL, A840_UBWC_SP_NC_MODE_CNTL);
     gpuWr(A840_TPL1_NC_MODE_CNTL, A840_UBWC_TPL1_NC_MODE_CNTL);
+    for (unsigned i = 0; i < ICELAND_A840_BICUBIC_COUNT; ++i)
+        gpuWr(A840_TPL1_BICUBIC_WEIGHTS_TABLE(i), IcelandA840Bicubic[i]);
     gpuWr(A840_UCHE_CLIENT_PF, (1u << 7) | 0x1);
     for (unsigned pipe = A840_PIPE_NONE; pipe <= A840_PIPE_DDE_BV; ++pipe) {
         if (pipe == A840_PIPE_LPAC) continue;
@@ -572,7 +679,7 @@ bool cpPrepare() {
     if (m.ctx_status) return false;
     const size_t b = bank0();
     m.actlr = smmuRd(b ? b + 0x4 : 0);
-    unsigned actlr = 0x301;
+    unsigned actlr = 0x303;
     PE_parse_boot_argn("iceland-gpu-actlr", &actlr, sizeof actlr);
     m.actlr_set = m.actlr;
     if (b && actlr) {
@@ -878,6 +985,7 @@ static uint32_t gGpuCapMHz = 0;
 static uint32_t gGpuPanelHz = 0;
 static uint64_t gGpuLimitStatus = 0;
 static volatile uint32_t gGpuLiveMHz = 0;
+static volatile uint32_t gGpuRealMHz = 0;
 static volatile uint32_t gGpuLiveMaxMHz = 1200;
 static volatile uint32_t gGpuLiveBusyPct = 0;
 static volatile int32_t  gGpuLiveTempDeci = -1000;
@@ -891,6 +999,14 @@ static uint64_t gpuDcvsBusyTicks() {
     if (hi2 != hi && grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_POWER_COUNTER_XO0_L), &lo)) return 0;
     return uint64_t(hi2) << 32 | lo;
 }
+static uint64_t gpuDcvsCpCycles() {
+    uint32_t hi = 0, lo = 0, hi2 = 0;
+    if (grd(nullptr, IGM_WIN_GPU, A840_RBBM_PERFCTR_CP_0_HI * 4u, &hi)) return 0;
+    if (grd(nullptr, IGM_WIN_GPU, A840_RBBM_PERFCTR_CP_0_LO * 4u, &lo)) return 0;
+    if (grd(nullptr, IGM_WIN_GPU, A840_RBBM_PERFCTR_CP_0_HI * 4u, &hi2)) return 0;
+    if (hi2 != hi && grd(nullptr, IGM_WIN_GPU, A840_RBBM_PERFCTR_CP_0_LO * 4u, &lo)) return 0;
+    return uint64_t(hi2) << 32 | lo;
+}
 static volatile uint64_t gDcvsBootEndTicks = 0;
 static volatile uint64_t gGpuInputBoostUntil = 0;
 static volatile uint32_t gGpuSleepLocked = 0;
@@ -899,7 +1015,7 @@ static volatile uint32_t gGpuDcvsReady = 0;
 static bool gpuDcvsVoteRaw(uint32_t level, uint32_t bw) {
     if (bw > 11u) bw = 11u;
     uint32_t vote[3] = {1, level, bw};
-    bool ok = exchange(4, IHF_MSG_GX_BW_PERF_VOTE, vote, 3);
+    bool ok = exchange(6, IHF_MSG_GX_BW_PERF_VOTE, vote, 3);
     if (ok) __atomic_store_n(&gGpuLiveBwLvl, bw, __ATOMIC_RELEASE);
     return ok;
 }
@@ -951,7 +1067,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
     };
     const uint32_t standbyLvl = level(5), uiLpmFloorLvl = level(6);
     const uint32_t uiFloorLvl = level(12), uiBalFloorLvl = level(10);
-    const uint32_t uiPerfFloorLvl = level(16), uiDragFloorLvl = level(18);
+    const uint32_t uiPerfFloorLvl = level(15), uiDragFloorLvl = level(18);
     unsigned bootHz = 0;
     PE_parse_boot_argn("vsync", &bootHz, sizeof bootHz);
     const auto panelHz = [bootHz]() {
@@ -978,7 +1094,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
     uint64_t gentleWakeTicks = 0, uiBurstTicks = 0;
     nanoseconds_to_absolutetime(48ull * NSEC_PER_MSEC, &gentleWakeTicks);
     nanoseconds_to_absolutetime(750ull * NSEC_PER_MSEC, &uiBurstTicks);
-    uint64_t lastBusy = gpuDcvsBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT, lastActiveT = lastT;
+    uint64_t lastBusy = gpuDcvsBusyTicks(), lastCp = gpuDcvsCpCycles(), lastT = mach_absolute_time(), idleSince = lastT, lastActiveT = lastT;
     uint64_t runNs = 0, wakeUntil = 0, uiBurstUntil = 0;
     uint32_t down = 0, hold = 0, busySmoothQ4 = 0;
     uint64_t lastThermalT = lastT, lastLogT = lastT;
@@ -1054,6 +1170,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
             }
             lastBusy = gpuDcvsBusyTicks();
+            lastCp = gpuDcvsCpCycles();
             lastT = mach_absolute_time();
             idleSince = lastActiveT = lastThermalT = lastT;
             wakeUntil = uiBurstUntil = perfHoldUntil = cpuBwHoldUntil = runNs = 0;
@@ -1077,14 +1194,21 @@ static void gpuDcvsThread(void *, wait_result_t) {
         (void)assert_wait_deadline(event_t(&gDcvsWait), THREAD_UNINT, deadline);
         thread_block(THREAD_CONTINUE_NULL);
         __atomic_store_n(&gDcvsIdleSleep, 0u, __ATOMIC_RELEASE);
-        const uint64_t busy = gpuDcvsBusyTicks(), t = mach_absolute_time();
+        const uint64_t busy = gpuDcvsBusyTicks(), cpCycles = gpuDcvsCpCycles(), t = mach_absolute_time();
         uint64_t ns = 0, nowNs = 0;
         absolutetime_to_nanoseconds(t - lastT, &ns);
         absolutetime_to_nanoseconds(t, &nowNs);
         if (!ns) continue;
-        const uint64_t busyDelta = busy >= lastBusy && lastBusy ? (busy - lastBusy) * 625 / 12 : 0;
+        const uint64_t busyTicksDelta = (busy >= lastBusy && lastBusy) ? (busy - lastBusy) : 0ull;
+        if (busyTicksDelta >= 19200ull && cpCycles >= lastCp && lastCp) {
+            const uint64_t realMhz = ((cpCycles - lastCp) * 192ull) / (busyTicksDelta * 10ull);
+            if (realMhz >= 50ull && realMhz <= 2500ull)
+                __atomic_store_n(&gGpuRealMHz, static_cast<uint32_t>(realMhz), __ATOMIC_RELEASE);
+        }
+        const uint64_t busyDelta = busyTicksDelta * 625 / 12;
         const uint64_t busyNs = busyDelta < ns ? busyDelta : ns;
         lastBusy = busy;
+        lastCp = cpCycles;
         lastT = t;
         const uint32_t submitted = gRing.lastSubmitted();
         const uint32_t liveHz = panelHz();
@@ -1294,7 +1418,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
             } else {
                 // Balanced: full-sysmem 3392x2400 compositing needs sufficient LPDDR5X bandwidth during
                 // active frames to avoid frame-time spikes, while still returning to bw=2 at true idle.
-                if (smoothBusy >= 55u) minBw = 9u;
+                if (smoothBusy >= 75u && lastGpuT < 760 && lastBattT < 405) minBw = 11u;
+                else if (smoothBusy >= 55u) minBw = 9u;
                 else if (uiActive || smoothBusy >= 25u) minBw = 7u;
                 else if (presenting && active && smoothBusy >= 12u) minBw = 5u;
             }
@@ -1323,8 +1448,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
             if (logNs >= 30ull * NSEC_PER_SEC) {
                 lastLogT = t;
                 const uint32_t curBw = __atomic_load_n(&gGpuLiveBwLvl, __ATOMIC_ACQUIRE);
-                IOLog("[iceland-gpu] live %uHz L%u(%uMHz) bw=%u busy=%u%% cap=L%u(%uMHz) reason=%u thermal=%us g=%d.%dC c=%d.%dC b=%d.%dC\n",
-                      hz, cur, ihf_gpu_levels[cur].khz / 1000, curBw, smoothBusy,
+                const uint32_t realMhz = __atomic_load_n(&gGpuRealMHz, __ATOMIC_ACQUIRE);
+                IOLog("[iceland-gpu] live %uHz L%u(%uMHz) real=%uMHz bw=%u busy=%u%% cap=L%u(%uMHz) reason=%u thermal=%us g=%d.%dC c=%d.%dC b=%d.%dC\n",
+                      hz, cur, ihf_gpu_levels[cur].khz / 1000, realMhz, curBw, smoothBusy,
                       top, ihf_gpu_levels[top].khz / 1000, reason, seconds,
                       lastGpuT / 10, (lastGpuT < 0 ? -lastGpuT : lastGpuT) % 10,
                       lastSocT / 10, (lastSocT < 0 ? -lastSocT : lastSocT) % 10,
@@ -1661,13 +1787,14 @@ void logSummary(const ig_result &r, unsigned have) {
     IOLog("iceland-gpu: cmddb st=%d found=0x%02x gmu_ctx=0x%x gmu st=%u ph=%u ver=0x%08x fw=0x%08x(%u) hfi=0x%08x(%u)\n",
           gM4.db.status, gM4.db.found, unsigned(gM5.ctx_status), unsigned(gM5.gmu.status), gM5.gmu.phase,
           gM5.gmu.version, gM5.gmu.fw_init, gM5.gmu.fw_polls, gM5.gmu.hfi_status, gM5.gmu.hfi_polls);
-    IOLog("iceland-gpu: hfi step=%u oob=%d(%u) pwr=0x%08x->0x%08x gx_polls=%u rbbm=0x%08x perf=%u(%uMHz,bw=%u)\n",
-          gM6.step, gM6.oob_ok, gM6.oob_polls, gM6.pwr_before, gM6.pwr_after, gM6.gx_polls, gM6.rbbm,
+    IOLog("iceland-gpu: hfi step=%u acd=%d/%d oob=%d(%u) pwr=0x%08x->0x%08x gx_polls=%u rbbm=0x%08x perf=%u(%uMHz,bw=%u)\n",
+          gM6.step, gM6.qmp_acd, gM6.acd_ok, gM6.oob_ok, gM6.oob_polls, gM6.pwr_before, gM6.pwr_after, gM6.gx_polls, gM6.rbbm,
           gM6.t.perf_index,
           (gM6.t.perf_index < IHF_GPU_LEVELS ? ihf_gpu_levels[gM6.t.perf_index].khz / 1000u : 0u),
           gM6.t.bw_index);
-    IOLog("iceland-gpu: hw wr=%u io=%u rb=%u/%u bad=%05x=%08x/%08x slices=0x%08x fuse=0x%08x/0x%08x\n",
+    IOLog("iceland-gpu: hw wr=%u io=%u rb=%u/%u bad=%05x=%08x/%08x scache=%u(0x%08x/0x%08x) slices=0x%08x fuse=0x%08x/0x%08x\n",
           gM7.writes, gM7.io_errors, gM7.matched, gM7.checked, gM7.bad_reg, gM7.bad_got, gM7.bad_want,
+          gM7.scache_on, gM7.scache_cntl0, gM7.scache_cntl1,
           gM7.slices, gM7.fuse_freq, gM7.fuse_value);
     IOLog("iceland-gpu: ctx st=0x%x step=%u actlr=0x%x->0x%x views=%u sqe_bad=%u aqe_bad=%u zap stage=%d init=%lld mem=%lld auth=%lld\n",
           unsigned(gM8.ctx_status), gM8.step, gM8.actlr, gM8.actlr_set, gM8.views, gM8.sqe_bad, gM8.aqe_bad,
@@ -1802,6 +1929,10 @@ extern "C" uint64_t iceland_gpu_limit_status(void) {
 extern "C" void iceland_gpu_policy_telemetry(uint32_t out[2]) {
     out[0] = __atomic_load_n(&gGpuCapMHz, __ATOMIC_ACQUIRE);
     out[1] = __atomic_load_n(&gGpuPanelHz, __ATOMIC_ACQUIRE);
+}
+
+extern "C" uint32_t iceland_gpu_real_mhz(void) {
+    return __atomic_load_n(&gGpuRealMHz, __ATOMIC_ACQUIRE);
 }
 
 extern "C" void iceland_gpu_sleep(bool entering) {

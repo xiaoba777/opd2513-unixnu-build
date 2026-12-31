@@ -35,6 +35,8 @@ void iceland_bootb_probe(void);
 void iceland_syscfg_probe(void);
 void iceland_thermal_level_probe(void);
 void iceland_llcc_probe(void);
+void iceland_aoss_qmp_lock(void);
+void iceland_aoss_qmp_unlock(void);
 void iceland_power_probe(void);
 }
 
@@ -46,6 +48,7 @@ constexpr uint32_t kPsciSystemReset = 0x84000009u;
 int gOffAvail = 0;
 int gResetAvail = 0;
 volatile uint32_t gPowerInstalled = 0;
+volatile uint32_t gAossQmpLock = 0;
 
 uint64_t psciCall(uint64_t fid, uint64_t a1) {
     register uint64_t x0 __asm__("x0") = fid;
@@ -219,6 +222,14 @@ extern "C" void iceland_power_log(const char *fmt, ...) {
         for (int i = 0; i < n && buf[i]; ++i) opd2513_log_putc(buf[i]);
     }
     IOLog("%s", buf);
+}
+
+extern "C" void iceland_aoss_qmp_lock(void) {
+    while (__atomic_exchange_n(&gAossQmpLock, 1u, __ATOMIC_ACQ_REL) != 0u) IOSleep(1);
+}
+
+extern "C" void iceland_aoss_qmp_unlock(void) {
+    __atomic_store_n(&gAossQmpLock, 0u, __ATOMIC_RELEASE);
 }
 
 extern "C" void iceland_power_probe(void) {

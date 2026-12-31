@@ -2,6 +2,7 @@
 // Run the board's actual DCVS loop with a synthetic clock, counter and GMU.
 // scripts/test-gpu-policy.sh extracts the loop without XNU-only dependencies.
 #include "IcelandGpuGovernor.h"
+#include "IcelandA840HwInit.h"
 #include "IcelandHfi.h"
 #include "IcelandGmu.h"
 #include <cassert>
@@ -21,7 +22,7 @@ struct Ring {
 } gRing;
 int gDcvsWait;
 uint32_t gDcvsIdleSleep;
-static uint64_t nowNs = NSEC_PER_SEC, stepNs, counter = 1000;
+static uint64_t nowNs = NSEC_PER_SEC, stepNs, counter = 1000, cpCycles = 1000000;
 static const char *scenario;
 
 uint64_t mach_absolute_time() { return nowNs; }
@@ -36,21 +37,24 @@ void clock_interval_to_deadline(unsigned n, unsigned unit, uint64_t *deadline) {
 void assert_wait_deadline(event_t, int, uint64_t) {}
 void thread_block(int);
 void mapOne(Window &, unsigned) {}
-int grd(void *, unsigned, uint32_t addr, uint32_t *out) {
+int grd(void *, unsigned window, uint32_t addr, uint32_t *out) {
+    if (window == IGM_WIN_GPU) {
+        if (addr == A840_RBBM_PERFCTR_CP_0_HI * 4u) { *out = uint32_t(cpCycles >> 32); return 0; }
+        if (addr == A840_RBBM_PERFCTR_CP_0_LO * 4u) { *out = uint32_t(cpCycles); return 0; }
+    }
     *out = addr == IGM_GMU(IGM_POWER_COUNTER_XO0_H) ? uint32_t(counter >> 32) : uint32_t(counter);
     return 0;
 }
 int gwr(void *, unsigned, uint32_t, uint32_t) { return 0; }
-static uint32_t lastVoteBw = 0;
+static uint32_t lastVoteBw = 0, maxBwSeen = 0;
 bool exchange(unsigned, unsigned, uint32_t *vote, unsigned) {
-    assert(vote[1] >= 1 && vote[1] <= 16 && vote[2] <= 11);
+    assert(vote[1] >= 1 && vote[1] <= 18 && vote[2] <= 11);
     lastVoteBw = vote[2];
+    if (vote[2] > maxBwSeen) maxBwSeen = vote[2];
     return true;
 }
-bool PE_parse_boot_argn(const char *key, void *value, unsigned) {
-    if (std::strcmp(key, "iceland-gpu-dcvs-max")) return false;
-    *static_cast<unsigned *>(value) = 16;
-    return true;
+bool PE_parse_boot_argn(const char *, void *, unsigned) {
+    return false;
 }
 extern "C" uint32_t iceland_dpu_dfps_hz(void) __attribute__((weak_import));
 #include "dcvs-loop.inc"
@@ -70,7 +74,7 @@ void thread_block(int) {
     assert(ms <= 2600 && stepNs && stepNs <= 16 * NSEC_PER_MSEC);
     if (ms >= 500 && ms < 2000) {
         const int elapsed = int(ms - 500);
-        if (elapsed == 0) { assert(gGpuLiveMHz == 967); __atomic_store_n(&gDcvsBootEndTicks, 1ull, __ATOMIC_RELEASE); }
+        if (elapsed == 0) { assert(gGpuLiveMHz == 1000); __atomic_store_n(&gDcvsBootEndTicks, 1ull, __ATOMIC_RELEASE); }
         if (!std::strcmp(scenario, "light")) demand = 10;
         else if (!std::strcmp(scenario, "sparse")) demand = elapsed % 90 < 10 ? 10 : 0;
         else if (!std::strcmp(scenario, "sparse_burst")) demand = elapsed % 90 < 10 ? 70 : 0;
@@ -78,33 +82,41 @@ void thread_block(int) {
         else if (!std::strcmp(scenario, "touch")) {
             demand = 10;
             gGpuInputBoostUntil = nowNs + 500 * NSEC_PER_MSEC;
-            assert(gGpuLiveMHz >= 539);
+            assert(gGpuLiveMHz >= 578);
         } else {
-            assert(!std::strcmp(scenario, "heavy") && gGpuLiveMHz == 967);
+            assert(!std::strcmp(scenario, "heavy") && gGpuLiveMHz == 1000);
         }
-        if (gGpuLiveMHz != 967 && drop < 0) drop = elapsed;
+        if (gGpuLiveMHz != 1000 && drop < 0) drop = elapsed;
         if (gGpuLiveMHz == 160 && lowest < 0) lowest = elapsed;
         if (lastVoteBw < minBwSeen) minBwSeen = lastVoteBw;
     } else if (ms >= 2000) {
         static const unsigned restart = ms;
-        if (gGpuLiveMHz == 967 && rise < 0) rise = int(ms - restart);
+        if (gGpuLiveMHz == 1000 && rise < 0) rise = int(ms - restart);
         if (ms >= 2500) {
-            std::printf("DCVS %s: leave 967 / reach 160 / return to 967 MHz = %d / %d / %d ms, minBw=%u (-1 means never)\n",
-                        scenario, drop, lowest, rise, minBwSeen);
+            const uint32_t realMhz = iceland_gpu_real_mhz();
+            std::printf("DCVS %s: leave 1000 / reach 160 / return to 1000 MHz = %d / %d / %d ms, minBw=%u maxBw=%u real=%uMHz (-1 means never)\n",
+                        scenario, drop, lowest, rise, minBwSeen, maxBwSeen, realMhz);
             const bool idle = !std::strcmp(scenario, "idle");
             const bool sparse = !std::strcmp(scenario, "sparse");
             const bool sparseBurst = !std::strcmp(scenario, "sparse_burst");
+            const bool heavy = !std::strcmp(scenario, "heavy");
             if (idle || sparse || sparseBurst || !std::strcmp(scenario, "light")) {
                 assert(drop >= 0 && drop <= (sparseBurst ? 250 : 160));
                 assert(lowest >= 0 && lowest <= (idle ? 200 : (sparseBurst ? 1400 : (sparse ? 1300 : 650))));
                 assert(minBwSeen == 2u);
+            }
+            if (heavy) {
+                assert(maxBwSeen == 11u);
+                assert(realMhz >= 950u && realMhz <= 1050u);
             }
             assert(rise >= 0 && rise <= (idle ? 16 : 10));
             std::exit(0);
         }
     }
     nowNs += stepNs;
-    counter += stepNs * 12 / 625 * demand / 100;
+    const uint64_t dBusy = stepNs * 12 / 625 * demand / 100;
+    counter += dBusy;
+    cpCycles += dBusy * gGpuLiveMHz * 10 / 192;
 }
 
 int main(int argc, char **argv) {

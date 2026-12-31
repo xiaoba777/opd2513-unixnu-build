@@ -15,6 +15,8 @@
 #include <pexpert/pexpert.h>
 #include <string.h>
 
+extern "C" void iceland_aoss_qmp_lock(void) __attribute__((weak_import));
+extern "C" void iceland_aoss_qmp_unlock(void) __attribute__((weak_import));
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomMdt.h"
@@ -672,19 +674,25 @@ bool startColdBoot() {
     kickSmp2p();
     stage(StDoorbells);
 
-    qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
-    for (int phase = 0; phase < 4 && qcom_qmp_step(&gQmp) > 0 && gQmp.state != QcomQmpOpen; ++phase)
-        waitUntil(1000, [] { return qcom_qmp_step(&gQmp) == QcomQmpOpen || gQmp.state < 0; });
-    native_adsp_stats[5] = (native_adsp_stats[5] & ~0xff) | (gQmp.state & 0xff);
-    if (gQmp.state != QcomQmpOpen) {
-        IOLog("iceland-adsp: AOSS QMP open failed state=%d\n", gQmp.state);
-        fail(StLoadState, gQmp.state); release(dtb); release(adsp); return false;
-    }
-    qcom_qmp_send(&gQmp, "{class: image, res: load_state, name: adsp, val: on}");
-    if (!waitUntil(1000, [] { return qcom_qmp_step(&gQmp) == QcomQmpOpen; })) {
-        qcom_qmp_abandon(&gQmp);
-        IOLog("iceland-adsp: AOSS QMP load_state timeout\n");
-        fail(StLoadState, -60); release(dtb); release(adsp); return false;
+    {
+        struct QmpGuard {
+            QmpGuard() { if (&iceland_aoss_qmp_lock) iceland_aoss_qmp_lock(); }
+            ~QmpGuard() { if (&iceland_aoss_qmp_unlock) iceland_aoss_qmp_unlock(); }
+        } qmpGuard;
+        qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
+        for (int phase = 0; phase < 4 && qcom_qmp_step(&gQmp) > 0 && gQmp.state != QcomQmpOpen; ++phase)
+            waitUntil(1000, [] { return qcom_qmp_step(&gQmp) == QcomQmpOpen || gQmp.state < 0; });
+        native_adsp_stats[5] = (native_adsp_stats[5] & ~0xff) | (gQmp.state & 0xff);
+        if (gQmp.state != QcomQmpOpen) {
+            IOLog("iceland-adsp: AOSS QMP open failed state=%d\n", gQmp.state);
+            fail(StLoadState, gQmp.state); release(dtb); release(adsp); return false;
+        }
+        qcom_qmp_send(&gQmp, "{class: image, res: load_state, name: adsp, val: on}");
+        if (!waitUntil(1000, [] { return qcom_qmp_step(&gQmp) == QcomQmpOpen; })) {
+            qcom_qmp_abandon(&gQmp);
+            IOLog("iceland-adsp: AOSS QMP load_state timeout\n");
+            fail(StLoadState, -60); release(dtb); release(adsp); return false;
+        }
     }
     stage(StLoadState);
     IOLog("iceland-adsp: AOSS QMP load_state=on OK\n");

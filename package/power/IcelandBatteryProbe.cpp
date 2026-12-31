@@ -59,6 +59,7 @@ uint64_t iceland_gpu_panel_sample(void) __attribute__((weak_import));
 uint64_t iceland_gpu_limit_status(void) __attribute__((weak_import));
 void iceland_gpu_policy_telemetry(uint32_t out[2]) __attribute__((weak_import));
 void iceland_gpu_telemetry(uint32_t out[6]) __attribute__((weak_import));
+uint32_t iceland_gpu_real_mhz(void) __attribute__((weak_import));
 void iceland_video_telemetry(uint32_t out[8]) __attribute__((weak_import));
 extern volatile uint32_t iceland_thermal_unlock __attribute__((weak_import));
 extern volatile uint32_t iceland_perf_mode __attribute__((weak_import));
@@ -1252,6 +1253,7 @@ public:
             uint32_t gt[6] = {};
             iceland_gpu_telemetry(gt);
             putU32("GpuMHz",       gt[0]);
+            if (&iceland_gpu_real_mhz) putU32("GpuRealMHz", iceland_gpu_real_mhz());
             putU32("GpuMaxMHz",    gt[1]);
             putU32("GpuBusyPct",   gt[2]);
             putI32("GpuTempDeciC", (int32_t)gt[3]);

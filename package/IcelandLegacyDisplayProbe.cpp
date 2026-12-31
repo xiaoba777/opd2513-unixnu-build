@@ -554,6 +554,7 @@ extern void native_keystore_probe(void);
 extern void minimal_appleacm_probe(void);
 extern void sheng_software_aes_probe(void);
 extern void sheng_ethernet_probe(void);
+extern void iceland_llcc_probe(void);
 extern void iceland_adreno840_probe(void);
 extern void native_soft_gpu_probe(void);
 extern void iceland_hid_probe(void);
@@ -790,6 +791,8 @@ void native_legacy_display_late_probe(void) {
     minimal_appleacm_probe();
     // 3. Virtual en0 IOEthernetInterface (ethernet=1) so IOTimeSyncFamily/clocksyncd get a clock and unblock WindowServer.
     sheng_ethernet_probe();
+    // 3b. Optional LLCC system cache activation must precede GPU GBIF_SCACHE bring-up.
+    iceland_llcc_probe();
     // 4. Native Adreno 840 GPU bring-up & AGXAccelerator (iceland-gpu=<1..11>, gpu-metal=1).
     iceland_adreno840_probe();
     // 5. Optional software Metal accelerator stub (soft-gpu=1) for CPU compositing fallback without hardware GPU.

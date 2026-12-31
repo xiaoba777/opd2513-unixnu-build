@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tempdir="$(mktemp -d "${TMPDIR:-/tmp}/opd2513-policy.XXXXXXXX")"
 cleanup_policy_tests() {
-    rm -f "$tempdir/DcvsLoopTest" "$tempdir/dcvs-loop.inc" "$tempdir/IcelandHfi.o" \
+    rm -f "$tempdir/DcvsLoopTest" "$tempdir/dcvs-loop.inc" "$tempdir/HfiTableTest" "$tempdir/IcelandCmdDb.o" "$tempdir/IcelandHfi.o" \
         "$tempdir/CpuPolicyTest" "$tempdir/CpuIdlePolicyTest" "$tempdir/BatteryIdlePolicyTest" \
         "$tempdir/IdleRefreshPolicyTest" "$tempdir/LlccPolicyTest" "$tempdir/WifiWaitPolicyTest" \
         "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
@@ -21,6 +21,12 @@ for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPo
         "tests/$suite.cpp" -o "$tempdir/$suite"
     "$tempdir/$suite"
 done
+
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -c package/adreno840/IcelandCmdDb.c -o "$tempdir/IcelandCmdDb.o"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -c package/adreno840/IcelandHfi.c -o "$tempdir/IcelandHfi.o"
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
+    tests/HfiTableTest.cpp "$tempdir/IcelandCmdDb.o" "$tempdir/IcelandHfi.o" -o "$tempdir/HfiTableTest"
+"$tempdir/HfiTableTest"
 
 python3 tests/RuntimeStageTest.py
 
