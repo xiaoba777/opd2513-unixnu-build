@@ -199,7 +199,7 @@ Y700 objects. Y700 references the new kit's
 `ArmSmmu4KEncodeContext` and `ArmSmmu4KSyncContextTlb*`, so those objects stay.
 
 Current result: 15 selected core objects + 45 Y700 objects = **60 objects**;
-combined object 870,420 bytes. (The gate rebuilds its filtered-core archive on
+combined object 869,796 bytes. (The gate rebuilds its filtered-core archive on
 each run, so the report records the combined object's per-run SHA-256.) `ld -r`
 is clean: no warnings (including arm64e ABI mismatches), no duplicate strong
 symbols. The combined object has 474 undefined symbols; 455 are defined by the
@@ -306,8 +306,6 @@ own command line.
   3040x1904@165 panel; these values need OPD underrun validation or scaling.
   The GPU heat input (`gHeatMilliC` from the BaldurCpu equivalent) is not wired,
   so `baldur-gpu-top` stays off in the first profile.
-- The retained `TurnipMetalDisplayProvider` token-pool race from the earlier
-  review is still open.
 - The GPU boot-argument profile in `../opd/y700/BOOT_ARGS.md` is validated by
   the compile gate but is not applied to a 4K image or `boot_a` yet. The final
   image builder must add it and remove the old C2 GPU arguments.

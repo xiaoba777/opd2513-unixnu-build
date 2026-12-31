@@ -124,13 +124,19 @@ checks compile with the existing display build recipe.
 The provider wraps `GpuStarted()` and the core snapshot API. Snapshot returns
 Complete for a surface with no pending write; a pending surface stores its
 retained `GpuSurfaceWait` in a fixed 16-slot lock-free token table and returns
-Pending. Poll checks only that captured wait, and release frees the token. A
-full token table or contended device lock returns Busy, an unregistered surface
-Unknown; the display's latch policy holds the frame for any non-Busy failure
-until the request changes or is cancelled.
+Pending. Poll checks only that captured wait, and release frees the token.
+Each slot keeps its generation, state and pin count in one 64-bit atomic word.
+Validation and pinning are a single compare-and-swap; release marks the slot
+pending and the last pin claims cleanup through that same word, so a delayed
+poll or cleanup cannot match a later generation (token ABA). A full token
+table or contended device lock returns Busy, an unregistered surface Unknown;
+the display's latch policy holds the frame for any non-Busy failure until the
+request changes or is cancelled.
 
 Host tests: `tests/kernel/display-provider.cpp` drives the real provider over
-the fake GPU; `package/turnipmetal/tests/run-kernel-host.sh` builds and runs it.
+the fake GPU, including concurrent poll/release recycling that must never
+report Complete for the still-pending write;
+`package/turnipmetal/tests/run-kernel-host.sh` builds and runs it.
 The compile-only archive includes the provider, but no bootable image links it
 yet.
 
