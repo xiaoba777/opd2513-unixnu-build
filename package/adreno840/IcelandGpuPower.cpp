@@ -1589,7 +1589,9 @@ void run10(unsigned mode) {
     native_adreno_pool_mib = pool;
     if (!cpPrepare()) return;
     m.ran = 1;
-    unsigned apertureArg = 1;
+    // Opt-in only: the first B1 boot with the CP in-ring TTBR0 switch + 2-ring preemption reached the desktop
+    // with fences retiring but a black panel and a hang at ~90 s. Y700 never sends CP_SMMU_TABLE_UPDATE on A8xx.
+    unsigned apertureArg = 0;
     PE_parse_boot_argn("iceland-gpu-aperture", &apertureArg, sizeof apertureArg);
     if (apertureArg != 0) {
         const ScmRes ap = scmCall(kScmCpSmmuAperture, 4u, 0xffff0000u | kGpuBank,
@@ -1686,7 +1688,7 @@ void run10(unsigned mode) {
     m.submit = vm ? gSubmit.attach(vm, &gRing) : kIOReturnNotReady;
     if (m.submit) return;
     {
-        unsigned ringsArg = 2, preemptMode = 2;
+        unsigned ringsArg = 1, preemptMode = 2;
         PE_parse_boot_argn("iceland-gpu-rings", &ringsArg, sizeof ringsArg);
         PE_parse_boot_argn("iceland-gpu-preempt-mode", &preemptMode, sizeof preemptMode);
         if (preemptMode < 1 || preemptMode > 2) preemptMode = 2;
