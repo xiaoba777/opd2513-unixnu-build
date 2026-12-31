@@ -8,7 +8,8 @@ cleanup_policy_tests() {
         "$tempdir/CpuPolicyTest" "$tempdir/CpuIdlePolicyTest" "$tempdir/BatteryIdlePolicyTest" \
         "$tempdir/IdleRefreshPolicyTest" "$tempdir/LlccPolicyTest" "$tempdir/WifiWaitPolicyTest" \
         "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
-        "$tempdir/OskPolicyTest" "$tempdir/PadMonitor" "$tempdir/PadFpsHud"
+        "$tempdir/OskPolicyTest" "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test"
+    rm -rf "$tempdir/stubs"
     rmdir "$tempdir"
 }
 trap cleanup_policy_tests EXIT
@@ -27,6 +28,27 @@ done
 "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
     tests/HfiTableTest.cpp "$tempdir/IcelandCmdDb.o" "$tempdir/IcelandHfi.o" -o "$tempdir/HfiTableTest"
 "$tempdir/HfiTableTest"
+
+ADRENO740_DIR="${UNIXNU_DIR:-/Users/xiao/Documents/unixnu-opd2513/UniXNUBuild/checkouts/UniXNU}/drivers/Adreno740"
+if [[ -f "$ADRENO740_DIR/NativeAdrenoPreempt.h" ]]; then
+    mkdir -p "$tempdir/stubs/IOKit"
+    cat > "$tempdir/stubs/IOKit/IOTypes.h" <<'STUB'
+#pragma once
+#include <stdint.h>
+using IOReturn = int32_t;
+enum { kIOReturnSuccess = 0, kIOReturnIOError = -1, kIOReturnBadArgument = -2, kIOReturnBusy = -3, kIOReturnNotReady = -4 };
+STUB
+    cat > "$tempdir/stubs/IOKit/IOLib.h" <<'STUB'
+#pragma once
+STUB
+    "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
+        -I"$tempdir/stubs" \
+        -I"$ADRENO740_DIR" \
+        package/adreno840/NativeAdrenoPreempt.cpp tests/PreemptA840Test.cpp -o "$tempdir/PreemptA840Test"
+    "$tempdir/PreemptA840Test"
+else
+    echo "SKIP PreemptA840Test (missing $ADRENO740_DIR/NativeAdrenoPreempt.h)"
+fi
 
 python3 tests/RuntimeStageTest.py
 

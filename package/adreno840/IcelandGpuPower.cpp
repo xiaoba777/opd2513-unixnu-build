@@ -149,12 +149,12 @@ void delayUs(void *, unsigned us) { IODelay(us); }
 void barrier(void *) { __asm__ volatile("dsb sy" ::: "memory"); }
 
 struct ScmRes { int64_t a0; uint64_t a1; unsigned resumes; };
-ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1 = 0, uint64_t p2 = 0) {
+ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1 = 0, uint64_t p2 = 0, uint64_t p3 = 0) {
     uint64_t first = fn, a6 = 0;
     unsigned resume = 0, busy = 0;
     while (resume < 10000) {
         register uint64_t x0 asm("x0") = first, x1 asm("x1") = arginfo, x2 asm("x2") = p0, x3 asm("x3") = p1;
-        register uint64_t x4 asm("x4") = p2, x5 asm("x5") = 0, x6 asm("x6") = a6, x7 asm("x7") = 0;
+        register uint64_t x4 asm("x4") = p2, x5 asm("x5") = p3, x6 asm("x6") = a6, x7 asm("x7") = 0;
         asm volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
                      :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
         if (x0 == 1) { first = 1; a6 = x6; ++resume; continue; }
@@ -164,6 +164,7 @@ ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1 = 0, uint
     return {-1000, 0, resume};
 }
 constexpr uint64_t kScmGpuInitRegs = 0x42000000u | (0x28u << 8) | 0x01u;
+constexpr uint64_t kScmCpSmmuAperture = 0x42000000u | (0x0cu << 8) | 0x1bu;
 constexpr uint64_t kGpuInitRegsArg = (1u << 0) | (1u << 3);
 
 constexpr unsigned kGmuBank = 1, kGmuAsid = 1, kGmuSlot = 2, kGmuSid = 5;
@@ -265,6 +266,7 @@ Window gSmmu = {IG_SMMU_BASE, kSmmuWindow, nullptr, 0};
 uint8_t *gCmdDbBuf = nullptr;
 AdrenoHfi gHfi;
 NativeAdrenoRing gRing;
+NativeAdrenoRing gRing1;
 NativeAdrenoCpInit gCpInit;
 NativeAdrenoIrq gIrq;
 NativeAdrenoTimer gTimer;
@@ -697,13 +699,15 @@ bool cpPrepare() {
     m.buf_status = NativeAdrenoGpuContextBuffers(m.buf);
     if (m.buf_status) return false;
     static Window views[GpuBufferCount];
-    // Map SQE(0), Ring0(1), Memptrs0(2), Pwrup(3), Scratch(4), and AQE(11) write-combined for CPU access.
-    static const unsigned wanted[6] = {0, 1, 2, 3, 4, 11};
+    // Map SQE(0), Ring0(1), Memptrs0(2), Pwrup(3), Scratch(4), SmmuInfo0/1(7,8), Ring1(9), Memptrs1(10),
+    // and AQE(11) in full, plus page 0 only of the 19.7 MiB PreemptRecord0/1(5,6) (already zeroed by allocate).
+    static const unsigned wanted[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
     for (unsigned idx : wanted) {
-        views[idx] = {m.buf[idx].physical, m.buf[idx].bytes, nullptr, 0};
+        const uint64_t mapBytes = (idx == 5u || idx == 6u) ? GpuPageBytes : m.buf[idx].bytes;
+        views[idx] = {m.buf[idx].physical, mapBytes, nullptr, 0};
         if (!mapOne(views[idx], kIOMapWriteCombineCache)) return false;
         gGpuCpu[idx] = reinterpret_cast<volatile uint32_t *>(views[idx].va);
-        for (size_t k = 0; k < m.buf[idx].bytes / 4; ++k) gGpuCpu[idx][k] = 0;
+        for (size_t k = 0; k < mapBytes / 4; ++k) gGpuCpu[idx][k] = 0;
         ++m.views;
     }
     native_adreno_fence_phys = m.buf[2].physical;
@@ -833,6 +837,9 @@ int ringIdle(void *) {
         IODelay(20);
     }
     return 0;
+}
+int preemptGmuWrite(void *, uint32_t dword_offset, uint32_t value) {
+    return gwr(nullptr, IGM_WIN_GMU, IGM_GMU(dword_offset), value);
 }
 const NativeAdrenoRingIo gRingIo{nullptr, ringWrite, ringRead, ringBarrier, nullptr, nullptr};
 const NativeAdrenoRingCache gRingCache{nullptr, ringPublish, ringAcquire};
@@ -1042,6 +1049,7 @@ static uint32_t gpuDcvsLevelFor(uint64_t hz, uint32_t top) {
 }
 extern "C" void iceland_gpu_activity_notify(uint32_t busyPct) __attribute__((weak_import));
 extern "C" void iceland_cpu_telemetry(uint32_t out[8]) __attribute__((weak_import));
+extern "C" void iceland_gpu_preempt_telemetry(uint32_t *tm, uint32_t *done, uint32_t *trig) __attribute__((weak_import));
 extern "C" int32_t iceland_soc_max_temp_deci(void) __attribute__((weak_import));
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern "C" volatile uint32_t iceland_pm_lpm __attribute__((weak_import));
@@ -1200,11 +1208,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         absolutetime_to_nanoseconds(t, &nowNs);
         if (!ns) continue;
         const uint64_t busyTicksDelta = (busy >= lastBusy && lastBusy) ? (busy - lastBusy) : 0ull;
-        if (busyTicksDelta >= 19200ull && cpCycles >= lastCp && lastCp) {
-            const uint64_t realMhz = ((cpCycles - lastCp) * 192ull) / (busyTicksDelta * 10ull);
-            if (realMhz >= 50ull && realMhz <= 2500ull)
-                __atomic_store_n(&gGpuRealMHz, static_cast<uint32_t>(realMhz), __ATOMIC_RELEASE);
-        }
+        const uint64_t prevCp = lastCp;
         const uint64_t busyDelta = busyTicksDelta * 625 / 12;
         const uint64_t busyNs = busyDelta < ns ? busyDelta : ns;
         lastBusy = busy;
@@ -1228,6 +1232,13 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const bool active = (busyNs * 100ull >= ns * 2ull) || pending;
         const uint32_t busyPct = static_cast<uint32_t>((busyNs * 100ull) / ns);
         const uint32_t busyPermille = static_cast<uint32_t>((busyNs * 1000ull) / ns);
+        if (busyPermille >= 800u && busyTicksDelta >= 19200ull && cpCycles >= prevCp && prevCp) {
+            const uint64_t realMhz = ((cpCycles - prevCp) * 192ull) / (busyTicksDelta * 10ull);
+            if (realMhz >= 50ull && realMhz <= 2500ull)
+                __atomic_store_n(&gGpuRealMHz, static_cast<uint32_t>(realMhz), __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&gGpuRealMHz, 0u, __ATOMIC_RELEASE);
+        }
         const bool uiBurstActive = (t < uiBurstUntil);
         const uint32_t perfMode = gpuEffectiveMode();
         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
@@ -1449,9 +1460,11 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 lastLogT = t;
                 const uint32_t curBw = __atomic_load_n(&gGpuLiveBwLvl, __ATOMIC_ACQUIRE);
                 const uint32_t realMhz = __atomic_load_n(&gGpuRealMHz, __ATOMIC_ACQUIRE);
-                IOLog("[iceland-gpu] live %uHz L%u(%uMHz) real=%uMHz bw=%u busy=%u%% cap=L%u(%uMHz) reason=%u thermal=%us g=%d.%dC c=%d.%dC b=%d.%dC\n",
+                uint32_t tm = 0, swDone = 0, swTrig = 0;
+                if (&iceland_gpu_preempt_telemetry) iceland_gpu_preempt_telemetry(&tm, &swDone, &swTrig);
+                IOLog("[iceland-gpu] live %uHz L%u(%uMHz) real=%uMHz bw=%u busy=%u%% cap=L%u(%uMHz) reason=%u thermal=%us tm=%u sw=%u/%u g=%d.%dC c=%d.%dC b=%d.%dC\n",
                       hz, cur, ihf_gpu_levels[cur].khz / 1000, realMhz, curBw, smoothBusy,
-                      top, ihf_gpu_levels[top].khz / 1000, reason, seconds,
+                      top, ihf_gpu_levels[top].khz / 1000, reason, seconds, tm, swDone, swTrig,
                       lastGpuT / 10, (lastGpuT < 0 ? -lastGpuT : lastGpuT) % 10,
                       lastSocT / 10, (lastSocT < 0 ? -lastSocT : lastSocT) % 10,
                       lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10);
@@ -1576,6 +1589,16 @@ void run10(unsigned mode) {
     native_adreno_pool_mib = pool;
     if (!cpPrepare()) return;
     m.ran = 1;
+    unsigned apertureArg = 1;
+    PE_parse_boot_argn("iceland-gpu-aperture", &apertureArg, sizeof apertureArg);
+    if (apertureArg != 0) {
+        const ScmRes ap = scmCall(kScmCpSmmuAperture, 4u, 0xffff0000u | kGpuBank,
+                                  0xffffffffu, 0xffffffffu, 0xffffffffu);
+        const int64_t apRc = scmResult(ap);
+        native_adreno_cp_aperture[0] = 1u;
+        native_adreno_cp_aperture[1] = uint32_t(apRc);
+        IOLog("iceland-gpu: CP_SMMU_APERTURE cb=%u rc=%lld\n", kGpuBank, (long long)apRc);
+    }
     const Mode8 &p = gM8;
 
     m.ring_attach = gRing.attach(&gRingIo, &gRingCache, const_cast<uint32_t *>(gGpuCpu[1]), p.buf[1].bytes, p.buf[1].iova,
@@ -1662,6 +1685,38 @@ void run10(unsigned mode) {
 
     m.submit = vm ? gSubmit.attach(vm, &gRing) : kIOReturnNotReady;
     if (m.submit) return;
+    {
+        unsigned ringsArg = 2, preemptMode = 2;
+        PE_parse_boot_argn("iceland-gpu-rings", &ringsArg, sizeof ringsArg);
+        PE_parse_boot_argn("iceland-gpu-preempt-mode", &preemptMode, sizeof preemptMode);
+        if (preemptMode < 1 || preemptMode > 2) preemptMode = 2;
+        if (ringsArg >= 2 && native_adreno_cp_aperture[0] && !native_adreno_cp_aperture[1] &&
+            gGpuCpu[5] && gGpuCpu[6] && gGpuCpu[7] && gGpuCpu[8] && gGpuCpu[9] && gGpuCpu[10]) {
+            IOReturn ps = gRing1.attachSecondary(&gRingIo, &gRingCache,
+                                                 const_cast<uint32_t *>(gGpuCpu[9]), p.buf[9].bytes, p.buf[9].iova,
+                                                 const_cast<uint32_t *>(gGpuCpu[10]), p.buf[10].bytes, p.buf[10].iova);
+            if (!ps) ps = gRing.setPreempt(p.buf[5].iova, p.buf[7].iova, p.buf[2].iova + 8);
+            if (!ps) ps = gRing1.setPreempt(p.buf[6].iova, p.buf[8].iova, p.buf[10].iova + 8);
+            if (!ps) {
+                NativeAdrenoSubmit::PreemptSetup setup{};
+                setup.io = {nullptr, ringWrite, ringRead, ringBarrier, nullptr, preemptGmuWrite};
+                setup.pages.record[0] = p.buf[5].iova;
+                setup.pages.record[1] = p.buf[6].iova;
+                setup.pages.smmu_info[0] = p.buf[7].iova;
+                setup.pages.smmu_info[1] = p.buf[8].iova;
+                setup.pages.record_cpu[0] = const_cast<uint8_t *>(reinterpret_cast<volatile uint8_t *>(gGpuCpu[5]));
+                setup.pages.record_cpu[1] = const_cast<uint8_t *>(reinterpret_cast<volatile uint8_t *>(gGpuCpu[6]));
+                setup.pages.smmu_cpu[0] = const_cast<uint8_t *>(reinterpret_cast<volatile uint8_t *>(gGpuCpu[7]));
+                setup.pages.smmu_cpu[1] = const_cast<uint8_t *>(reinterpret_cast<volatile uint8_t *>(gGpuCpu[8]));
+                setup.now = ringNow;
+                setup.clock = nullptr;
+                setup.mode = preemptMode;
+                ps = gSubmit.setPreemption(&gRing, &gRing1, setup, true);
+            }
+            IOLog("iceland-gpu: 2-ring preemption st=0x%x mode=%u rec=%uKiB\n",
+                  unsigned(ps), preemptMode, unsigned(GpuPreemptRecordBytes / 1024u));
+        }
+    }
     m.step = 7;
 
     // Populate live A840 device info (slice-encoded chip_id + 48-bit client VA window).
@@ -1675,6 +1730,8 @@ void run10(unsigned mode) {
         : 0x60000000ull;
 
     m.publish = native_adreno_publish(vm, &gSubmit, &gRing, &gClock, &gTimer, &gDeviceInfo, m.input_bits, m.output_bits);
+    IOLog("iceland-gpu: tableMode=%u cpCheck=0x%x preempt=%u\n",
+          native_adreno_cp_aperture[3], native_adreno_cp_aperture[2], gSubmit.preemption() ? 1u : 0u);
     IOService *service = m.publish ? nullptr : native_adreno_published_service();
     if (!service) return;
     m.step = 8;
@@ -1763,6 +1820,13 @@ void publishMetal() {
 
 // Store the terminal result outside the accelerator so a missing service
 // is diagnosable even after the early kernel log has rolled over.
+extern "C" void iceland_gpu_preempt_telemetry(uint32_t *tm, uint32_t *done, uint32_t *trig) {
+    const NativeAdrenoPreemptStats ps = gSubmit.preemptStats();
+    if (tm) *tm = native_adreno_cp_aperture[3];
+    if (done) *done = ps.completed;
+    if (trig) *trig = ps.triggers;
+}
+
 void recordMetalBoot(uint64_t start) {
     uint64_t elapsedNs = 0;
     absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsedNs);

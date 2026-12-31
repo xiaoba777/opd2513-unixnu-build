@@ -63,12 +63,13 @@ volatile uint32_t iceland_perf_mode = 1, iceland_thermal_unlock = 0, iceland_pm_
 uint32_t iceland_dpu_dfps_hz() { return 120; }
 void iceland_gpu_activity_notify(uint32_t) {}
 void iceland_cpu_telemetry(uint32_t out[8]) { out[2] = 20; }
+void iceland_gpu_preempt_telemetry(uint32_t *tm, uint32_t *done, uint32_t *trig) { if (tm) *tm = 0; if (done) *done = 0; if (trig) *trig = 0; }
 int32_t iceland_battery_temp_deci() { return 350; }
 int32_t iceland_soc_max_temp_deci() { return 600; }
 
 void thread_block(int) {
     static int drop = -1, lowest = -1, rise = -1;
-    static uint32_t minBwSeen = 99;
+    static uint32_t minBwSeen = 99, maxLowLoadRealMhz = 0;
     const unsigned ms = unsigned((nowNs - NSEC_PER_SEC) / NSEC_PER_MSEC);
     unsigned demand = 95;
     assert(ms <= 2600 && stepNs && stepNs <= 16 * NSEC_PER_MSEC);
@@ -89,6 +90,10 @@ void thread_block(int) {
         if (gGpuLiveMHz != 1000 && drop < 0) drop = elapsed;
         if (gGpuLiveMHz == 160 && lowest < 0) lowest = elapsed;
         if (lastVoteBw < minBwSeen) minBwSeen = lastVoteBw;
+        if (elapsed >= 100 && (!std::strcmp(scenario, "idle") || !std::strcmp(scenario, "sparse") || !std::strcmp(scenario, "light"))) {
+            const uint32_t sampleMhz = iceland_gpu_real_mhz();
+            if (sampleMhz > maxLowLoadRealMhz) maxLowLoadRealMhz = sampleMhz;
+        }
     } else if (ms >= 2000) {
         static const unsigned restart = ms;
         if (gGpuLiveMHz == 1000 && rise < 0) rise = int(ms - restart);
@@ -104,6 +109,9 @@ void thread_block(int) {
                 assert(drop >= 0 && drop <= (sparseBurst ? 250 : 160));
                 assert(lowest >= 0 && lowest <= (idle ? 200 : (sparseBurst ? 1400 : (sparse ? 1300 : 650))));
                 assert(minBwSeen == 2u);
+            }
+            if (idle || sparse || !std::strcmp(scenario, "light")) {
+                assert(maxLowLoadRealMhz == 0u);
             }
             if (heavy) {
                 assert(maxBwSeen == 11u);

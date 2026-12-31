@@ -9,14 +9,14 @@
 enum : uint64_t {
     GpuSqeIova=0x100000, GpuAqeIova=0x140000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000,
     GpuPwrupIova=0x301000, GpuScratchIova=0x302000,
-    GpuPreemptRecordIova=0x10000000, GpuPreemptRecord1Iova=0x10000000+0x418000,
+    GpuPreemptRecordIova=0x10000000, GpuPreemptRecord1Iova=0x10000000+0x1400000,
     GpuPreemptSmmuIova=0x20000000, GpuPreemptSmmu1Iova=0x20001000,
     GpuRing1Iova=0x30000000, GpuMemptrs1Iova=0x30008000,
     GpuClientVaStart=0x100000000
 };
 enum : size_t {
     GpuSqeBytes=0x20000, GpuAqeBytes=0x8000, GpuRingBytes=0x8000, GpuPageBytes=0x1000,
-    GpuPreemptRecordBytes=4192*1024,
+    GpuPreemptRecordBytes=19708*1024,
     GpuBufferCount=12
 };
 struct NativeAdrenoGpuBuffer {uint64_t physical,bytes,iova;};

@@ -317,7 +317,7 @@ def main():
         adreno_dir / 'NativeAdrenoSmmuMemory.cpp',
         adreno_dir / 'NativeAdrenoVm.cpp',
         adreno_dir / 'NativeAdrenoSubmit.cpp',
-        adreno_dir / 'NativeAdrenoPreempt.cpp',
+        a840_dir / 'NativeAdrenoPreempt.cpp',
         adreno_dir / 'NativeAdrenoUserClient.cpp',
         adreno_dir / 'NativeAdrenoPublish.cpp',
         a840_dir / 'NativeAdrenoGpuContext.cpp',

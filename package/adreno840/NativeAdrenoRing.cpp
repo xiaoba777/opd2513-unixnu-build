@@ -40,6 +40,7 @@ enum : uint32_t {
     RingLrzFlushInvalidate = 0x26,
     RingCacheInvalidate = 0x31,
     RingPerfctrSramInit = 0x0449,       /* A8XX RBBM_PERFCTR_SRAM_INIT_CMD */
+    RingSlicePerfctrSramInit = 0x05e8,  /* A8XX RBBM_SLICE_PERFCTR_SRAM_INIT_CMD */
     RingPerfctrSramInitStatus = 0x019f, /* A8XX RBBM_PERFCTR_SRAM_INIT_STATUS */
     RingWaitRegMem = 0x3c,
     RingWaitWriteEq = 3,
@@ -65,6 +66,9 @@ enum : uint32_t {
     RingPseudoNonPrivSave = 3,
     RingPseudoCounter = 4,
     RingPseudoWords = 17,
+    RingMarkerIb1ListStart = 0x0000000du,
+    RingMarkerIb1ListEnd = 0x0000000eu,
+    RingMarkerWords = 2,
     RingContextSwitchYield = 0x6b,
     RingYieldWords = 5,
     RingBvFenceOffset = 12
@@ -180,10 +184,10 @@ static size_t stamp(uint32_t *words,size_t at,uint64_t fence_iova,uint32_t seqno
 IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32_t *end,uint32_t number)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-    uint32_t words[RingPrologueWords+RingResetWords+RingTableWords+RingTableSnapshotWords+RingStampWords+RingPseudoWords]={0};
+    uint32_t words[RingPrologueWords+RingResetWords+RingTableWords+RingTableSnapshotWords+RingStampWords+RingPseudoWords+RingMarkerWords]={0};
     const uint32_t br=RingSyncThreads|RingThreadBr,syncBoth=RingSyncThreads|RingThreadBoth,both=RingThreadBoth,marker=0x101;
     if(table && !reset)return poison();
-    const uint32_t count=RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+(stamps_?RingStampWords:0)+(preempt_?RingPseudoWords:0);
+    const uint32_t count=RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+(stamps_?RingStampWords:0)+(preempt_?RingPseudoWords+RingMarkerWords:0);
     size_t n=packet(words,0,RingThreadControl,&br,1);
     if(reset) {
         const uint64_t at4=fence_iova_+4;
@@ -226,6 +230,10 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
     }
     if(n)n=packet(words,n,RingThreadControl,&both,1);
     if(n)n=packet(words,n,RingSetMarker,&marker,1);
+    if(n && preempt_) {
+        const uint32_t ibStart=RingMarkerIb1ListStart;
+        n=packet(words,n,RingSetMarker,&ibStart,1);
+    }
     if(n!=count)return poison();
     for(uint32_t i=0;i<count;++i)ring_[(at+i)&mask]=words[i];
     *end=(at+count)&mask;return kIOReturnSuccess;
@@ -250,17 +258,23 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
 IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end,bool yield)
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-    uint32_t words[RingFramedFenceWords+RingStampWords+RingYieldWords]={0};
-    const uint32_t total=RingFramedFenceWords+(stamps_?RingStampWords:0)+(yield?RingYieldWords:0);
-    if(AdrenoPM4Type4(RingScratch,1,&words[0])!=AdrenoPM4Success)return poison();
-    words[1]=seqno;
+    uint32_t words[RingMarkerWords+RingFramedFenceWords+RingStampWords+RingYieldWords]={0};
+    const uint32_t total=RingFramedFenceWords+(stamps_?RingStampWords:0)+(yield?RingMarkerWords+RingYieldWords:0);
+    size_t n=0;
+    if(yield) {
+        const uint32_t ibEnd=RingMarkerIb1ListEnd;
+        n=packet(words,n,RingSetMarker,&ibEnd,1);
+        if(!n)return poison();
+    }
+    if(AdrenoPM4Type4(RingScratch,1,&words[n])!=AdrenoPM4Success)return poison();
+    words[n+1]=seqno;
     const uint64_t at4=fence_iova_+4,bv=fence_iova_+RingBvFenceOffset;
     const uint32_t br=RingThreadBr,bvThread=RingThreadBv,both=RingThreadBoth,depth=RingCcuInvalidateDepth,
         color=RingCcuInvalidateColor,marker=0x100;
     const uint32_t bvWrite[4]={RingFenceEvent|RingFenceEnable,(uint32_t)bv,(uint32_t)(bv>>32),seqno};
     const uint32_t bvWait[4]={0,(uint32_t)bv,(uint32_t)(bv>>32),seqno};
     const uint32_t fence[4]={RingFenceEvent|RingFenceEnable|RingFenceIrq,(uint32_t)at4,(uint32_t)(at4>>32),seqno};
-    size_t n=packet(words,2,RingThreadControl,&br,1);
+    n=packet(words,n+2,RingThreadControl,&br,1);
     if(n && stamps_)n=stamp(words,n,fence_iova_,seqno,true);
     if(n)n=packet(words,n,RingFenceOpcode,&depth,1);
     if(n)n=packet(words,n,RingFenceOpcode,&color,1);
@@ -328,11 +342,21 @@ IOReturn NativeAdrenoRing::setPreempt(uint64_t record,uint64_t smmu_info,uint64_
 }
 void NativeAdrenoRing::initPreemptPage()
 {
+    /* A840 gen8_preemption_prepare_postamble(): reset global & slice perfctrs, then poll status == 1 (11 words). */
     uint32_t words[RingPostambleWords]={};
-    const uint32_t init[3]={RingPerfctrSramInit,0,1};
+    if(AdrenoPM4Type4(RingPerfctrSramInit,1,&words[0])!=AdrenoPM4Success ||
+       AdrenoPM4Type4(RingSlicePerfctrSramInit,1,&words[2])!=AdrenoPM4Success) {
+        for(size_t i=0;i<RingPostambleWords;++i)fence_[RingPostambleOffset/4+i]=0;
+        return;
+    }
+    words[1]=1;
+    words[3]=1;
     const uint32_t wait[6]={RingWaitWriteEq,RingPerfctrSramInitStatus,0,1,1,0};
-    size_t n=packet(words,0,RingRegRmw,init,3);
-    n=packet(words,n,RingWaitRegMem,wait,6);
+    const size_t n=packet(words,4,RingWaitRegMem,wait,6);
+    if(n!=RingPostambleWords) {
+        for(size_t i=0;i<RingPostambleWords;++i)fence_[RingPostambleOffset/4+i]=0;
+        return;
+    }
     for(size_t i=0;i<n;++i)fence_[RingPostambleOffset/4+i]=words[i];
 }
 IOReturn NativeAdrenoRing::resetExecutedTable(uint64_t ttbr0)
@@ -574,7 +598,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
     const bool reset=framed && reset_pending_,table=reset && table_pending_;
     const uint32_t extra=framed?RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+RingFramedFenceWords+
-        (stamps_?2*RingStampWords:0)+(preempt_?RingPseudoWords+RingYieldWords:0):RingFenceWords;
+        (stamps_?2*RingStampWords:0)+(preempt_?RingPseudoWords+RingYieldWords+2*RingMarkerWords:0):RingFenceWords;
     if(word_count>size_words-extra-8)return kIOReturnNoResources;
     uint32_t rptr=0;IOReturn status=readRptr(&rptr);
     if(status)return status;
