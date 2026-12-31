@@ -6,6 +6,7 @@ on:
     paths:
       - 'package/adreno840/**'
       - 'package/dp/NativeLegacyDisplay.cpp'
+      - 'package/turnipmetal/**'
       - 'package/power/**'
       - 'tools/PadMonitor/**'
       - 'tools/PadFpsHud/**'
@@ -18,6 +19,7 @@ on:
       - 'tools/PadAudio/PadAudioConfig.h'
       - 'tests/*PolicyTest.cpp'
       - 'tests/DcvsLoopTest.cpp'
+      - 'tests/TurnipMetalDisplayTest.cpp'
       - 'tests/RuntimeStageTest.py'
       - 'scripts/build-opd2513-runtime.py'
       - 'scripts/test-gpu-policy.sh'
