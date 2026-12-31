@@ -30,7 +30,7 @@ Local OPD C2 changes (not upstream):
   opd/A840GpuRing.cpp, tests/kernel/a840-adapter.cpp,
   tests/kernel/a840-scheduler.cpp, tests/kernel/a840-hangcheck.cpp,
   tests/kernel/a840-recover.cpp, tests/kernel/a840-space.cpp,
-  tests/kernel/a840-ring.cpp,
+  tests/kernel/a840-ring.cpp, tests/kernel/a840-device.cpp,
   package/turnipmetal/TurnipMetalDisplay.h,
   tests/TurnipMetalDisplayTest.cpp and README.md are OPD additions, not
   upstream files.

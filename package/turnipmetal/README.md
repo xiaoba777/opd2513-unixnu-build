@@ -153,6 +153,18 @@ The host gate `tests/kernel/a840-ring.cpp` drives the encoder, the bridge over
 a fake NativeAdrenoRing and the real `A840GpuRings` adapter. No OPD ring is
 instantiated yet, and no XNU link, image or device is involved.
 
+## Slice 3e-3: whole-board fixture under the real GpuDevice (host-only)
+
+`tests/kernel/a840-device.cpp` prepares the 39-bit `GpuSpace`, attaches the A840
+walker and starts the real `GpuDevice` with the A840 adapter's rings, power and
+device configuration. Through a host client it creates a queue and a `GpuBoNew`
+buffer, submits a one-IB job and then a no-IB probe, and drives completion
+through `GpuDevice::completed()`/`retired()`. It checks the encoded
+`CP_INDIRECT_BUFFER` (the BO's IOVA and dword count), the no-IB `CP_NOP`, the
+context callback, the queue value's publication in the client page and the
+teardown of the connection. The SMMU, power and ring behind the adapter are
+host fakes; no OPD header, MMIO, XNU link or device is involved.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the
