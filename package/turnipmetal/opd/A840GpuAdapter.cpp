@@ -195,9 +195,33 @@ void A840GpuPower::ring_failed(void *self)
     if (power->ops_.ring_failed) power->ops_.ring_failed(power->ops_.context);
 }
 
-A840GpuAdapter::A840GpuAdapter(const A840GpuOps &ops, uint64_t smmuRoot)
-    : rings_(ops.rings), walker_(ops.walker, smmuRoot), power_(ops.power)
+A840GpuAdapter::A840GpuAdapter(const A840GpuOps &ops, uint64_t smmuRoot, const GpuInfo &info)
+    : rings_(ops.rings), walker_(ops.walker, smmuRoot), power_(ops.power), info_(info)
 {
+}
+
+GpuSpaceConfig A840GpuAdapter::spaceConfig()
+{
+    GpuSpaceConfig config{};
+    config.input_bits = kInputBits;
+    config.output_bits = kOutputBits;
+    config.bytes = kApertureBytes;
+    config.pool_start = kPoolStart;
+    config.pool_end = kPoolEnd;
+    return config;
+}
+
+GpuDeviceConfig A840GpuAdapter::deviceConfig(GpuSpace &space, const GpuServices &services)
+{
+    GpuDeviceConfig config{};
+    config.rings = &rings_;
+    config.space = &space;
+    config.power = power_.power();
+    config.services = services;
+    config.info = info_;
+    config.output_bits = kOutputBits;
+    config.render_reserve = kRenderReserveBytes;
+    return config;
 }
 
 } // namespace a840

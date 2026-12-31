@@ -11,6 +11,8 @@ int failures;
 
 #define CHECK(x) do { if (!(x)) { std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
 
+GpuInfo testInfo() { return MakeGpuInfo(uint64_t(12) << 30); }
+
 struct RingFake {
     unsigned submitCalls = 0, completedCalls = 0, lookCalls = 0;
     uint32_t submitContext = 0, submitCount = 999, nextSeq = 10, completed = 0;
@@ -176,7 +178,7 @@ void ringSingle()
     RingFake ring;
     A840GpuOps ops{};
     ops.rings = makeRingOps(ring);
-    a840::A840GpuAdapter adapter(ops, 0x12340000);
+    a840::A840GpuAdapter adapter(ops, 0x12340000, testInfo());
     uint32_t sequence = 0;
     CHECK(adapter.rings().current() == 0);
     CHECK(adapter.rings().submit(2, 7, nullptr, 0, &sequence) == kIOReturnSuccess);
@@ -212,13 +214,28 @@ void ringSingle()
     CHECK(ring.submitCalls == 5 && ring.lookCalls == 1);
 }
 
+void configuration()
+{
+    A840GpuOps ops{};
+    const GpuInfo info = testInfo();
+    A840GpuAdapter adapter(ops, 0x4000, info);
+    CHECK(adapter.info().chip_id == info.chip_id && adapter.info().budget_bytes == info.budget_bytes);
+    CHECK(adapter.info().gmem_base == info.gmem_base && adapter.info().cores == info.cores);
+    const GpuSpaceConfig space = A840GpuAdapter::spaceConfig();
+    CHECK(space.input_bits == 39u && space.output_bits == a840::kOutputBits);
+    CHECK(space.bytes == (uint64_t(1) << 39) && space.bytes == a840::kApertureBytes);
+    CHECK(space.pool_start == 0x20000000ull && space.pool_start == a840::kPoolStart);
+    CHECK(space.pool_end == space.bytes && space.pool_end == a840::kPoolEnd);
+    CHECK(a840::kInputBits == 39u && a840::kApertureBytes == 0x8000000000ull);
+}
+
 void ringCapacity()
 {
     RingFake ring;
     ring.nextSeq = 100;
     A840GpuOps ops{};
     ops.rings = makeRingOps(ring);
-    a840::A840GpuAdapter adapter(ops, 0);
+    a840::A840GpuAdapter adapter(ops, 0, testInfo());
     uint32_t last = 0;
     for (unsigned i = 0; i < A840GpuRings::QueueCapacity; ++i) {
         uint32_t sequence = 0;
@@ -241,7 +258,7 @@ void walker()
     WalkerFake fake;
     A840GpuOps ops{};
     ops.walker = makeWalkerOps(fake);
-    a840::A840GpuAdapter adapter(ops, 0x4000);
+    a840::A840GpuAdapter adapter(ops, 0x4000, testInfo());
     GpuWalker &walker = adapter.walker().walker();
     CHECK(walker.root == 0x4000);
     CHECK(walker.flush(walker.context, 0x1000, 0x3000) == kIOReturnSuccess);
@@ -260,7 +277,7 @@ void power()
     PowerFake fake;
     A840GpuOps ops{};
     ops.power = makePowerOps(fake);
-    a840::A840GpuAdapter adapter(ops, 0);
+    a840::A840GpuAdapter adapter(ops, 0, testInfo());
     GpuPower &power = adapter.power().power();
     gPowerLog = &fake;
     CHECK(power.acquire(power.context) == kIOReturnSuccess);
@@ -280,7 +297,7 @@ void power()
 void unavailable()
 {
     A840GpuOps ops{};
-    a840::A840GpuAdapter adapter(ops, 0x55);
+    a840::A840GpuAdapter adapter(ops, 0x55, testInfo());
     uint32_t sequence = 123;
     CHECK(adapter.rings().submit(0, 0, nullptr, 0, &sequence) == kIOReturnUnsupported && sequence == 0);
     CHECK(adapter.rings().completed(1) == 0 && adapter.rings().current() == 0);
@@ -313,6 +330,7 @@ void unavailable()
 int main()
 {
     info();
+    configuration();
     ringSingle();
     ringCapacity();
     walker();

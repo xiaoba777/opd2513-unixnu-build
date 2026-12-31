@@ -23,6 +23,16 @@ inline constexpr uint32_t kCores = 6u;                    /* Y700 A840 value; co
 inline constexpr unsigned kOutputBits = 36u;              /* OPD boot log "va=48b/36b" */
 inline constexpr uint64_t kRenderReserveBytes = uint64_t(1536) << 20; /* Y700 value until OPD policy is confirmed */
 
+// C2's software address space (chosen default): a 39-bit input space of 512 GiB, with the
+// client pool starting above the GPU's kernel buffers and GMEM window, as Y700's A840 does.
+inline constexpr unsigned kInputBits = 39u;
+inline constexpr uint64_t kApertureBytes = uint64_t(1) << kInputBits;
+inline constexpr uint64_t kPoolStart = 0x20000000ull;
+inline constexpr uint64_t kPoolEnd = kApertureBytes;
+static_assert(kApertureBytes == (uint64_t(1) << 39), "512 GiB input space");
+static_assert(kPoolStart >= kGmemBase + kGmemBytes, "kernel and GMEM windows stay below the client pool");
+static_assert(kPoolStart % GpuPageSize == 0 && kPoolEnd % GpuPageSize == 0, "page-aligned pool");
+
 // OPD's A840 bring-up reads a slice-enable mask and encodes the runtime chip id as
 // 0x44050a01 | (popcount(mask & 0xff) << 4); zero slices fall back to kChipId.
 constexpr uint32_t ChipIdFromSlices(uint32_t sliceMask)

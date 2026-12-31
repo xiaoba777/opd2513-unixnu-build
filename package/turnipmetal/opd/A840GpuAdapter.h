@@ -5,6 +5,7 @@
 // around the core scheduler, and the board must call restart() when the CP/ring is reset. No MMIO is touched.
 #pragma once
 #include "A840GpuInfo.h"
+#include "GpuDevice.h"
 #include "GpuHardware.h"
 
 namespace a840 {
@@ -131,10 +132,11 @@ struct A840GpuOps {
 // GpuSpace. The ops' context pointers must outlive this object.
 class A840GpuAdapter final {
 public:
-    A840GpuAdapter(const A840GpuOps &ops, uint64_t smmuRoot);
+    A840GpuAdapter(const A840GpuOps &ops, uint64_t smmuRoot, const GpuInfo &info);
     A840GpuAdapter(const A840GpuAdapter &) = delete;
     A840GpuAdapter &operator=(const A840GpuAdapter &) = delete;
 
+    const GpuInfo &info() const { return info_; }
     A840GpuRings &rings() { return rings_; }
     const A840GpuRings &rings() const { return rings_; }
     A840GpuWalker &walker() { return walker_; }
@@ -142,10 +144,22 @@ public:
     A840GpuPower &power() { return power_; }
     const A840GpuPower &power() const { return power_; }
 
+    // The C2 software space: 39-bit input, kOutputBits physical, 512 GiB, client pool
+    // [kPoolStart, kPoolEnd). The caller prepares the GpuSpace with this and passes its root
+    // to this adapter.
+    static GpuSpaceConfig spaceConfig();
+    // The GpuSpace must have been prepared with the root this adapter was given and attached
+    // through attachSpace() (or an equivalent walker binding) before GpuDevice starts.
+    IOReturn attachSpace(GpuSpace &space) const { return space.attach(walker_.walker()); }
+    // Assembles TurnipMetal's device configuration from this adapter, the prepared space,
+    // the supplied OPD services and the C2 output/render-reserve defaults.
+    GpuDeviceConfig deviceConfig(GpuSpace &space, const GpuServices &services = {});
+
 private:
     A840GpuRings rings_;
     A840GpuWalker walker_;
     A840GpuPower power_;
+    GpuInfo info_{};
 };
 
 } // namespace a840

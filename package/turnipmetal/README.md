@@ -110,6 +110,22 @@ and its restart safety is peer-controlled. Its host test is
 recovery and `GpuDevice::halt`/`rewind` is still to be built, and no automatic
 tablet reboot is enabled.
 
+## Slice 3e: 39-bit GpuSpace and device configuration (host-only)
+
+`A840GpuInfo.h` fixes the C2 software address space: a 39-bit input aperture of
+512 GiB (`kInputBits`, `kApertureBytes`), with the client pool at
+`[0x20000000, 512 GiB)` and 36 output bits. `A840GpuAdapter::spaceConfig()`
+returns that `GpuSpaceConfig`; `attachSpace()` binds the adapter's walker;
+`deviceConfig()` fills TurnipMetal's `GpuDeviceConfig` with the adapter's rings,
+the supplied space and services, the GPU info, 36 output bits and the 1.5 GiB
+render reserve.
+
+The host gate `tests/kernel/a840-space.cpp` prepares a real `GpuSpace`, checks
+its root page, the pool start, refusal at the space limit, rejection of a walker
+with a different root, its walker attachment and the device configuration. It
+does not start `GpuDevice`, touch hardware or create an image. The OPD backend
+and the 4K XNU link are still to be built.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the

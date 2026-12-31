@@ -28,7 +28,7 @@ Local OPD C2 changes (not upstream):
   opd/A840GpuInfo.h, opd/A840GpuAdapter.h, opd/A840GpuAdapter.cpp,
   opd/A840GpuHangcheck.h, opd/A840GpuRecover.h, tests/kernel/a840-adapter.cpp,
   tests/kernel/a840-scheduler.cpp, tests/kernel/a840-hangcheck.cpp,
-  tests/kernel/a840-recover.cpp,
+  tests/kernel/a840-recover.cpp, tests/kernel/a840-space.cpp,
   package/turnipmetal/TurnipMetalDisplay.h,
   tests/TurnipMetalDisplayTest.cpp and README.md are OPD additions, not
   upstream files.

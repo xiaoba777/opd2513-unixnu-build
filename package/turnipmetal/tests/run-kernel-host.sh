@@ -61,6 +61,10 @@ echo "ok   a840-hangcheck"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-recover.cpp -o "$tempdir/a840-recover"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-recover"
 echo "ok   a840-recover"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-space.cpp "$tempdir/obj/"*.o \
+    "$tempdir/a840.o" -pthread -o "$tempdir/a840-space"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-space"
+echo "ok   a840-space"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
