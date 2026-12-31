@@ -53,6 +53,12 @@ drivers/soc/gpu/Sm8750Gpu/kits/AdrenoPM4/AdrenoPM4.c
 drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.c
 drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750AossQmp.c
 
+# OPD static-link additions.  Y700's native kext left these GPU platform
+# helpers to the Y700 kernel; the first OPD static link needs their symbols:
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Votes.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuMemory.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750SocInfo.c
+
 # Not in the upstream shared list: the Y700 kernel core and ArmSmmu4K C files.
 # OPD compile-only build should take those from package/turnipmetal/kernel/.
 # The OPD-generated board/profile headers and the OPD firmware metadata are

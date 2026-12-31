@@ -4,6 +4,9 @@
 # not defined by the current 4K XNU baseline image.  Each symbol here must be
 # provided by a later XNU/platform port.  A new unresolved symbol that is not
 # listed makes the gate fail; trim this file as dependencies are supplied.
+# A830Votes.cpp, NativeAdrenoGmuMemory.cpp and Sm8750SocInfo.c are now compiled
+# into the static Y700 stack; the three GPU helper symbols and the GPU
+# level-selection functions they use are not expected in this file.
 #
 # Format: <Mach-O symbol> <category>
 #
@@ -20,14 +23,6 @@ _sm8750_cpuidle_latency_release y700-cpuidle
 #
 # OPD ArmCpu has armcpu_spi_attach/count but not the Y700 set_enabled export.
 _armcpu_spi_set_enabled armcpu-spi
-#
-# Y700 GPU platform helpers.  Their source files exist in the Y700 tree
-# (A830Votes.cpp and NativeAdrenoGmuMemory.cpp) but are not in the native
-# kext's own compile closure; Y700's kernel supplies them.  OPD's 4K XNU does
-# not yet define them.
-__ZN9A830Votes6bwWordEhbjj y700-gpu-platform
-__Z27NativeAdrenoGmuPlanRequestsPK22NativeAdrenoGmuRequestmmP19NativeAdrenoGmuPlan y700-gpu-platform
-__ZNK21NativeAdrenoGmuMemory3cpuEyy y700-gpu-platform
 #
 # IOSurface / AppleARMIODevice platform symbols.  The Y700 native kext links
 # com.apple.iokit.IOSurface and IOGraphicsFamily and uses IOSurfaceRoot and

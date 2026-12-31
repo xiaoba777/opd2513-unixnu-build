@@ -31,11 +31,13 @@ The shared-word declarations used by the port are already in
 that OPD's own GCC, SCM and QMP users share the same lock words. The Y700
 `Sm8750Gpu/board` sources are not part of the imported tree.
 
-## Link-gate closure beyond the table
+## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has 24 expected unresolved
-symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Beyond the XNU
-owners in the table, the gate also lists:
+The combined core + Y700 relocatable gate currently has 21 expected unresolved
+symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Eight are missing
+entries in the table above (five owners, two CPU idle latency symbols and the
+ArmCpu export); the other 13 are IOSurface/AppleARMIODevice platform symbols
+not shown in the table.
 
 - `armcpu_spi_set_enabled`: OPD's `drivers/ArmCpu/ArmCpu.cpp` exports
   `armcpu_spi_attach` and `armcpu_spi_count` but not this enable/disable
@@ -44,12 +46,6 @@ owners in the table, the gate also lists:
   `kernel/patches/xnu-12377.121.6/platform/armcpu-spi-counts.patch` for ArmCpu
   SPI diagnostics; the set_enabled export is not in the OPD 4K source. It must
   be added to or ported into OPD's ArmCpu.
-- `A830Votes::bwWord`, `NativeAdrenoGmuPlanRequests` and
-  `NativeAdrenoGmuMemory::cpu`: the corresponding Y700 source files
-  (`A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp`) are in the Y700 reference
-  tree but outside the native BaldurGpu kext's own compile closure; Y700's
-  kernel supplies these symbols. OPD's 4K XNU does not define them. Supplying
-  them from XNU or compiling them into the static Y700 stack is an open choice.
 - 13 IOSurface/AppleARMIODevice symbols: `IOSurfaceRoot` lookups, `IOSurface`
   accessors, `IOSurfaceDeviceCache`, `IOSurfaceSharedEvent` and
   `AppleARMIODevice` constructors/metaclass. The Y700 native kext declares
@@ -65,8 +61,15 @@ owners in the table, the gate also lists:
   `GpuSurfaceCache.cpp` already has a compile-time check for its
   `IOSurfaceDeviceCache` callback discriminator.
 
+The previously expected Y700 GPU helper functions are now supplied by the
+static Y700 stack. `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and
+`Sm8750SocInfo.c` were imported from the Y700 reference tree for the first
+static link; the helper symbols and the GPU level-selection functions are
+compiled into `libY700A840.a`. They are KMD code, not XNU code. Do not also
+port them into XNU unless they are removed from the static stack.
+
 The link gate fails on any undefined symbol not in the allowlist and reports
-stale allowlist entries. The 24 entries are the exact current gap list; the
+stale allowlist entries. The 21 entries are the exact current gap list; the
 gate should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
@@ -115,7 +118,17 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
 - The link gate's first static selection is the 16 core objects left after
   filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu and A840TurnipGpuContext
-  plus the 41 Y700 objects. Keep the new ArmSmmu4KProgram/Context/Paged objects;
-  Y700 references ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.
+  plus the 44 Y700 objects. The Y700 archive includes the imported
+  `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c` helper
+  sources. Keep the new ArmSmmu4KProgram/Context/Paged objects; Y700 references
+  ArmSmmu4KEncodeContext and ArmSmmu4KSyncContextTlb*.
+- The current 4K output is a single `kernel.macho`; the baseline kernel already
+  contains the old AGXAccelerator KMD symbols and there is no separate kext
+  payload. The first Y700 link is in-kernel, so the 13
+  IOSurface/AppleARMIODevice symbols need an in-kernel provider.
+- OPD XNU patches live under `patches/xnu-12377/` and its `series`. The ArmCpu
+  component (`drivers/ArmCpu`, built as `libArmCpu.a`) is a UniXNU driver, not
+  an XNU patch; the Y700 `armcpu_spi_set_enabled` export needs a component
+  update or local driver patch.
 - No XNU source was modified for these gates; the current 4K kernel image is
   read only for unresolved-symbol classification.

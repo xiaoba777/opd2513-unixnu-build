@@ -27,8 +27,8 @@ generated from the OPD live.dts into `opd/y700/A840ProfileOpd.h`, and the OPD
 board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
 `Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
 input and the final XNU link are still pending. The static Y700 A840 source set
-has passed a 4K XNU compile-only gate: 41 source objects (33 C++, 8 C),
-3,499,128 B archive, no compiler warnings. That gate applies the shared C-ABI
+has passed a 4K XNU compile-only gate: 44 source objects (35 C++, 9 C),
+3,594,648 B archive, no compiler warnings. That gate applies the shared C-ABI
 ptrauth annotations and keeps XNU's `-mkernel` for C objects. It is:
 
 ```sh
@@ -40,9 +40,11 @@ It excludes the Y700 native-kext entry/accelerator/display/glue units and does
 not compile the TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
 16 selected core objects (the four retired C2 objects are filtered out) +
-41 Y700 objects = 57 objects, no linker warnings, 479 undefined symbols, 455
-resolved by the current 4K XNU baseline, and 24 allowlisted dependencies
-(0 unexpected). The allowlist is `y700/LINK_UNRESOLVED.txt`; see
+44 Y700 objects = 60 objects, no linker warnings, 476 undefined symbols, 455
+resolved by the current 4K XNU baseline, and 21 allowlisted dependencies
+(0 unexpected). The allowlist dropped from 24 to 21 because `A830Votes.cpp`,
+`NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c` are now imported into the
+static Y700 stack. The allowlist is `y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 
 ```sh

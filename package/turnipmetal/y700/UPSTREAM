@@ -17,6 +17,13 @@ OPD additions outside this directory: package/turnipmetal/opd/y700/baldur/StockF
           which replaces the Y700 generated firmware metadata with OPD firmware lengths and
           SHA-256 values. See README.md and SOURCES.
 
+OPD static-link additions: drivers/soc/gpu/Sm8750Gpu/adreno830/A830Votes.cpp,
+          drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuMemory.cpp and
+          drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750SocInfo.c are Y700
+          files outside the native kext's own compile closure. The first OPD static link
+          needs their symbols (A830Votes::bwWord, NativeAdrenoGmuPlanRequests,
+          NativeAdrenoGmuMemory::cpu, and Sm8750GpuLevelsCommon/Select), so all three
+          are imported from the same Y700 commit.
 
 Local OPD changes in this tree:
 - drivers/soc/gpu/baldur/A840Windows.h: rscc() bounds RSCC accesses with the generated
@@ -33,7 +40,7 @@ d819b4a682d211b1ea28064c827efc4c4bf48b901719870fab90adef767ae8c0  LICENSES/BSD-2
 e5a8645ad94aab24e312dd0c6be2aa54236eb9374480b1b14ea5c61598874fd5  LICENSES/BSD-2-Clause.txt
 b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0  LICENSES/MIT.txt
 f2079eaf6cbf2b20dbd0c7958328ecb849228ed62d95d94c6edad3ebf02ed340  NOTICE
-3fad3c0921259d5ccf41a7e137dcc9acc2ede7bc07a01a542369c035d060b0ed  SOURCES
+1ca6a98bf8b5afcab2754497d64acb98adc3e0965bb1d8fceda74b326bbd3438  SOURCES
 6e26d10fa30167a25a067122ef05903337bfd2993cf55f48ca5fcc8030a6944e  drivers/common/include/AppleARMIODevice.h
 cb275aa93be0ee13d226fc241d85cb4d0af09ddfacf5480c623fd67b08ab3d5c  drivers/common/include/Sm8750Bandwidth.h
 09931d0b859b203e36b2e18db363fc6fe6f1876372fe15ec7196f45d3ce06788  drivers/common/include/Sm8750Observe.h
@@ -63,6 +70,7 @@ fa43e35f54fc73b1647161c44426728bc1019b5f65d2e75a493054901de744aa  drivers/soc/gp
 bc5eef4a6cf9e1b261e18f185836ffe2310c7e3897f4a1d9902c15ba4e3a0616  drivers/soc/gpu/Sm8750Gpu/adreno830/A830Rings.h
 8a5f60089a448adbe25c8db8aace48357ac90fa788c8d150e51df7a3ddfed1c7  drivers/soc/gpu/Sm8750Gpu/adreno830/A830SelfTest.cpp
 8debd6e96d82895818f18cfda22d9132e19096ac558883115d626eb6cd91fad2  drivers/soc/gpu/Sm8750Gpu/adreno830/A830SelfTest.h
+73851da7bd9021217fc5c97405e02bd171accf0bc51bd2328d4284f0f955f075  drivers/soc/gpu/Sm8750Gpu/adreno830/A830Votes.cpp
 eeb4724e36adea9a5553d3b0b11532c0ff9f4886e29b8e9ad7da62fc5975fe02  drivers/soc/gpu/Sm8750Gpu/adreno830/A830Votes.h
 5c5de9238e5a3c19c1e1b8a304cd67cc184a637d02f004eeb7d525bb79c26328  drivers/soc/gpu/Sm8750Gpu/adreno830/A830Zap.cpp
 8e72479e0dfb79c3d70a9a9a44946ac4290670617ffb6c939480e73719a83884  drivers/soc/gpu/Sm8750Gpu/adreno830/A830Zap.h
@@ -73,6 +81,7 @@ a1f6ab6d0997ac137a687391079faeae20064ae4059a24f7f2239e828e36fa3a  drivers/soc/gp
 ca6d66abb8819c92640ccc021f0f4cae15a4ffcffcef7594dfd11a6913b3f9a1  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoFirmware.h
 b6f8f78918fb6b88786d7c50708343b1509eecfa93007b8b9657229085e81359  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuContext.cpp
 6464c5e2bcb32a22f0fd813cc4e5d43ee7b5b8be8fefebc2d977ecdf8efde868  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuContext.h
+41979f6f1ffd483083d8d15234bddc71308ca913a0ff7d8c9184e40762617c3b  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuMemory.cpp
 a46cc3ff85720f48549760d4d6a269f8564a4f16437463581707f14e0f937e49  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuMemory.h
 b2a9de5b0f8b9d07da803d7f4b226bde465c5c64f371b3a4a4ad0d83a06e7a45  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGpuContext.cpp
 86685703d5d18bf18c36b1d405c925afbe741c0014db73fc5a4d18d502987b5f  drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGpuContext.h
@@ -91,6 +100,7 @@ ee624a483a075b8ca44f1dff2efd66acee38c5ccd784192c23614cdb6605db1f  drivers/soc/gp
 dbfd1d619e97ced90d9266915f65c657692fa153741a888467d853a6ec976591  drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750AossQmp.h
 1232abc49789b4b3a604b4c712d5b8a710d1501b04cb66149bd990e72085b9e3  drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.c
 d4d5e5e5613685434baddae86ff2ea2682a0576342a83156d18d0edf0d962a68  drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.h
+90eaebbfeb4edabcd03b47e9c8599f243f8a26396c685765eff252b7818ae68c  drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750SocInfo.c
 7efc338af0d146c75a41c055f09884c4d70a9731247705082179c56683fa3a90  drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750SocInfo.h
 d9fcae37ca31a7eef8575e4681457b84028fab2a98cc7adcb6c7cfdc8e2cfebe  drivers/soc/gpu/Sm8750Gpu/board/Sm8750Gpu.h
 c4b0227859a1e771c5f349524b718b08444f518ef960bfa4b50f6fd4ab30ad2f  drivers/soc/gpu/Sm8750Gpu/kits/AdrenoPM4/AdrenoPM4.c
