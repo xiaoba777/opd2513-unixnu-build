@@ -13,11 +13,12 @@ Two host stages have been exercised:
 - the full host image stage (payload, firmware, runtime addon, boot image and AVB
   wrapper) through UniXNU's `payload`/`firmware`/`bootimg` steps and
   `scripts/pack-opd2513-bootimg.py`. R41 built the first complete
-  TurnipMetal-only host images; a dedicated wrapper for this stage is not in
-  this repository yet.
+  TurnipMetal-only host images; R42 rebuilt the kernel and images with the GPU
+  TSENS telemetry bridge. A dedicated wrapper for this stage is not in this
+  repository yet.
 
 No command here accesses the tablet, uses `adb`/`fastboot`, or writes `boot_a`
-or `/data/adb/macos`. The R41 images are host-only and carry
+or `/data/adb/macos`. The R41 and R42 images are host-only and carry
 `hardware_tested=false`.
 
 ## Prerequisites
@@ -195,7 +196,7 @@ R41 checks:
 - all boot-image metadata records `hardware_tested=false`; no tablet access,
   `adb`/`fastboot`, or `/data/adb/macos` write was performed.
 
-The host suite including `Y700ProfileTest` passes; the latest log is
+The R41 host suite including `Y700ProfileTest` passed; its log is
 `turnipmetal-opd/logs/y700-full-image-host-tests.log` (`PreemptA840Test` remains
 skipped for the missing upstream checkout).
 
@@ -220,6 +221,59 @@ The Y700 GPU arguments (`gpu-metal=2`, `gpu-addon=1`, `gpu-bundle-system=1`,
 `sched_preemption_disable_debug_mode=0`, `window-auto=0`, `-no_slto_panic`,
 `-v` and `serial=3` are retained. `tests/Y700ProfileTest.py` enforces the
 1000-byte limit and these retained flags.
+
+## R42 GPU TSENS telemetry and full host image
+
+R42 rebuilt the 4K kernel from commit `d8b5737` with the Y700 compatibility
+archive's live GPU TSENS bridge, then rebuilt the host images with UniXNU's
+`payload`/`firmware`/`bootimg` steps, the packer and the AVB wrapper. It reused
+the R41 package and the prebuilt 4K runtime base addon/trust; the runtime and
+UEFI firmware were regenerated, so the addon, trust cache and FD hashes differ
+from R41. No command here accessed the tablet, used `adb`/`fastboot`, rebooted
+the device or wrote `boot_a` or `/data/adb/macos`.
+
+- Kernel: 145,899,520 B, SHA-256
+  `1c57eeca1a661f5e60214819cc47b6ff3c10cecdea670a464eef49040724c66d`;
+  `mapping_complete=true`, `missing={}`, 817 retained original branches. The
+  gate again resolved 464/464 with 0 allowlisted; the filtered core + Y700
+  combined object is identical to R40 (`d45900ee...`). The two new TSENS log
+  strings are present in the kernel, and the compat archive's hooks after
+  `iceland_gpu_telemetry` moved by 0x2b4 bytes.
+- `payload.img`: 200 MiB, SHA-256
+  `4cc0733b90ba8c2116d37df0c4d4a65d0d13d6a47387df61d5fd9f06307e0a69`,
+  containing kernel SHA-256 `1c57eeca...`.
+- `boot.img`: 210,608,128 B, SHA-256
+  `44176b78c29a1ca40ea30eefcb9bd8aff52e36f1ceb45671e9c824cbfee5a409`,
+  header version 4. The UEFI FD SHA-256 is `0a924e84...` (R41 was
+  `4f611f14...`); the payload kernel hash is the authoritative XNU identity.
+- `boot-opd2513-embedded.img`: 66,744,320 B, SHA-256
+  `8533fe4cbbba980af9d70a76bf0133845cbd41f359d6e4f479bf2de48d72dae5`,
+  4096-byte pages, internal size field 212,861,152 B.
+- `boot-macos-opd2513-local.img`: 100,663,296 B (96 MiB AVB), SHA-256
+  `b57a9a36af3e7faf6d3524f9378f828adee1603defd712653697b334ae14cee0`,
+  verified by the AVB wrapper.
+- GPU addon: 66 entries / 13,644,624 B, SHA-256
+  `03761f2fc48f39a6d0f117ead2c86ee7b4ac33092a925dc6414b55710f2b6112`;
+  zero NativeMetal entries, five TurnipMetal entries, three ShengAudio entries,
+  one bootshim, six GPU-firmware entries and eleven `apps/` entries. Owner
+  trust: 451,932 B, 8 modules, 18,821 CDHashes, SHA-256
+  `ea4b4bde2015ff8dbf83138c9271f3b910db1b2da1d98834827cf5fbeea692fa`,
+  valid loader format; both TurnipMetal CDHashes and the `adreno-firmware`
+  helper CDHash `4501acfd...` are present.
+- The kernel command line is still 991 bytes; `baldur-gpu-top` and the old C2
+  GPU arguments are absent. All image metadata records `hardware_tested=false`.
+
+The TSENS bridge's behavior and remaining thermal limits are documented in
+`package/turnipmetal/y700/PORTING.md`. `baldur-gpu-top` remains off: the
+private y38 CLX catalog expected by Y700's `baldur_clx.py` was not found in the
+available local or Mac mini checkouts, the command line has no room for the
+argument without removing a retained one, and no device validation has run.
+
+The R42 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r42/`
+and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r42/`;
+kernel-only evidence is under `turnipmetal-opd/artifacts/y700-4k-kernel-r42/`
+and `.../backups/y700-4k-kernel-r42/`. The latest host suite log is
+`turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`.
 
 ## Output and limits
 
@@ -246,10 +300,13 @@ gate, prelink mapping and symbol/patch evidence. The R40 rebuild is preserved
 under `y700-4k-kernel-r40-profile` in the host backups and the local
 `turnipmetal-opd/artifacts/` evidence.
 
-The compatibility archive's 17 old C2/NativeMetal hooks are inactive: OPD
-thermal leveling sees no GPU temperature, and the Y700 GPU heat input
-(`gHeatMilliC`) is still unwired. Do not treat this kernel candidate as a
-finished thermal/power policy. The R41 host images now contain the GPU addon,
+The compatibility archive's 17 retired C2/NativeMetal hooks remain defined.
+Sixteen remain inactive; `iceland_gpu_telemetry` now maps live.dts
+`tsens5@0x0c22e000` and reports the hottest valid GPU sensor as deci-C to OPD
+thermal leveling and the battery probe, and feeds the Y700 idle top's
+`baldur_gpu_heat` input at up to 1 Hz. The top remains off because the private
+y38 CLX limits are not verified and no device validation has run. The R42 host
+images now contain the R42 kernel, the regenerated TurnipMetal-only addon,
 payload and boot images, but no device validation has run and the image
 metadata records `hardware_tested=false`. Any device validation requires
 explicit user approval first. See `package/turnipmetal/y700/PORTING.md` for the

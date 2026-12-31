@@ -1,9 +1,9 @@
 # Y700 A840 stack to OPD 4K XNU: port plan
 
-Status 2026-12-31 (R41). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
-plus the OPD surface-wait additions in `package/turnipmetal/kernel/`. The R40 4K
-Y700 kernel and R41 full host boot images are built and prelinked; no device
-validation has run.
+Status 2027-01-01 (R42). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
+plus the OPD surface-wait additions in `package/turnipmetal/kernel/`. The R42 4K
+Y700 kernel and full host boot images are built and prelinked; no device
+validation has run. R42 adds the live GPU TSENS bridge described below.
 
 ## First 4K link: static, not a native kext
 
@@ -171,7 +171,7 @@ The complete final evidence is under
 `/Users/xiao/Documents/turnipmetal-opd/artifacts/y700-4k-kernel-final/` and
 on the Mac mini at
 `/Users/xiao/Documents/unixnu-opd2513/UniXNUBuild/backups/y700-4k-kernel-final-20261231/`.
-The latest host-suite log is
+The host-suite log for the R41 profile update is
 `turnipmetal-opd/logs/y700-full-image-host-tests.log`.
 
 R40 exercised the checked-in profile builder at commit `7c05fbe`:
@@ -235,8 +235,56 @@ full-image host command is documented in `profiles/y700-4k/README.md`. The
 R41 evidence is under
 `turnipmetal-opd/artifacts/y700-4k-full-image-r41/` and
 `.../UniXNUBuild/backups/y700-4k-full-image-r41/` (manifest, boot images,
-payload, addon, trust, UEFI and logs). The latest host suite log is
+payload, addon, trust, UEFI and logs). The R41 host suite log is
 `turnipmetal-opd/logs/y700-full-image-host-tests.log`.
+
+## R42 GPU TSENS bridge and full host images
+
+R42 rebuilt the 4K kernel from commit `d8b5737` with the compat archive's GPU
+TSENS bridge and regenerated the runtime/firmware host images. It did not touch
+the tablet. The R41 package was reused; the runtime and UEFI firmware were
+rebuilt, so the R42 addon, trust cache and firmware FD hashes differ from R41.
+
+- Kernel: 145,899,520 B, SHA-256
+  `1c57eeca1a661f5e60214819cc47b6ff3c10cecdea670a464eef49040724c66d`;
+  `mapping_complete=true`, `missing={}`, 817 retained original branches. The
+  link gate again resolved 464/464 with 0 allowlisted; the filtered core +
+  Y700 combined object is identical to R40 (`d45900ee...`). Compat archive:
+  201,032 B, SHA-256
+  `bc97055d78c955caa51e13b07a855d2f43c6e7199d184f61785c3235c41c73ed`;
+  compat source SHA-256
+  `d93458d7193e230b2090c5f6958971fc49ccf85b69498234b1bf74cb0201c734`.
+  The two new GPU TSENS log strings are present in the kernel.
+- `payload.img`: 200 MiB, SHA-256
+  `4cc0733b90ba8c2116d37df0c4d4a65d0d13d6a47387df61d5fd9f06307e0a69`,
+  containing kernel SHA-256 `1c57eeca...`.
+- `boot.img`: 210,608,128 B, SHA-256
+  `44176b78c29a1ca40ea30eefcb9bd8aff52e36f1ceb45671e9c824cbfee5a409`,
+  header version 4. The UEFI FD SHA-256 is `0a924e84...` (R41 was
+  `4f611f14...`); the payload kernel hash is the authoritative XNU identity.
+- `boot-opd2513-embedded.img`: 66,744,320 B, SHA-256
+  `8533fe4cbbba980af9d70a76bf0133845cbd41f359d6e4f479bf2de48d72dae5`,
+  internal size field 212,861,152 B.
+- `boot-macos-opd2513-local.img`: 100,663,296 B (96 MiB AVB), SHA-256
+  `b57a9a36af3e7faf6d3524f9378f828adee1603defd712653697b334ae14cee0`,
+  verified by the AVB wrapper.
+- GPU addon: 66 entries / 13,644,624 B, SHA-256
+  `03761f2fc48f39a6d0f117ead2c86ee7b4ac33092a925dc6414b55710f2b6112`;
+  zero NativeMetal entries, five TurnipMetal entries, three ShengAudio entries,
+  one bootshim, six GPU-firmware entries and eleven `apps/` entries. Owner
+  trust: 451,932 B, 8 modules, 18,821 CDHashes, SHA-256
+  `ea4b4bde2015ff8dbf83138c9271f3b910db1b2da1d98834827cf5fbeea692fa`,
+  valid loader format; both TurnipMetal CDHashes and the `adreno-firmware`
+  helper CDHash `4501acfd...` are present.
+- `payload.kernel_args` is 991 bytes; no `baldur-gpu-top` or old C2 GPU
+  arguments. All image metadata records `hardware_tested=false`; no
+  `adb`/`fastboot`, device reboot or `/data/adb/macos` write was performed.
+
+The R42 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r42/`
+and `.../UniXNUBuild/backups/y700-4k-full-image-r42/`; kernel-only evidence is
+under `turnipmetal-opd/artifacts/y700-4k-kernel-r42/` and
+`.../UniXNUBuild/backups/y700-4k-kernel-r42/`. The latest host suite log is
+`turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`.
 
 ## Legacy GPU/SMMU compatibility archive
 
@@ -251,18 +299,29 @@ The R39 final kernel also links
   they coexist with the new Y700 kit;
 - `package/turnipmetal/opd/compat/IcelandLegacyGpuCompat.cpp`, which defines
   the 17 retired C2/NativeMetal hooks that XNU still references from OPD
-  display/power code. Those hooks are intentionally inactive:
-  - `iceland_gpu_telemetry` and `iceland_gpu_policy_telemetry` report zeros;
-    `iceland_gpu_panel_sample`, `iceland_gpu_limit_status` and
-    `iceland_gpu_real_mhz` return zero; `iceland_gpu_sleep`,
-    `iceland_gpu_input_boost` and `iceland_gpu_display_latched` are no-ops.
+  display/power code. The retired C2 DCVS and NativeMetal paths remain
+  inactive, but one hook now carries live data:
+  - `iceland_gpu_telemetry` maps OPD2513 live.dts `tsens5@0x0c22e000` (12
+    sensors; `gpuss-0..gpuss-10` at indices 0..10 and DDR at index 11) and
+    reports the hottest valid signed-12-bit deci-C word in output slot 3; the
+    other five slots stay zero. Mapping/read failure reports -1000, which OPD's
+    existing `>0 && <1500` filter treats as absent. The same sample calls
+    `baldur_gpu_heat()` with milli-C, uptime milliseconds and the battery
+    42.0 C limit (2 C hysteresis) at most once per second.
+  - `iceland_gpu_policy_telemetry` reports zeros; `iceland_gpu_panel_sample`,
+    `iceland_gpu_limit_status` and `iceland_gpu_real_mhz` return zero;
+    `iceland_gpu_sleep`, `iceland_gpu_input_boost` and
+    `iceland_gpu_display_latched` are no-ops.
   - `native_adreno_fences`, `native_adreno_fences_detail` and
     `native_adreno_surface_fence` return false; the old NativeMetal display
     watch/wake hooks and `native_gpu_trace_*` are disabled.
-  - OPD thermal leveling therefore sees no GPU temperature and keeps its
-    absent-input fallback. The Y700 GPU heat input (`gHeatMilliC`) is still
-    not wired, so this must not be treated as a finished thermal/power policy.
-    The old C2 DCVS/boost/sleep/fence paths are not active in this route.
+  - OPD thermal leveling and the battery probe now receive the live GPU
+    temperature through their existing weak hooks; the absent-input fallback
+    still applies if the TSENS mapping or read fails. The Y700 idle top's GPU
+    heat input is now fed, but `baldur-gpu-top` remains off: the CLX limits
+    come from the public A840 patch excerpt and have not been checked against
+    the private y38 catalog, and no device validation has run. The old C2
+    DCVS/boost/sleep/fence paths are not active in this route.
 
 `package/IcelandLegacyDisplayProbe.cpp` makes the optional old
 `iceland_adreno840_irq_diag` call a weak import and guards it. The final XNU
@@ -586,10 +645,10 @@ and the active row, plus `gpu-metal=2` for the OPD TurnipMetal display
 provider and `gpu-addon=1 gpu-bundle-system=1` for the GPU addon that delivers
 TurnipMetal.bundle. It refuses `fb-gpu=1`, the old C2 display GPU hand-off.
 `package/check-baldur-bootargs.py` checks the source-level combinations, and
-the Y700 compile gate runs it against the profile. The R41 full-image profile
+the Y700 compile gate runs it against the profile. The R42 full-image profile
 keeps these arguments in `payload.kernel_args` and removes the old C2 arguments
 (`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`). Its `payload.runtime.gpu_addon` is
-true for the runtime stage, and the R41 host image was built with the
+true for the runtime stage, and the R42 host image was built with the
 TurnipMetal and GPU-firmware environment variables set. Four base arguments were
 removed to fit DarwinBoot's 1000-byte command-line limit (see
 `../opd/y700/BOOT_ARGS.md`); the GPU arguments, `use_contiguous_hint=0`, the
@@ -739,7 +798,7 @@ images and the launchd plist, and appends the helper's CDHash to the owner
 trust cache. The runtime writes `opd2513-gpu-firmware.json` with the verified
 contract and the built helper's CDHash. The path requires a generated
 GPU/boot-shims addon and a 4 KiB runtime; the four firmware bytes are not in
-Git. The R41 host image used this path with `OPD_GPU_FIRMWARE_DIR`.
+Git. The R41 and R42 host images used this path with `OPD_GPU_FIRMWARE_DIR`.
 
 Host validation with the real `inputs/gpu-fw` files on the Mac mini
 (2026-12-31):
@@ -764,23 +823,23 @@ The test report, helper and combined addon are under
 `turnipmetal-opd/logs/y700-gpu-firmware-loader-test.log`. The host tests now
 compile/sign the helper and reject bad firmware metadata; the full
 `scripts/test-gpu-policy.sh` suite passes with `PreemptA840Test` skipped for
-the missing upstream checkout. The latest full-suite log after the final
-profile update is `turnipmetal-opd/logs/y700-full-image-host-tests.log`; it
-includes the A840 CLX extraction test, `Y700CompatContractTest` and
-`Y700ProfileTest`. The R41 host image added the R40 kernel, the final addon and
-the firmware chain; it contains the 25-object core archive, the 46-object Y700
-archive, the 4-object compat archive and the rebuilt display archive (see the
-candidate and R41 sections above). No device boot has run: `BaldurGpu` service registration, the
+the missing upstream checkout. The latest full-suite log is
+`turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`; it includes the A840
+CLX extraction test, `Y700CompatContractTest` and `Y700ProfileTest`. The R42
+host image added the R42 kernel, the regenerated addon and the firmware chain;
+it contains the 25-object core archive, the 46-object Y700 archive, the
+4-object compat archive and the rebuilt display archive (see the candidate,
+R41 and R42 sections above). No device boot has run: `BaldurGpu` service registration, the
 root IORegistry property set, launchd execution from Data and the platform's
 firmware preparation still need device validation.
 
 ## Still open
 
-- The R39 Y700 profile overlays are checked in as `profiles/y700-4k/`; the R41
+- The R39 Y700 profile overlays are checked in as `profiles/y700-4k/`; the R42
   full-image profile adds the 991-byte boot argument set and
   `payload.runtime.gpu_addon=true`. `scripts/build-iceland-y700-kernel.py` builds
   the kernel in a separate board worktree while the 16 KiB NativeMetal default
-  stays untouched. The R41 host boot images are built, but a full-image wrapper
+  stays untouched. The R42 host boot images are built, but a full-image wrapper
   is not yet committed and the Y700 link gate still needs a native kernel
   baseline under the selected output root.
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
@@ -788,25 +847,30 @@ firmware preparation still need device validation.
   confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU
   ACTLR readback still need direct OPD confirmation.
 - The A840 CLX generator `package/turnipmetal/opd/y700/gen_clx.py` and the
-  archive builder's `--bootable --clx-header` mode are now in place; the R40
-  kernel used by the R41 host images was built with this bootable archive and
-  its prelink is complete. The local catalog excerpt came from the public A840
-  CLX patch and is kept outside Git; if the maintainer's private y38 catalog
-  differs, regenerate the header and rebuild. Device validation remains; the
-  host prelink input came from the 4K compile record and emitted a page-4096
+  archive builder's `--bootable --clx-header` mode are now in place; the R42
+  kernel was built with this bootable archive and its prelink is complete. The
+  local catalog excerpt came from the public A840 CLX patch and is kept outside
+  Git; the private y38 catalog expected by Y700's
+  `tools/build-support/baldur_clx.py` was not found in the available local or
+  Mac mini checkouts (`private/` is absent and no `a6xx_catalog.c` was found),
+  so that comparison remains open. If the private catalog is provided,
+  regenerate the header and rebuild. Device validation remains; the host
+  prelink input came from the 4K compile record and emitted a page-4096
   MH_FILESET, but a device boot is still the first real page-size check.
 - The runtime AOP catalog code compiles in the Y700 gate, the boot profile
   sets `baldur-gpu-db=1`, and the included `BaldurGpu::prepare` calls
   `A840Catalog::load()`. The runtime wrapper can now stage the firmware helper
   and images (above); the service and delivery still need a device boot.
-- The R39 kernel link/prelink and the R41 host boot images are complete (see
+- The R42 kernel link/prelink and the R42 host boot images are complete (see
   above), including the Y700 display archive, the core owner-word objects, the
   legacy compat archive and the TurnipMetal-only addon. The shared QMP/RPMh lock
   integration and the Y700 GPU stack still need a device boot;
-  `LINK_UNRESOLVED.txt` must remain empty. The legacy GPU hooks and Y700 GPU
-  heat/thermal wiring remain open (see the compatibility section above).
-- Both device patches are built into the R39 and R40 kernels; the R41 host image
-  uses the R40 kernel (compiled-source checks above). Their runtime effect still
+  `LINK_UNRESOLVED.txt` must remain empty. The compat archive now bridges the
+  live GPU temperature and GPU heat input; the remaining legacy GPU hooks and
+  the Y700 CPU/GPU thermal policy remain open (see the compatibility section
+  above).
+- Both device patches are built into the R39, R40 and R42 kernels; the R42 host
+  image uses the R42 kernel (compiled-source checks above). Their runtime effect still
   needs a device boot; future rebuilds must keep the device series applied.
 - The Y700 `A840Platform`'s Provider services and its XNU RPMh/QMP names are
   part of the final link. The names are supplied by the core bridge and OPD's
@@ -820,17 +884,17 @@ firmware preparation still need device validation.
   archive now includes the Y700 firmware/platform service (`BaldurGpu.cpp`) and
   exports `baldur_gpu_probe()`. The display gate now has an opt-in
   `--y700-gpu` mode that selects `baldur_gpu_probe` and writes its own archive;
-  the default display archive still calls the old C2 probe. The R40 kernel and
-  R41 host image use the Y700 display archive and link the Y700 and core
+  the default display archive still calls the old C2 probe. The R42 kernel and
+  host image use the Y700 display archive and link the Y700 and core
   archives; the level-12 handoff and `baldur_gpu_probe` are present.
   The OPD-adapted firmware helper is staged by the runtime wrapper when
-  `OPD_GPU_FIRMWARE_DIR` is set; the R41 host addon contains the helper and four
+  `OPD_GPU_FIRMWARE_DIR` is set; the R42 host addon contains the helper and four
   firmware images. Device delivery still needs a boot test.
 - The external TurnipMetal plugin bundle (Turnip, metal2vulkan and the Metal
   front end) is staged by the runtime wrapper when `OPD_TURNIPMETAL_BUNDLE` is
   set, as above, but the bundle itself is still not vendored here and the
   plugin/compiler loading through the addon union is not device-validated.
-  The R40 kernel has the addon-probe patch and the R41 host addon has five
+  The R42 kernel has the addon-probe patch and the R42 host addon has five
   TurnipMetal entries and zero NativeMetal entries. Any future full image must
   set `OPD_TURNIPMETAL_BUNDLE` and `OPD_GPU_FIRMWARE_DIR` and verify that no
   NativeMetal entry remains.
@@ -838,18 +902,23 @@ firmware preparation still need device validation.
   kBps including a 3,728,793 kBps display share; work peak 5,414,400 kBps).
   OPD's 3392x2400@144 panel has about 22% more pixels/s than Y700's
   3040x1904@165 panel; these values need OPD underrun validation or scaling.
-  The GPU heat input (`gHeatMilliC` from the BaldurCpu equivalent) is not wired,
-  so `baldur-gpu-top` stays off in the first profile.
-- The R41 host image used a prebuilt 4K runtime base addon/trust to keep the
-  ShengAudio HAL, then stripped all NativeMetal entries; a from-source runtime
-  base build has not been validated. The boot images record
+  The R42 compat archive now feeds the GPU heat input from `tsens5` at up to
+  1 Hz, so the idle top has a heat guard. `baldur-gpu-top` still stays off: the
+  CLX limits come from the public A840 patch excerpt and have not been checked
+  against the private y38 catalog, and the 991-byte command line has no room
+  for the argument without removing another retained one.
+- The R41 and R42 host images used a prebuilt 4K runtime base addon/trust to
+  keep the ShengAudio HAL, then stripped all NativeMetal entries; a from-source
+  runtime base build has not been validated. The R42 runtime and UEFI firmware
+  were regenerated, so its addon, trust cache and FD hashes differ from R41.
+  The R42 boot images record
   `hardware_tested=false`. Any device boot or reboot requires explicit user
   approval; automatic panic reboot is disabled in this candidate.
-- The R41 host `payload.img` is 200 MiB, `boot.img` is 210,612,224 B and the
+- The R42 host `payload.img` is 200 MiB, `boot.img` is 210,608,128 B and the
   embedded image size field is 212,861,152 B, all below OPD2513P's 224 MiB
   trailer limit. Future payload increases must be rechecked.
 - The GPU boot-argument profile in `../opd/y700/BOOT_ARGS.md` is validated by
-  the compile gate and is in the R41 host image's `payload.kernel_args`; its
+  the compile gate and is in the R42 host image's `payload.kernel_args`; its
   full command line is 991 bytes and keeps `gpu-addon=1` and
   `gpu-bundle-system=1`. Future changes must stay within DarwinBoot's 1000-byte
   limit (see `../opd/y700/BOOT_ARGS.md`). `boot_a` was not touched.

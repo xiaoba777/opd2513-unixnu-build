@@ -163,7 +163,7 @@ def validate(values):
     if top is not None and top > 0:
         if not idle_on:
             errors.append('baldur-gpu-top needs baldur-gpu-idle=<ms>')
-        warnings.append('baldur-gpu-top raises the row above the boot row; the OPD first profile leaves it off until GPU heat input and real CLX limits are wired')
+        warnings.append('baldur-gpu-top raises the row above the boot row; the OPD profile leaves it off because the private y38 CLX limits are not verified')
     if recover_on:
         if not irq_on:
             errors.append('baldur-gpu-recover=1 needs baldur-gpu-irq=1')

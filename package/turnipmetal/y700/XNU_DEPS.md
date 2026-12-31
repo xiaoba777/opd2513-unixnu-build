@@ -1,22 +1,21 @@
 # Y700 GPU platform: XNU dependencies for OPD 4K XNU
 
-Status 2026-12-31 (R41). The user chose the full Y700 GPU platform, including
+Status 2027-01-01 (R42). The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
 OPD 4K XNU tree. The GPU platform's ArmCpu, CPU-idle, IOSurface and RPMh/QMP
 names are now supplied by core bridges/adapters and OPD's shared owner-lock
-changes; no XNU source change was needed for the RPMh/QMP closure. The R40 4K
-Y700 kernel used by the R41 host boot images is linked and prelinked
-(145,883,136 B, SHA-256
-`60633425a6650f50f05a8b697c8ba54893e1cb1ae7aa64eb604e387716202b43`), and both
+changes; no XNU source change was needed for the RPMh/QMP closure. The R42 4K
+Y700 kernel used by the R42 host boot images is linked and prelinked
+(145,899,520 B, SHA-256
+`1c57eeca1a661f5e60214819cc47b6ff3c10cecdea670a464eef49040724c66d`), and both
 device patches (GPU addon probe and cpuidle hold mask) are compiled into it.
-The final prelink reports `mapping_complete=true`, 10/10 IOSurface `.original`
-redirects to `com.apple.iokit.IOSurface` and 817 native original branches. The
-relocatable gate resolves 464/464 and
+The final prelink reports `mapping_complete=true` and 817 native original
+branches. The relocatable gate resolves 464/464 and
 `package/turnipmetal/y700/LINK_UNRESOLVED.txt` is empty. The final link does not
 use the gate's `ld -r` combined object: it force-loads the filtered core and
-Y700 archives and adds the legacy compat archive. R41 built full host boot
-images with the R40 kernel and a TurnipMetal-only addon; no device validation
+Y700 archives and adds the legacy compat archive. R42 built full host boot
+images with the R42 kernel and a TurnipMetal-only addon; no device validation
 has run. The gate
 reads the 4K XNU kernel image only as a symbol reference; no XNU source was
 changed for it. The reproducible profile overlays are tracked under
@@ -130,11 +129,15 @@ supplied by the core archive (see below).
 - The final XNU link also adds `libY700A840Compat.a`. It compiles the upstream
   old ArmSmmu4K Context/Program/Live sources with three colliding names renamed
   to `ArmSmmu4KLegacy*` for OPD IrisMmu, and defines 17 retired C2/NativeMetal
-  hooks in `package/turnipmetal/opd/compat/IcelandLegacyGpuCompat.cpp`. Those
-  hooks report no old GPU data (zero telemetry, no-op boost/sleep/fence/trace),
-  so OPD thermal leveling keeps its absent-GPU-temperature fallback. The Y700
-  GPU heat input is still unwired; see PORTING's compatibility section. This
-  archive is required because XNU rejects unresolved weak imports.
+  hooks in `package/turnipmetal/opd/compat/IcelandLegacyGpuCompat.cpp`. Sixteen
+  remain inactive (no-op boost/sleep/fence/trace and zero other telemetry);
+  `iceland_gpu_telemetry` now maps live.dts `tsens5@0x0c22e000` and reports the
+  GPU temperature in slot 3 while feeding `baldur_gpu_heat` once per second with
+  milli-C, uptime and the 42 C battery limit. OPD thermal leveling and the
+  battery probe therefore see the live GPU temperature; the absent-input
+  fallback remains if the mapping fails. The idle top's heat input is wired, but
+  `baldur-gpu-top` stays off. See PORTING's compatibility section. This archive
+  is required because XNU rejects unresolved weak imports.
 
 The previously expected Y700 GPU helper functions are now supplied by the
 static Y700 stack. `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and
@@ -149,7 +152,7 @@ The link gate fails on any undefined symbol not in the allowlist and on stale
 allowlist entries. The allowlist is empty now and must remain empty for the
 final link. The full host suite passes, including `QcomOwnerLockTest`,
 `A840ClxHeaderTest`, `Y700CompatContractTest` and `Y700ProfileTest`; the latest
-log is `turnipmetal-opd/logs/y700-full-image-host-tests.log`.
+log is `turnipmetal-opd/logs/y700-thermal-bridge-host-tests.log`.
 
 ## Candidate Y700 XNU patches
 
@@ -205,10 +208,9 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   combined object to the final XNU link: in R39 it corrupted the 10 IOSurface
   adapter branch stubs and XnuPrelink rejected them. The combined object is for
   symbol-closure validation only. The compat archive supplies the renamed
-  upstream SMMU Live/Program API for IrisMmu and 17 inactive old GPU hooks; see
-  PORTING's final candidate/compat sections. Because those hooks report no GPU
-  temperature, OPD thermal leveling remains on its absent-input fallback until
-  the Y700 GPU heat/telemetry wiring is added.
+  upstream SMMU Live/Program API for IrisMmu and the 17 retired GPU hooks; see
+  PORTING's final candidate/compat sections. Its `iceland_gpu_telemetry` hook now
+  reports the live GPU TSENS temperature to OPD; the other hooks remain inactive.
 - OPD's 4K XNU has `pmap_has_managed_page`, `ml_memory_probe` and
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
@@ -237,10 +239,10 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD display
   gate now has an opt-in `--y700-gpu` mode that selects `baldur_gpu_probe` and
   writes its own archive; the default display build still calls the old C2
-  entry. The R40 kernel and R41 host images use the rebuilt Y700 display archive
+  entry. The R42 kernel and host images use the rebuilt Y700 display archive
   and link the core owner-word objects and the Y700 archive. The OPD-adapted
   firmware helper is staged by the runtime wrapper when `OPD_GPU_FIRMWARE_DIR`
-  is set; the R41 host addon contains it. Device delivery still needs a boot
+  is set; the R42 host addon contains it. Device delivery still needs a boot
   test.
 - The macOS GPU addon code in the 27.3 profile patches declares the addon ready
   only after finding
@@ -285,10 +287,10 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `.cache/xnu-work` sources. OPD's power/audio sources were modified for the
   shared owner words and wait-bit clearing; those are OPD device-driver sources,
   not XNU source.
-- The R41 Y700 profile is checked in as `profiles/y700-4k/`, with
+- The R42 Y700 profile is checked in as `profiles/y700-4k/`, with
   `scripts/build-iceland-y700-kernel.py` materializing it in a separate board
   worktree and running the kernel build. The root 16 KiB NativeMetal board and
-  defconfig stay the default. R41 built the full host payload, TurnipMetal-only
+  defconfig stay the default. R42 built the full host payload, TurnipMetal-only
   addon and boot images; a committed full-image wrapper and device validation
   (requiring explicit user approval) remain. The link gate still needs an
   existing native kernel baseline in the selected output root.

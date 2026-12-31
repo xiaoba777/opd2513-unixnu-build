@@ -112,7 +112,7 @@ are filtered out) with the 46 Y700 objects. The R39 66-object relocatable link
 has no linker warnings; 464 symbols are undefined, 464 resolve against the
 baseline kernel, and 0 are expected dependencies in `LINK_UNRESOLVED.txt` (0
 unexpected; 0 stale). `LINK_UNRESOLVED.txt` is empty. The final kernel link and
-prelink and the R41 full host images are complete; remaining work is device
+prelink and the R42 full host images are complete; remaining work is device
 validation.
 
 The R39 bootable mode removes `A840_OPD_COMPILE_ONLY` and compiles with the
@@ -124,13 +124,21 @@ bootable archive and completed the XNU link/prelink. It also links the separate
 legacy compat archive; the gate's `ld -r` combined object is validation-only
 (direct-link rule in `PORTING.md`).
 
+R42 rebuilt the kernel with the live GPU TSENS telemetry bridge:
+145,899,520 B, SHA-256
+`1c57eeca1a661f5e60214819cc47b6ff3c10cecdea670a464eef49040724c66d`;
+the gate again resolved 464/464 with 0 allowlisted and the prelink reported
+`mapping_complete=true`, `missing={}` and 817 retained original branches. The
+R42 full host images and regenerated addon/trust are described in
+`PORTING.md`.
+
 The core's `ArmCpuBridge.o`, `CpuIdleBridge.o`, the two generated IOSurface
 binding objects and `RpmhQmpBridge.o` supply the Y700 ArmCpu, cpuidle,
 IOSurface, QMP and DRV-2 owner/batch names. OPD's QMP lock and its WCN/ADSP
 RPMh paths share the owner words and clear CMD_WAIT_FOR_CMPL after active
 transactions, so the GPU's DRV-2 owner lock and idle checks interoperate with
-the existing OPD power drivers. The CPU-idle hold is built into the R39 final
-kernel (the compiled `iceland_cpuidle.c` contains the hold-mask check). The
+the existing OPD power drivers. The CPU-idle hold is built into the R39, R40
+and R42 kernels (the compiled `iceland_cpuidle.c` contains the hold-mask check). The
 final prelink retargeted all 10 IOSurface adapters to the retained
 `com.apple.iokit.IOSurface` kext and reported `mapping_complete=true`.
 
@@ -149,25 +157,25 @@ old `~/unixnu-out/iceland/ath12k-wifi-macos27` object directory is absent.
 The OPD-adapted firmware helper source and plist are in `../opd/y700/firmware/`;
 `scripts/build-opd2513-runtime.py` builds/signs it with the four verified
 gen80200 images when `OPD_GPU_FIRMWARE_DIR` is set. The first GPU boot-argument
-profile is in `../opd/y700/BOOT_ARGS.md`; the R41 full-image profile has it in
+profile is in `../opd/y700/BOOT_ARGS.md`; the R42 full-image profile has it in
 `payload.kernel_args` and refuses `fb-gpu=1`, and `payload.runtime.gpu_addon` is
-true for the full-image stage. The R41 host image built the complete 66-entry
+true for the full-image stage. The R42 host image built the complete 66-entry
 TurnipMetal-only addon (ShengAudio HAL and GPU firmware included) plus the boot
 images. The kernel-only wrapper still stops at the kernel; the full-image
 command is in `profiles/y700-4k/README.md`. The device series also contains
 `iceland-turnipmetal-gpu-addon-probe.patch` and
-`iceland-cpuidle-honor-hold-mask.patch`; both are built into the R40 kernel used
-by the R41 image (compiled-source checks in `PORTING.md`). Device validation of
+`iceland-cpuidle-honor-hold-mask.patch`; both are built into the R42 kernel used
+by the R42 image (compiled-source checks in `PORTING.md`). Device validation of
 the firmware helper, plugin and compiler through the addon union, the shared
-locks and the thermal/telemetry wiring is still pending.
+locks and the new GPU TSENS telemetry is still pending; the idle top stays off.
 
 OPD's board, OPP and profile headers are generated under `../opd/y700/`; the old
 hand-written C2 A840 units under `../opd/` are still on the branch but are not in
-the Y700 link. The R40 kernel used by the R41 host images is a single prelinked
+the Y700 link. The R42 kernel used by the R42 host images is a single prelinked
 MH_FILESET `kernel.macho`: the rebuilt native kernel entry plus retained Apple
 kexts, including `com.apple.iokit.IOSurface`. The Y700 hardware layer links into
 the kernel entry, not as a separate kext; its calls to retained kexts use
-XnuPrelink N_ABS adapters. The R41 host boot images include the R40 kernel, the
+XnuPrelink N_ABS adapters. The R42 host boot images include the R42 kernel, the
 TurnipMetal-only addon and the GPU firmware; no device boot has run and the
 tablet has not been touched. The profile overlays are in `profiles/y700-4k/`
 and are materialized by `scripts/build-iceland-y700-kernel.py`; the default

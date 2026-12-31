@@ -144,7 +144,7 @@ python3 scripts/porting-record.py check --device ../UniXNU-iceland
 
 如需构建可选的 Y700 A840 4K TurnipMetal-only 主机 profile，请按
 [profiles/y700-4k/README.md](profiles/y700-4k/README.md) 使用
-`scripts/build-iceland-y700-kernel.py` 构建内核；完整 payload/boot 镜像的已验证主机命令也在该 README 中。该 profile 会在独立 Git worktree 中物化，不会改动默认 16 KiB NativeMetal 的 `board.toml` 或 defconfig。R41 已生成 4K host payload、`boot.img`、96 MiB AVB 镜像和 TurnipMetal-only addon，但尚未上机验证；任何设备测试必须先获得明确许可。
+`scripts/build-iceland-y700-kernel.py` 构建内核；完整 payload/boot 镜像的已验证主机命令也在该 README 中。该 profile 会在独立 Git worktree 中物化，不会改动默认 16 KiB NativeMetal 的 `board.toml` 或 defconfig。R42 已用 GPU TSENS 遥测桥接重建 4K 内核以及 host payload、`boot.img`、96 MiB AVB 镜像和 TurnipMetal-only addon，但尚未上机验证；任何设备测试必须先获得明确许可。
 
 #### 5. 首次启动验证与双系统固化
 
@@ -235,7 +235,7 @@ Thanks to the following open-source projects, organizations, and contributors wh
    ./unixnu build kernel --out <out-dir>
    ```
 
-   To build the opt-in Y700 A840 4K TurnipMetal-only host profile, use [profiles/y700-4k/README.md](profiles/y700-4k/README.md) and `scripts/build-iceland-y700-kernel.py` for the kernel; the validated host commands for the full payload and boot images are also in that README. It materializes the profile in a separate Git worktree and leaves the default 16 KiB NativeMetal `board.toml` and defconfig untouched. R41 generated the 4K host payload, `boot.img`, the 96 MiB AVB image and the TurnipMetal-only addon, but no device test has run; any device test needs explicit approval first.
+   To build the opt-in Y700 A840 4K TurnipMetal-only host profile, use [profiles/y700-4k/README.md](profiles/y700-4k/README.md) and `scripts/build-iceland-y700-kernel.py` for the kernel; the validated host commands for the full payload and boot images are also in that README. It materializes the profile in a separate Git worktree and leaves the default 16 KiB NativeMetal `board.toml` and defconfig untouched. R42 rebuilt the 4K kernel with the GPU TSENS telemetry bridge and regenerated the host payload, `boot.img`, the 96 MiB AVB image and the TurnipMetal-only addon; no device test has run, and any device test needs explicit approval first.
 
 5. **Test Boot & Dual-Boot Setup**
    - Always test new builds non-destructively via fastboot first:

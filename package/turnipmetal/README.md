@@ -37,7 +37,10 @@ host gates. The R39 final 4K Y700 kernel was then linked and prelinked
 `com.apple.iokit.IOSurface`). R41 then built the first complete host boot
 payload and boot images using the R40 kernel and a 66-entry TurnipMetal-only
 addon (zero NativeMetal entries, with audio and GPU firmware); the images are
-host-only and no device validation has run. The reproducible opt-in overlays
+host-only and no device validation has run. R42 rebuilt the 4K kernel with the
+live GPU TSENS telemetry bridge and regenerated the host images, runtime addon,
+trust cache and firmware; those images are also host-only. The reproducible
+opt-in overlays
 are tracked in `profiles/y700-4k/` and materialized by
 `scripts/build-iceland-y700-kernel.py`; the root board/defconfig remain the
 default 16 KiB NativeMetal route. The static Y700 A840 source set has also
@@ -70,8 +73,11 @@ The final XNU link does not use this `ld -r` combined object; it force-loads the
 filtered core and Y700 archives directly and adds `libY700A840Compat.a`, because
 the combined object corrupted the 10 IOSurface adapter branch stubs in R39. The
 separate compat archive supplies IrisMmu's upstream ArmSmmu4K Live/Program API
-and 17 inactive old C2/NativeMetal hooks; those hooks leave OPD thermal leveling
-without a GPU temperature input until the Y700 heat/telemetry wiring is added.
+and the 17 retired C2/NativeMetal hooks. Sixteen remain inactive;
+`iceland_gpu_telemetry` now maps live.dts `tsens5@0x0c22e000` and reports the
+live GPU temperature while feeding the Y700 idle top's heat input. OPD thermal
+leveling and the battery probe now receive the GPU temperature; `baldur-gpu-top`
+remains off.
 
 The link gate now also fails on a stale allowlist entry and enforces that only
 `A840TurnipAccelerator.o` references `GpuStart`, and that the Y700 archive
@@ -131,8 +137,8 @@ CDHashes, removes the NativeMetal GPU entries, installs
 `GPUBundles/TurnipMetal.bundle` and writes `opd2513-turnipmetal.json`. The
 runtime can also build/sign the OPD-adapted Y700 `adreno-firmware` helper and
 stage it with the four verified gen80200 images when `OPD_GPU_FIRMWARE_DIR` is
-set, adding the helper CDHash to the owner trust cache. The R39 final 4K XNU
-kernel link/prelink and the R41 full host boot payload/GPU addon are complete;
+set, adding the helper CDHash to the owner trust cache. The R42 4K XNU
+kernel link/prelink and the R42 full host boot payload/GPU addon are complete;
 device validation of the firmware service and TurnipMetal plugin/compiler
 through the addon is still pending. The device series now includes
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
@@ -432,8 +438,8 @@ accelerator is the sole owner: the Y700 platform's native
 `NativeAdrenoGpuPublished` publish/start path has been removed, and the link
 gate now checks the caller statically. The boot bootstrap that supplies
 firmware and invokes the Y700 platform preparation is now in the static
-archive and the display gate has an opt-in Y700 probe mode. The R40 kernel and
-R41 host images use the Y700 archive and display probe; the R41 addon includes
+archive and the display gate has an opt-in Y700 probe mode. The R42 kernel and
+R42 host images use the Y700 archive and display probe; the R42 addon includes
 firmware-helper staging through `OPD_GPU_FIRMWARE_DIR`. Device validation
 remains.
 
