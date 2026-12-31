@@ -45,6 +45,36 @@ The OPD 4K XNU source already has `arm_vm_outside_range`,
 `sm8750_rpmh_write_batch`, `sm8750_qmp_owner`, `sm8750_scm_owner`,
 `sm8750_gcc_vote_owner` or `sm8750_rpmh_drv2_owner` support.
 
+## GPU platform scope (chosen)
+
+The user chose the full Y700 GPU platform on 2026-12-31: `A840Platform`'s GPU
+power-up, clocks, ICC/RSC/DRV-2 and completion/IRQ support, not a subset that
+tries to keep OPD's old GPU power path. Y700's board/display code and the
+16 KiB NativeMetal image still stay out of the new 4K path; OPD board/display
+support is retained. The required Y700 GPU-power/XNU dependencies are listed
+in `XNU_DEPS.md`. Adding them to OPD's 4K XNU is in scope, but they are not
+applied yet.
+
+## OPD GPU/GMU OPPs
+
+`../opd/y700/gen_opp.py` reads the OPD2513 stock `live.dts` and emits
+`../opd/y700/A840ProfileOpd.h`. The active GPU speed bin is 0xfc, not the first 0xdd bin:
+the OPD boot log records `fuse=0x000000fc/0x00000007`. The 0xfc bin has 18
+GPU OPPs (160-1200 MHz); the OPP rows and frequencies match OPD's existing
+OPD HFI level table (`package/adreno840/IcelandHfi.c`) for those 18
+levels. The generated header has 18 GPU and 4 GMU rows and compiles host-side
+against `A840Power.h`.
+
+`bootKhz` is 826 MHz, Y700's A840 start frequency. This is a policy default,
+not an OPD hardware fact; OPD's stock initial-pwrlevel and its thermal policy
+still need to be checked. The rails/BCMs are not in this header: they come
+from OPD's live AOP command DB at runtime. The AOP profile should not contain
+Y700's compiled private `kPower`/`kArcAddress`/`kSh1` values; Y700's
+`A840Catalog` comparison must become an OPD runtime AOP decode. The A840 CLX
+operating limits come from the local A6XX catalog; the Linux `a6xx_catalog.c`
+is GPL-2.0-only and must not be copied into this repo. Generate CLX at build
+time from a local catalog, or otherwise keep those values out of Git.
+
 ## Still open
 
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
@@ -60,13 +90,16 @@ The OPD 4K XNU source already has `arm_vm_outside_range`,
   after writing 0x303, while OPD's live tree lists `qcom,actlr` value 0x32b
   for the GPU stream IDs. This needs hardware confirmation before a 4K image
   is enabled.
-- The Y700 `A840Profile` rail/BCM and CLX inputs are generated from private
-  Y700 data. OPD needs its own profile from OPD's AOP command DB, OPPs and
-  catalog; Y700's generated profile is not available and must not be used.
-- Y700's `A840Platform` is not a standalone SMMU/context library: it owns
-  GPU power-up, clocks, ICC/RSC/DRV-2 and the completion/IRQ state machine.
-  Using it needs its Provider services and either OPD's own provider adapter
-  or the Y700 GPU-power/XNU-lock support. That choice is pending.
+- Y700's `A840Profile` also contains CLX limits from the local A6XX catalog.
+  OPD needs that generated `kClx` input; it is not committed here. The full
+  OPD `Profile.h` wrapper and the runtime AOP catalog are not built yet.
+- `BaldurGpuBoard.h` is still not generated for OPD. The GPU/GMU/GPUCC window
+  and IRQ values above are extracted, but the board header also needs the
+  SMMU geometry and UBWC/CCU values, and the GMU/RSCC window assumption must
+  first be adapted as noted above.
+- The Y700 `A840Platform` needs its Provider services. The user chose the full
+  Y700 GPU platform, so `XNU_DEPS.md` lists the XNU RPMh/QMP/shared-word
+  dependencies to port; the exact minimal set is not verified yet.
 - The first static KMD needs an OPD bootstrap (in place of the Y700 native
   kext matching/setProperties path) and must make sure `GpuStart` has one
   owner: the Y700 platform or OPD's runtime accelerator, not both.
