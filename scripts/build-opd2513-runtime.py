@@ -366,7 +366,7 @@ def build_osk(board: Path, work: Path, sdk: str, pagesize: str) -> list[str]:
     (app / 'Contents/MacOS').mkdir(parents=True, exist_ok=True)
     tk_bin = app / 'Contents/MacOS' / tk_product
     subprocess.run([
-        *common, str(src / 'TouchKeyboard.m'),
+        *common, str(src / 'TapAuto.m'), str(src / 'TouchKeyboard.m'),
         f'-F{sdk}/System/Library/PrivateFrameworks',
         '-framework', 'AppKit', '-framework', 'Carbon', '-framework', 'CoreFoundation',
         '-framework', 'CoreGraphics', '-framework', 'Foundation', '-framework', 'InputMethodKit',

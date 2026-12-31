@@ -17,6 +17,7 @@
 #include <notify.h>
 #include "OskPolicy.h"
 #include "TouchKeys.h"
+#import "TapAuto.h"
 
 // From one field to the next the focus leaves and enters, up to 0.26 s apart on this tablet: the keyboard waits that long to lower.
 static const NSTimeInterval kNextField = 0.3;
@@ -878,6 +879,15 @@ typedef struct {
 }
 @end
 
+@interface Keyboard ()
+- (void)tapEngineShow;
+- (void)tapEngineHide;
+- (BOOL)tapEngineActive;
+- (BOOL)tapEngineAllowed;
+- (BOOL)isKeyboardAtTopLeftX:(double)x y:(double)y;
+- (void)appActivated:(NSNotification *)notification;
+@end
+
 @implementation Keyboard {
     IMKServer *server;
     IOHIDUserDeviceRef device;
@@ -914,6 +924,7 @@ typedef struct {
     CFTimeInterval lastTouchAt, lastClickAt, lastScrollAt, lastHideAt;
     NSPoint lastClickScreenPt;
     BOOL lastClickValid, lastGestureDragged;
+    KbAuto *tapAuto;
 }
 
 - (instancetype)init {
@@ -1024,6 +1035,17 @@ typedef struct {
         ++self->touchSeq;
         if (!self->rise.up) ++self->enterSeq;
     }];
+    if (desktop) {
+        // The Y700 tap-only automatic raise, for AUTO mode. The existing IMK/focus logic remains the fallback when its
+        // touch digitizer cannot be opened.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"TapAutoEnabled": @YES }];
+        tapAuto = [KbAuto new];
+        __weak Keyboard *weakSelf = self;
+        tapAuto.ours = ^BOOL(double x, double y) { return [weakSelf isKeyboardAtTopLeftX:x y:y]; };
+        tapAuto.onField = ^{ [weakSelf tapEngineShow]; };
+        tapAuto.onLeft = ^{ [weakSelf tapEngineHide]; };
+        [workspace addObserver:self selector:@selector(appActivated:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
+    }
     notify_register_check([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String, &seenToken);
     notify_register_dispatch([NSString stringWithFormat:@ERHAI_OSK_MODE_FORMAT, getuid()].UTF8String, &modeToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
@@ -1111,6 +1133,7 @@ typedef struct {
     // The time after which AppKit's press gesture takes a press for more than a click.
     const BOOL tapped = !cancelled && held < NSEvent.doubleClickInterval;
     const uint8_t usage = kTouchKeys[key].usage;
+    if (!cancelled && tapAuto && (usage == 0x28 || usage == 0x29)) [tapAuto entered];
     if (usage == kTouchHide) {
         if (cancelled) return;
         if (tapped) {
@@ -1163,6 +1186,45 @@ typedef struct {
     return NO;
 }
 
+- (BOOL)isKeyboardAtTopLeftX:(double)x y:(double)y {
+    NSScreen *screen = [self targetScreen];
+    if (!screen) return NO;
+    return [self isPointInVisiblePanels:NSMakePoint(NSMinX(screen.frame) + x, NSMaxY(screen.frame) - y)];
+}
+
+- (BOOL)tapEngineActive {
+    return [self tapEngineAllowed] && tapAuto != nil && rise.mode == ERHAI_OSK_AUTO && tapAuto.listening;
+}
+
+- (BOOL)tapEngineAllowed {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"TapAutoEnabled"];
+}
+
+- (void)tapEngineShow {
+    if (![self tapEngineAllowed] || rise.mode != ERHAI_OSK_AUTO) return;
+    pendingLeave = NO;
+    ++leaveSeq;
+    rise.up = YES;
+    if (tapAuto) tapAuto.up = YES;
+    [self settleAfter:0];
+}
+
+- (void)tapEngineHide {
+    if (![self tapEngineAllowed] || rise.mode != ERHAI_OSK_AUTO || manualPinned || !rise.up) return;
+    pendingLeave = NO;
+    ++leaveSeq;
+    rise.up = NO;
+    if (tapAuto) tapAuto.up = NO;
+    [self settleAfter:0];
+}
+
+- (void)appActivated:(NSNotification *)notification {
+    if (!tapAuto || !tapAuto.listening) return;
+    NSRunningApplication *application = notification.userInfo[NSWorkspaceApplicationKey];
+    if (application && ![application isEqual:NSRunningApplication.currentApplication])
+        [tapAuto activated:application];
+}
+
 - (BOOL)isTouchingKeyboardNow {
     for (KeyView *view in views) {
         if ([view hasActiveTouch]) return YES;
@@ -1180,6 +1242,10 @@ typedef struct {
     rise.up = false;
     lastHideAt = CACurrentMediaTime();
     [self invalidateTap];
+    if (tapAuto) {
+        [tapAuto drop];
+        tapAuto.up = NO;
+    }
     [self settleAfter:0];
 }
 
@@ -1197,6 +1263,7 @@ typedef struct {
     pendingLeave = NO;
     ++leaveSeq;
     [self invalidateTap];
+    if (tapAuto) [tapAuto drop];
     [self letGo];
 }
 
@@ -1326,6 +1393,7 @@ typedef struct {
 - (BOOL)shouldRaiseForClient:(id<IMKTextInput>)client
              fromFocusChange:(BOOL)fromFocusChange
                   caretMoved:(BOOL)caretMoved {
+    if ([self tapEngineActive]) return NO;
     const CFTimeInterval now = CACurrentMediaTime();
     const BOOL recentTouch = (lastTouchAt > 0.0) && ((now - lastTouchAt) <= kTapFocusWindow);
     const BOOL scrolledSinceTouch = (lastScrollAt > 0.0) && (lastScrollAt >= lastTouchAt - 0.05);
@@ -1478,6 +1546,7 @@ typedef struct {
 }
 
 - (void)touchedElsewhere {
+    if ([self tapEngineActive]) return;
     const CFTimeInterval myTouchAt = CACurrentMediaTime();
     if (lastHideAt > 0.0 && (myTouchAt - lastHideAt) < kHideReopenGuard) return;
     if ([self isTouchingKeyboardNow]) return;
@@ -1547,6 +1616,14 @@ typedef struct {
 - (void)enter:(id)controller client:(id<IMKTextInput>)client {
     focus = controller;
     const NSUInteger seq = ++enterSeq;
+    if ([self tapEngineActive]) {
+        // The tap engine owns AUTO visibility. Keep the caret for a later fallback, but do not run the IMK show/hide rules.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->focus != controller || self->enterSeq != seq) return;
+            self->caret = queryClientCaretRect(client);
+        });
+        return;
+    }
     // The client is still busy with the focus change it reports.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->focus != controller || self->enterSeq != seq) return;
@@ -1586,6 +1663,7 @@ typedef struct {
     ++enterSeq;
     focus = nil;
     caret = NSZeroRect;
+    if ([self tapEngineActive]) return;
     if (rise.up && !manualPinned && rise.mode == ERHAI_OSK_AUTO) {
         [self scheduleDeferredHide];
     } else {
@@ -1607,6 +1685,7 @@ typedef struct {
     manualPinned = (rise.mode != ERHAI_OSK_ALWAYS);
     rise.pointer = false;
     rise.up = true;
+    if (tapAuto) [tapAuto drop];
     [self settleAfter:0];
 }
 
@@ -1618,6 +1697,16 @@ typedef struct {
     pendingLeave = NO;
     ++leaveSeq;
     erhai_osk_set_mode(&rise, (enum ErhaiOskMode)(asked & ERHAI_OSK_MODE_BITS));
+    if (tapAuto) {
+        [tapAuto drop];
+        if (rise.mode == ERHAI_OSK_AUTO && [self tapEngineAllowed]) {
+            NSScreen *screen = [self targetScreen];
+            if (screen) [tapAuto place:screen.frame];
+            [tapAuto listen:YES];
+        } else {
+            [tapAuto listen:NO];
+        }
+    }
     [self letGo];
     [self settleAfter:0];
     // The slide up, and the lock screen's own coming.
@@ -1640,6 +1729,10 @@ typedef struct {
 
 - (void)screenChanged {
     [self invalidateTap];
+    if (tapAuto) {
+        NSScreen *screen = [self targetScreen];
+        if (screen) [tapAuto place:screen.frame];
+    }
     [self letGo];
     [self settleAfter:0];
 }
@@ -1647,6 +1740,7 @@ typedef struct {
 - (void)settleAfter:(NSTimeInterval)delay {
     NSScreen *screen = [self targetScreen];
     const BOOL raise = screen && rise.up;
+    if (tapAuto) tapAuto.up = raise;
     if (raise) {
         const NSRect vis = screen.visibleFrame;
         const NSRect full = screen.frame;

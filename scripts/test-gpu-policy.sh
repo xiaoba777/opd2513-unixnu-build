@@ -8,7 +8,7 @@ cleanup_policy_tests() {
         "$tempdir/CpuPolicyTest" "$tempdir/CpuIdlePolicyTest" "$tempdir/BatteryIdlePolicyTest" \
         "$tempdir/IdleRefreshPolicyTest" "$tempdir/LlccPolicyTest" "$tempdir/WifiWaitPolicyTest" \
         "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
-        "$tempdir/OskPolicyTest" "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test"
+        "$tempdir/OskPolicyTest" "$tempdir/TapAutoPolicyTest" "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test"
     rm -rf "$tempdir/stubs"
     rmdir "$tempdir"
 }
@@ -17,7 +17,7 @@ trap cleanup_policy_tests EXIT
 # These regressions are constexpr, so the checks need no executable.
 "${CXX:-c++}" -std=c++17 -fsyntax-only -Wall -Wextra -Werror -pedantic tests/TouchDisplayPolicyTest.cpp
 
-for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest; do
+for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest TapAutoPolicyTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
         "tests/$suite.cpp" -o "$tempdir/$suite"
     "$tempdir/$suite"
