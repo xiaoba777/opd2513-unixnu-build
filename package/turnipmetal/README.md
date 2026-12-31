@@ -24,8 +24,9 @@ The user also chose the full Y700 GPU platform (including A840Platform's GPU
 power/clock/ICC/DRV-2), so the required Y700 XNU support listed in
 `y700/XNU_DEPS.md` is part of the port. OPD's GPU/GMU OPP table has been
 generated from the OPD live.dts into `opd/y700/A840ProfileOpd.h`, and the OPD
-board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`; the full profile,
-CLX input and runtime AOP catalog are still being built.
+board windows/IRQs/streams into `opd/y700/BaldurGpuBoard.h`. The OPD
+`Profile.h` wrapper and runtime AOP-DB usage are in source; the real A840 CLX
+input and the 4K compile gate are still pending.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is

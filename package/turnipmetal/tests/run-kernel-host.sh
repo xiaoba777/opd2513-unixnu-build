@@ -90,6 +90,17 @@ echo "ok   a840-watch"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-context"
 echo "ok   a840-context"
 
+# OPD-generated board/RSCC/profile checks for the imported Y700 A840 stack.
+"${CXX:-c++}" -std=c++23 "${flags[@]}" \
+    -Iy700/drivers/soc/gpu/baldur -Iy700/drivers/soc/gpu \
+    -Iy700/drivers/soc/gpu/Sm8750Gpu -Iy700/drivers/soc/gpu/Sm8750Gpu/adreno830 \
+    -Iy700/drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750 \
+    -Iy700/drivers/soc/gpu/Sm8750Gpu/board -Iy700/drivers/common/include \
+    -Iy700/drivers/common/rpmh -Iy700/drivers/common/scm -Iopd/y700 \
+    tests/kernel/y700-board.cpp -o "$tempdir/y700-board"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/y700-board"
+echo "ok   y700-board"
+
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Ikernel/ArmSmmu4K tests/kernel/paged-boundaries.c kernel/ArmSmmu4K/ArmSmmu4KPaged.c \

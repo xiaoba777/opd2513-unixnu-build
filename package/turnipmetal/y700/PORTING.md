@@ -68,12 +68,12 @@ against `A840Power.h`.
 `bootKhz` is 826 MHz, Y700's A840 start frequency. This is a policy default,
 not an OPD hardware fact; OPD's stock initial-pwrlevel and its thermal policy
 still need to be checked. The rails/BCMs are not in this header: they come
-from OPD's live AOP command DB at runtime. The AOP profile should not contain
-Y700's compiled private `kPower`/`kArcAddress`/`kSh1` values; Y700's
-`A840Catalog` comparison must become an OPD runtime AOP decode. The A840 CLX
-operating limits come from the local A6XX catalog; the Linux `a6xx_catalog.c`
-is GPL-2.0-only and must not be copied into this repo. Generate CLX at build
-time from a local catalog, or otherwise keep those values out of Git.
+from OPD's live AOP command DB at runtime; the A840Catalog OPD adaptation
+below no longer compares them with Y700's compiled private tables. The A840
+CLX operating limits come from the local A6XX catalog; the Linux
+`a6xx_catalog.c` is GPL-2.0-only and must not be copied into this repo.
+Generate CLX at build time from a local catalog, or otherwise keep those
+values out of Git.
 
 ## OPD GPU board data
 
@@ -101,17 +101,40 @@ OPD window and ACTLR notes:
   OPD direct-write readback showed 0x301 after 0x303; use the driver default
   0x303 with the Y700 SMMU kit and check the readback on OPD hardware.
 
+## OPD AOP catalog and Profile
+
+`../opd/y700/Profile.h` supplies `kProfile` from `A840ProfileOpd.h` and
+`kClx`. The local OPD change to `A840Catalog.cpp` (recorded in `UPSTREAM`)
+removes the comparison with Y700's compiled `kPower`/`kArcAddress`/`kSh1`
+tables. The catalog still copies and structurally validates the live OPD AOP
+command DB at 0x81c60000 and exposes it to `A840Platform`, so OPD's own rails
+and BCMs are used. The A840Catalog boot path still gates loading on the boot
+argument `baldur-gpu-db=1`; the final 4K boot args/backend must set it and
+call `load()`.
+
+For CLX, compile-only builds define `A840_OPD_COMPILE_ONLY` and use
+`A840ClxPlaceholder.h`, which is the Y700 public protocol-test fixture and
+**not** A840 hardware operating limits. A bootable build does not define the
+macro and must provide `A840ClxOpd.h` with `kA840ClxOpd` generated from a
+local A6XX catalog; the GPL source values stay out of Git. Without that
+generated header the build fails instead of silently using the fixture.
+
 ## Still open
 
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
   resolves the IRQ and window data above and the OPD IDR2/IRQ-list match gives
   confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU
   ACTLR readback still need direct OPD confirmation.
-- Y700's `A840Profile` also contains CLX limits from the local A6XX catalog.
-  OPD needs that generated `kClx` input; it is not committed here. The full
-  OPD `Profile.h` wrapper and the runtime AOP catalog are not built yet.
+- The real A840 CLX operating limits are not available in this checkout. A
+  bootable image must generate `A840ClxOpd.h` from a local A6XX catalog; the
+  compile-only protocol fixture is not hardware data.
+- The runtime AOP catalog code is in source and its Profile/CLX fixture is in
+  the host tests. `A840Catalog.cpp` has not yet been compiled against the OPD
+  4K XNU headers, and the final boot arg/backend still needs to set
+  `baldur-gpu-db=1` and call `A840Catalog::load()`.
 - The full A840 sources still need the OPD 4K XNU headers/IOKit include set
-  (the board/static-assert headers and the RSCC bound compile host-side).
+  (the board/static-assert headers, RSCC bound and Profile/CLX fixture compile
+  host-side).
 - The Y700 `A840Platform` needs its Provider services. The user chose the full
   Y700 GPU platform, so `XNU_DEPS.md` lists the XNU RPMh/QMP/shared-word
   dependencies to port; the exact minimal set is not verified yet.

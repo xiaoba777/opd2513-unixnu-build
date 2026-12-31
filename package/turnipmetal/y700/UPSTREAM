@@ -23,6 +23,10 @@ Local OPD changes in this tree:
   OPD rsccBytes instead of gmuBase; OPD's GMU node starts below the RSCC window.
   The original imported SHA-256 was
   148d0f4c6b5520d014217e4c78354138aa922e3d546b2a00a78688e994359ad1.
+- drivers/soc/gpu/baldur/A840Catalog.cpp: OPD accepts the structurally
+  validated live AOP command DB; the Y700 compiled kPower/kArcAddress/kSh1
+  comparison is removed. The original imported SHA-256 was
+  79330aca2a3cd6165bf8e7e98d57902ed513015bb143a89534d8ba9f4a767af9.
 SHA-256:
 ebe1a7f4dea1f2300521cf6c8f9cbad3d4d76d0659c8ca0fee2645b02139499a  LICENSE
 d819b4a682d211b1ea28064c827efc4c4bf48b901719870fab90adef767ae8c0  LICENSES/BSD-2-Clause-Patent.txt
@@ -97,7 +101,7 @@ f13acb7d0b73a1f716ece8b973287bd6c66834cd322b0f1546cd10433d42cfbe  drivers/soc/gp
 24507644aff89a3851fcd28348ad60ba4f88d0e95a17f60c17c420f4ebfe87d4  drivers/soc/gpu/baldur/A840Bandwidth.h
 3662f3d99965963260b0a3d311c3026e97a0898e45fb1116cb5b993cccb83097  drivers/soc/gpu/baldur/A840BootMap.h
 ea70f2452a1d00c667fe04f1f300d71d9dc3217bf576f2da0f7847a1906e11f2  drivers/soc/gpu/baldur/A840Buffers.h
-79330aca2a3cd6165bf8e7e98d57902ed513015bb143a89534d8ba9f4a767af9  drivers/soc/gpu/baldur/A840Catalog.cpp
+fd2516a9085614a3c7115067384844767a8a00a4aeffd55174b4c1bd0a4f7d21  drivers/soc/gpu/baldur/A840Catalog.cpp
 f35184fb718701cf1af83ea4935538c585922071709af4c9af05685abe8243d9  drivers/soc/gpu/baldur/A840Catalog.h
 3d3f32c2d272b390b5d05606e0f9ffc316625b2c2cc0fd365beea10a81f1ac00  drivers/soc/gpu/baldur/A840Clock.h
 5dd8298034fad68169c957b58503807b11c5317c448e5a7faa822cca258223da  drivers/soc/gpu/baldur/A840Clx.h

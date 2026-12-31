@@ -16,23 +16,6 @@ using Area = A840Mappings::Area;
 static_assert(cmdDbBytes == Sm8750CmdDbBytes && !(cmdDbBase & 4095));
 constexpr unsigned first = cmdDbBase >> 12, last = first + cmdDbBytes / 4096 - 1;
 
-bool matches(const A840CommandDb &records) {
-    const auto &r = records.inputs;
-    const A840Rail *actual[] = {&r.gfx, &r.gmxc, &r.cx, &r.mx};
-    const A840Rail *expected[] = {&kPower.gfx, &kPower.gmxc, &kPower.cx, &kPower.mx};
-    for (unsigned i = 0; i < 4; ++i) {
-        if (records.arcAddress[i] != kArcAddress[i] || actual[i]->count != expected[i]->count) return false;
-        for (unsigned j = 0; j < expected[i]->count; ++j)
-            if (actual[i]->vlvl[j] != expected[i]->vlvl[j]) return false;
-    }
-    auto bcm = [](const Sm8750RpmhBcm &a, const Sm8750RpmhBcm &b) {
-        return a.addr == b.addr && a.unit == b.unit && a.width == b.width &&
-               a.vcd == b.vcd && a.present == b.present && a.aux_len == b.aux_len;
-    };
-    return bcm(r.sh0, kPower.sh0) && bcm(r.mc0, kPower.mc0) && bcm(r.acv, kPower.acv) &&
-           bcm(r.cn0, kPower.cn0) && bcm(records.sh1, kSh1);
-}
-
 A840Catalog::Result copy(const A840Controller::Mapping &view, Sm8750CmdDb &db) {
     using R = A840Catalog;
     if (view.physical != cmdDbBase || view.bytes != cmdDbBytes || !view.data) return R::Unavailable;
@@ -51,9 +34,11 @@ A840Catalog::Result copy(const A840Controller::Mapping &view, Sm8750CmdDb &db) {
         const uint32_t v = p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
         if (reader.words[i / 4] != v) return R::Changed;
     }
+    // OPD: the decoded records are the live OPD AOP data. Do not compare them
+    // with Y700's compiled private kPower/kArcAddress/kSh1 tables; a840CommandDb
+    // already validates that every required rail, ARC and BCM is present.
     A840CommandDb records{};
-    if (!a840CommandDb(db, records)) return R::Corrupt;
-    return matches(records) ? R::Ready : R::Mismatch;
+    return a840CommandDb(db, records) ? R::Ready : R::Corrupt;
 }
 } // namespace
 

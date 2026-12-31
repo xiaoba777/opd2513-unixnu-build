@@ -61,8 +61,10 @@ cross-checking.
 - Y700's generated `Profile.h` (OPP rows, rail/BCM inputs, CLX limits). OPD
   needs its own profile from OPD's GPU OPPs, command DB and catalog. OPD's
   GPU/GMU OPP rows are now generated from `live.dts` by `../opd/y700/gen_opp.py`
-  into `../opd/y700/A840ProfileOpd.h`; rails/BCMs are runtime AOP data and the
-  CLX limits still need a build-time source outside this repo.
+  into `../opd/y700/A840ProfileOpd.h`. `../opd/y700/Profile.h` supplies the OPD
+  profile and CLX wrapper; the local A840Catalog change takes rails/BCMs from
+  the live OPD AOP command DB. Compile-only builds use a protocol fixture;
+  bootable builds still need CLX generated outside this repo.
 - Y700's board-level generated `baldur/StockFirmware.h`; OPD replaces it with
   the metadata above. The wrapper still needs
   `-DSM8750_GPU_STOCK_FIRMWARE=\"baldur/StockFirmware.h\"` and
@@ -74,9 +76,9 @@ cross-checking.
 ## Current state
 
 The imported tree is not yet compiled against the OPD 4 KiB XNU. The next
-blockers are the full OPD profile/CLX, the runtime AOP catalog, and the XNU
-GPU-power support listed in `XNU_DEPS.md`. OPD's board and OPP headers are
-generated under
+blockers are the real A840 CLX input, the OPD 4K compile gate, and the XNU
+GPU-power support listed in `XNU_DEPS.md`. OPD's board, OPP and profile
+headers are generated under
 `../opd/y700/`; the old hand-written C2 A840 units under `../opd/` are still on
 the branch but are no longer the active hardware layer. Nothing here is linked
 into an XNU image and the tablet has not been touched.
