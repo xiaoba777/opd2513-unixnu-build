@@ -35,6 +35,7 @@ done
 # The display provider links only into the test that supplies the GpuStarted() stub.
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/TurnipMetalDisplayProvider.cpp -o "$tempdir/provider.o"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuAdapter.cpp -o "$tempdir/a840.o"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuRing.cpp -o "$tempdir/ring.o"
 
 for test in gpu-device sparse-memory surface-snapshot; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
@@ -65,6 +66,10 @@ echo "ok   a840-recover"
     "$tempdir/a840.o" -pthread -o "$tempdir/a840-space"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-space"
 echo "ok   a840-space"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-ring.cpp "$tempdir/ring.o" \
+    "$tempdir/a840.o" -pthread -o "$tempdir/a840-ring"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-ring"
+echo "ok   a840-ring"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
