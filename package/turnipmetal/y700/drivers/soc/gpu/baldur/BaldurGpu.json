@@ -1,0 +1,48 @@
+{
+  "copyright": "Copyright © 2026 UniXNU contributors; Copyright © 2026 NativeAdreno contributors",
+  "name": "BaldurGpu",
+  "bundle": "org.baldur.driver.BaldurGpu",
+  "version": "1.0.0",
+  "objects": "@OUT@/native-kexts/BaldurGpu/objects.json",
+  "start": "_native_kext_start",
+  "stop": "_native_kext_stop",
+  "libraries": {
+    "org.erhai.driver.ARMPlatformStandIn": "1.0.0",
+    "com.apple.iokit.IOGraphicsFamily": "1.0.0b1",
+    "com.apple.iokit.IOSurface": "1.0",
+    "com.apple.kpi.bsd": "18.0.0",
+    "com.apple.kpi.iokit": "18.0.0",
+    "com.apple.kpi.libkern": "18.0.0",
+    "com.apple.kpi.mach": "18.0.0",
+    "com.apple.kpi.private": "18.0.0",
+    "com.apple.kpi.unsupported": "18.0.0"
+  },
+  "personalities": {
+    "BaldurGpu": {
+      "CFBundleIdentifier": "org.baldur.driver.BaldurGpu",
+      "IOClass": "BaldurGpu",
+      "IOProviderClass": "IOPlatformExpertDevice",
+      "IOProbeScore": 100,
+      "IOMatchCategory": "BaldurGpu"
+    },
+    "AGXAccelerator": {
+      "CFBundleIdentifier": "org.baldur.driver.BaldurGpu",
+      "IOClass": "AGXAccelerator",
+      "IOProviderClass": "NativeAdrenoGpuPublished",
+      "IOMatchCategory": "IOAccelerator",
+      "MetalPluginName": "TurnipMetal",
+      "MetalPluginClassName": "TurnipMetalDevice",
+      "IOGLBundleName": "AppleMetalOpenGLRenderer",
+      "gpu-core-count": 6
+    }
+  },
+  "vtable": {
+    "class": "AGXAccelerator",
+    "base": "IOAccelerator",
+    "base_kext": "com.apple.iokit.IOGraphicsFamily",
+    "slots": 272,
+    "ignore_slots": [
+      16
+    ]
+  }
+}

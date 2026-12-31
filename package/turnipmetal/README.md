@@ -1,5 +1,22 @@
 # TurnipMetal C2 port (OPD2513)
 
+## Route change: Y700 Gen5 A840 hardware base (current)
+
+On 2026-12-31 the user chose to move the A840 kernel hardware layer from the
+hand-written C2 units to the current Y700 Gen5 (SM8850/A840) TurnipMetal
+stack. The imported vendor tree is under `y700/`; see its `README.md`,
+`UPSTREAM` and `SOURCES`. This branch is `c2-turnipmetal-y700`. The existing
+`c2-turnipmetal` branch and the verified 16 KiB NativeMetal image stay as the
+fallback. The C2 slices below are the previous hand-written hardware layer and
+remain for reference; they are no longer the active KMD base.
+
+The import is a logic/porting base only. No Y700 generated board or profile
+header is accepted as OPD2513 truth: `BaldurGpuBoard.h` and `Profile.h` are
+deliberately not imported, and the Y700-specific ICC/TCS/bandwidth assumptions
+in the source must be checked against OPD's live.dts and the hardware
+baseline before they are built into an image. The OPD firmware lengths and
+hashes are in `opd/y700/baldur/StockFirmware.h`; no firmware bytes are in Git.
+
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The
 existing 16 KiB NativeMetal image remains the fallback until TurnipMetal is
 validated on the tablet. The experimental path is a separate 4 KiB XNU image

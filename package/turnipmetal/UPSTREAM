@@ -8,6 +8,10 @@ GpuAbiVersion: 2 (gpu_abi.h)
 A840 shader chip target used by the built userland bundle: 0x44050a31
 Vendored: 2026-12-31
 
+The current route also imports the Y700 Gen5 A840 GPU hardware stack under
+y700/; its source, licence and per-file hashes are in y700/UPSTREAM. That
+import is a logic base only and does not supply OPD board addresses.
+
 The A840 changes are in kernel/GpuScheduler.cpp, kernel/GpuSpace.cpp and
 kernel/ArmSmmu4K/ArmSmmu4KPaged.{c,h}. The test-only host-scheduler race fix
 from upstream bfbdd3e ("tests: let active callbacks finish when taking manual

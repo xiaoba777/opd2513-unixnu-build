@@ -1,0 +1,59 @@
+# Sources of the imported Y700 Gen5 A840 GPU kext, from tools/build-support/baldur_driver.py
+# at legion-y700-macos c542ef4. Paths are relative to package/turnipmetal/y700/.
+# The TurnipMetal kernel core (kernel/ and kernel/ArmSmmu4K/) is compiled from
+# package/turnipmetal/kernel/ (upstream 20f5184 plus the OPD surface-wait additions).
+#
+# Y700 build roots (24 entries, including the four A840 SMMU kit C files and the
+# NativeKextGlue entry):
+drivers/soc/gpu/baldur/BaldurGpu.cpp
+drivers/soc/gpu/baldur/A840Controller.cpp
+drivers/soc/gpu/baldur/A840Translation.cpp
+drivers/soc/gpu/baldur/A840Irq.cpp
+drivers/soc/gpu/baldur/A840FaultIrq.cpp
+drivers/soc/gpu/baldur/A840Platform.cpp
+drivers/soc/gpu/baldur/A840Catalog.cpp
+drivers/soc/gpu/baldur/BaldurGpuSurvey.cpp
+drivers/soc/gpu/baldur/BaldurGpuPlatform.cpp
+drivers/soc/gpu/baldur/A840CpStart.cpp
+drivers/soc/gpu/baldur/A840GpuSpace.cpp
+drivers/soc/gpu/baldur/BaldurGpuHooks.cpp
+drivers/soc/gpu/baldur/BaldurGpuIdle.cpp
+drivers/soc/gpu/baldur/BaldurGpuWatch.cpp
+drivers/soc/gpu/baldur/BaldurGpuTries.cpp
+drivers/soc/gpu/baldur/BaldurGpuCoherence.cpp
+drivers/soc/gpu/baldur/BaldurGpuAccelerator.cpp
+drivers/soc/gpu/baldur/BaldurGpuDisplay.cpp
+drivers/soc/gpu/baldur/smmu/A840KitTables.c
+drivers/soc/gpu/baldur/smmu/A840KitContext.c
+drivers/soc/gpu/baldur/smmu/A840KitStreams.c
+drivers/soc/gpu/baldur/smmu/A840KitMmio.c
+drivers/common/kext/NativeKextGlue.cpp
+
+# Y700 shared sources:
+drivers/soc/gpu/VendorFirmware.cpp
+drivers/common/scm/Sm8750Scm.c
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Hfi.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830GmuFirmware.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoFirmware.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoSha256.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Cp.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoRing.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Rings.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoPwrup.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Zap.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/Adreno830Status.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830SelfTest.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoSmmuContext.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGmuContext.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoGpuContext.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/NativeAdrenoKernelTime.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Fence.cpp
+drivers/soc/gpu/Sm8750Gpu/adreno830/A830Irq.cpp
+drivers/soc/gpu/Sm8750Gpu/kits/AdrenoPM4/AdrenoPM4.c
+drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.c
+drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750AossQmp.c
+
+# Not in the upstream shared list: the Y700 kernel core and ArmSmmu4K C files.
+# OPD compile-only build should take those from package/turnipmetal/kernel/.
+# The OPD-generated board/profile headers and the OPD firmware metadata are
+# intentionally outside this vendor tree (see package/turnipmetal/opd/y700/).

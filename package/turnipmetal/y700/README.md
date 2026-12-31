@@ -1,0 +1,72 @@
+# Y700 Gen5 A840 GPU stack (OPD port, in progress)
+
+This is the imported A840 kernel hardware layer for the OPD2513 4 KiB XNU
+TurnipMetal route. On 2026-12-31 the user chose to move the hardware layer to
+the current Y700 Gen5 (SM8850, Adreno 840) TurnipMetal stack instead of
+continuing to hand-write it. This branch is `c2-turnipmetal-y700`; the previous
+`c2-turnipmetal` branch and its 16 KiB NativeMetal image stay as they were.
+
+The import is the minimal source/header closure of Y700's `BaldurGpu` kext
+build (`tools/build-support/baldur_driver.py`), with the Y700 owner's licence,
+notice and `SOURCES` list. See `UPSTREAM` for the source commit, what was left
+out and the SHA-256 of every file. No firmware or image bytes are imported.
+
+## Imported
+
+- The 24 GPU build roots: `BaldurGpu.cpp`, the A840 platform/controller,
+  translation, IRQ/fault, CP start, GPU space and catalog, the coherence,
+  watch, tries, idle and display units, the four `A840Kit*.c` SMMU files and
+`NativeKextGlue.cpp`.
+- The Y700 shared sources that those roots expect: the old A830/A840 GPU
+  platform, firmware validation, PMU/PWrup/ZAP/ring/fence/IRQ support, the
+  AdrenoPM4 kit, SCM/RPMh/AOSS-QMP helpers and the A840 SMMU kit's headers.
+- The required headers from Y700's `drivers/common/include`, `drivers/common/rpmh`,
+  `drivers/common/scm`, `drivers/soc/frametrace`, the board header directory
+  and the `AdrenoPM4` kit.
+- The `BaldurGpu` accelerator personality (`BaldurGpu.json`).
+- In `package/turnipmetal/opd/y700/baldur/StockFirmware.h`, OPD's own firmware
+  metadata: the same four Gen80200 names, OPD's lengths and OPD's SHA-256
+  values from `package/build-iceland-adreno840.py`. No firmware bytes.
+
+The TurnipMetal kernel core is not duplicated here. `SOURCES` says which Y700
+files are roots/shared sources and that the core and its `ArmSmmu4K` C files
+come from `package/turnipmetal/kernel/` (upstream `20f5184` plus the OPD
+surface-wait additions).
+
+## Hardware truth
+
+The imported Y700 source is a logic reference. It contains Y700 names and
+comments and uses a generated `BaldurGpuBoard`/`Profile`; none of those board
+values are in this tree. Under OPD's AGENTS.md rules, OPD addresses and sizes
+must come from the OPD `live.dts`/hardware baseline, not from the Y700 board.
+`BaldurGpuBoard.h` and `Profile.h` will therefore be OPD-generated and audited
+against that evidence. The Y700-specific ICC, RSC/TCS and bandwidth
+assumptions in the imported files (for example `A840Icc.h`,
+`A840HostBandwidth.h` and `BaldurGpuPlatform.cpp`) are candidates until that
+audit. `evidence/phase0/HARDWARE_BASELINE.md` is still absent from this
+checkout; the stock OPD2513 `live.dts` capture is available outside Git for
+cross-checking.
+
+## Not imported yet
+
+- Y700's generated `BaldurGpuBoard.h` (GPU/GMU/GPUCC windows, IRQs, SMMU
+  streams, UBWC/CCU and clock/domain ids). The OPD version must be derived from
+  OPD's `live.dts` and the existing A840 board code.
+- Y700's generated `Profile.h` (OPP rows, rail/BCM inputs, CLX limits). OPD
+  needs its own profile from OPD's GPU OPPs, command DB and catalog.
+- Y700's board-level generated `baldur/StockFirmware.h`; OPD replaces it with
+  the metadata above. The wrapper still needs
+  `-DSM8750_GPU_STOCK_FIRMWARE=\"baldur/StockFirmware.h\"` and
+  `package/turnipmetal/opd/y700` on the include path.
+- Y700's private inputs, tests, scripts and binaries, and the legacy NativeMetal
+  user path (`legacy/`, old user client/accelerator/publish sources). Some old
+  A830/A840 platform code is needed by the GPU stack and is present.
+
+## Current state
+
+The imported tree is not yet compiled against the OPD 4 KiB XNU. The next
+blockers are the two generated OPD headers, then the kext-vs-static-link choice
+and the XNU/IOGraphicsFamily pieces the provider needs. The old hand-written
+C2 A840 units under `../opd/` are still on the branch but are no longer the
+active hardware layer. Nothing here is linked into an XNU image and the tablet
+has not been touched.
