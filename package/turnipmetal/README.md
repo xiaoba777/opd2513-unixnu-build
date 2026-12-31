@@ -70,6 +70,28 @@ the fake GPU; `package/turnipmetal/tests/run-kernel-host.sh` builds and runs it.
 The compile-only archive includes the provider, but no bootable image links it
 yet.
 
+## Slice 3b: A840 adapter skeleton (host-only)
+
+`A840GpuAdapter.h/.cpp` defines pure forwarding `GpuRings`/`GpuWalker`/`GpuPower`
+wrappers over `A840RingOps` (7 callbacks), `A840WalkerOps` (5) and
+`A840PowerOps` (7). `switches()` is local; null callbacks fail closed or become
+no-ops for notifications. No register is touched and no OPD backend is linked
+yet.
+
+`A840GpuInfo.h` holds OPD2513's A840 values. The stock live.dts supplies the
+base chip id (`0x44050a01`, `qcom,ubwc-mode=6`); OPD's slice popcount produces
+the runtime chip id (`0x44050a31`), and its gDeviceInfo supplies GMEM, trap,
+bank and UBWC fields. The RAM budget currently follows Y700's formula; cores,
+the budget and the 1.5 GiB render reserve still need an OPD policy/fuse check.
+The referenced `evidence/phase0/HARDWARE_BASELINE.md` was not present in this
+checkout.
+
+The host gate is `tests/kernel/a840-adapter.cpp` (run by `run-kernel-host.sh`).
+The physical-ring policy, OPD ring/SMMU/power backend, 39-bit GpuSpace, budget/
+render reserve and link mode are explicit decisions still open; the adapter is
+not yet safe for a scheduler until its single/multi-ring contract is built and
+tested.
+
 The archive produced by this gate is not device-tested and is not sufficient
-for a bootable image: the GpuRings/GpuWalker/GpuPower hardware adapter and boot
-integration are later slices.
+for a bootable image: the OPD A840 backend, ring policy, GpuSpace/link
+integration and device-side validation are still to be built.

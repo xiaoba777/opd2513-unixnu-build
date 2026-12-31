@@ -23,7 +23,7 @@ flags=(
     -Wall -Wextra -Werror
     -fsanitize=address,undefined -fno-sanitize-recover=all
     -isystem "$tempdir/host"
-    -Itests/kernel/fake -Itests/kernel -Ikernel -Ikernel/ArmSmmu4K -I.
+    -Iopd -Itests/kernel/fake -Itests/kernel -Ikernel -Ikernel/ArmSmmu4K -I.
 )
 
 for source in kernel/ArmSmmu4K/*.c; do
@@ -34,6 +34,7 @@ for source in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.c
 done
 # The display provider links only into the test that supplies the GpuStarted() stub.
 "${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/TurnipMetalDisplayProvider.cpp -o "$tempdir/provider.o"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -c opd/A840GpuAdapter.cpp -o "$tempdir/a840.o"
 
 for test in gpu-device sparse-memory surface-snapshot; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" "tests/kernel/$test.cpp" "$tempdir/obj/"*.o \
@@ -45,6 +46,10 @@ done
     -pthread -o "$tempdir/display-provider"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/display-provider"
 echo "ok   display-provider"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-adapter.cpp "$tempdir/a840.o" \
+    -pthread -o "$tempdir/a840-adapter"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-adapter"
+echo "ok   a840-adapter"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
