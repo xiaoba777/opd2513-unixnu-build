@@ -1,25 +1,29 @@
 # Y700 A840 stack to OPD 4K XNU: port plan
 
-Status 2026-12-31. Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
-plus the OPD surface-wait additions in `package/turnipmetal/kernel/`.
+Status 2026-12-31 (R39). Source tree: Y700 `c542ef4`; TurnipMetal core `20f5184`
+plus the OPD surface-wait additions in `package/turnipmetal/kernel/`. The R39
+4K Y700 kernel candidate is linked and prelinked; it is still only a kernel,
+without a full host boot payload/addon or device validation.
 
 ## First 4K link: static, not a native kext
 
-The first OPD 4K image will statically link the Y700 GPU hardware layer. OPD's
-existing runtime `AGXAccelerator` (`opd/A840TurnipAccelerator.cpp`) and its
-`TurnipMetalDisplayProvider` stay; Y700's native-kext JSON/vtable and
-`AGXAccelerator` are not part of the image. OPD's board/display support and
-the 16 KiB NativeMetal fallback stay unchanged.
+The first OPD 4K Y700 image statically links the Y700 GPU hardware layer.
+OPD's runtime `A840TurnipAccelerator` (`opd/A840TurnipAccelerator.cpp`, which
+registers the `AGXAccelerator` OS class name at runtime) and its
+`TurnipMetalDisplayProvider` stay; the Y700 native-kext JSON/vtable/accelerator
+and the old compile-time `AGXAccelerator` class are not part of the image.
+OPD's board/display support and the 16 KiB NativeMetal fallback stay unchanged.
 
-The current OPD 4K output is a single prelinked MH_FILESET `kernel.macho`: the
-rebuilt native kernel entry plus retained Apple kexts, including
-`com.apple.iokit.IOSurface`. It contains the old AGXAccelerator KMD symbols and
-has no separate Y700 GPU kext payload. The first Y700 link is therefore into
-the native kernel entry, not a loadable Y700 kext. Calls from that entry to a
-retained kext use XnuPrelink `N_ABS .original` adapter stubs; the core now
-uses that mechanism for the 10 IOSurface methods (below).
+The R39 candidate is a single prelinked MH_FILESET `kernel.macho`: the rebuilt
+native kernel entry plus retained Apple kexts, including
+`com.apple.iokit.IOSurface`. It contains the Y700 static GPU layer; the old C2
+`_iceland_adreno840_probe` and old compile-time `AGXAccelerator` class are
+absent. It has no separate Y700 GPU kext payload. The Y700 link is into the
+native kernel entry, not a loadable Y700 kext. Calls from that entry to a
+retained kext use XnuPrelink `N_ABS .original` adapter stubs; the 10 IOSurface
+methods use that mechanism and were retargeted by the final prelink (below).
 
-Not linked into that first 4K image:
+Not linked into the kernel entry:
 
 - Y700 `BaldurGpuAccelerator.cpp`, `BaldurGpuDisplay.cpp`,
   `BaldurGpu.json` and `NativeKextGlue.cpp`.
@@ -31,10 +35,12 @@ Not linked into that first 4K image:
   reference, but they must not share the link with the Y700 hardware layer;
   the link gate filters all five. The Y700 `BaldurGpuWatch` path owns hang
   sampling.
-- The old OPD ArmSmmu4K programmer/kit from the C2 path. The Y700 A840 context
-  uses the new `ArmSmmu4KProgram`, `ArmSmmu4KContext` and
+- The conflicting symbols of the old OPD ArmSmmu4K kit from the C2 path. The
+  Y700 A840 context uses the new `ArmSmmu4KProgram`, `ArmSmmu4KContext` and
   `ArmSmmu4KPaged` objects from `package/turnipmetal/kernel/ArmSmmu4K`; the
-  link gate keeps these.
+  link gate keeps these. OPD's IrisMmu video driver still needs the upstream
+  4K Live/Program API, so a separate compatibility archive compiles those
+  three source files with three colliding names renamed (below).
 
 `BaldurGpuTries.cpp` is kept in the static object set because
 `BaldurGpuWatch.cpp` calls its none-stays counter I/O; automatic recovery
@@ -74,7 +80,124 @@ in `XNU_DEPS.md`. The ArmCpu and CPU-idle names are supplied by core bridges
 and the IOSurface methods by fixed-address adapters to the retained Apple
 kext. OPD's QMP/WCN/ADSP drivers now share the QMP/DRV-2 owner words and
 clear CMD_WAIT_FOR_CMPL after active requests. The relocatable link gate has
-no unresolved symbols; no XNU image has been rebuilt with the Y700 stack.
+no unresolved symbols; the R39 final kernel link and prelink include this
+stack (see above).
+
+## Final 4K Y700 kernel candidate (R39)
+
+R39 produced the first full 4K Y700 kernel link and prelink. This is a host
+kernel candidate, not a complete boot image: no host payload, `boot.img`, GPU
+addon, trust cache or runtime image has been built from it, and no device was
+touched.
+
+- Kernel: `.../out/iceland/macos-27.3-26C5035r/iceland_macos/kernel/kernel.macho`,
+  145,883,136 B, SHA-256
+  `3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`;
+  MH_FILESET, page size 4096.
+- Prelink: `kernel.json` reports `mapping_complete=true`, `missing={}` and
+  `allow_missing=false`; all **10/10** IOSurface `.original` redirects target
+  `com.apple.iokit.IOSurface`; 817 native original branches are retained. The
+  prelink input `mach.development.bcm2837.unstripped.noctf` has SHA-256
+  `a9118683d687b72df2972f66e9d22b6f6f41af79ad0b7512527f49404d758cc6`.
+- Symbols: `_baldur_gpu_probe`, `a840::A840TurnipAcceleratorPublish`,
+  `A840TurnipAcceleratorPublished`, `GpuStart`, `_sm8750_qmp_owner` and
+  `_sm8750_rpmh_drv2_owner` are present; the old C2
+  `_iceland_adreno840_probe` and compile-time `AGXAccelerator` class symbols
+  are absent. The runtime A840 accelerator registers the AGXAccelerator class
+  name at runtime.
+- Device patches: the compiled `iceland_cpuidle.c` contains the
+  `iceland_cpuidle_hold_mask` check, and the compiled `kern_exec.c` accepts
+  `/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist` in the GPU
+  addon probe.
+- Archives: TurnipMetal core 25 objects / 1,604,928 B; bootable Y700 A840
+  46 objects / 3,916,176 B, CLX header SHA-256
+  `c591274a1ea369a5b3654ddceb3b496d97d8a2db21f198c41b438267f4c84fd9`;
+  legacy compat 4 objects / 123,704 B; OPD Y700 display archive 14,442,024 B,
+  SHA-256
+  `0d9dc7e09c529589d4a6e604fac015296c2ebf29ef028c14b8fab23b1e0b830c`,
+  built with `--y700-gpu --output-dir build/native-legacy-display`.
+- Link gate: 20 of 25 core objects selected + 46 Y700 objects = 66; 464
+  undefined, 464 resolved against the baseline kernel (SHA-256
+  `34eb6a402292b6b2016af592f75eb3d1ccab0564b92ba0c64e60a3c2ca4c25ff`,
+  symbol reference only), 0 not in the baseline, 0 allowlisted; bootable
+  required and present; only `core/A840TurnipAccelerator.o` calls `GpuStart`.
+  The gate's combined object is 886,956 B, SHA-256
+  `d45900ee70ccb1da7bb625dd6ccd828be83673df11bef0fb3887deeea24dae2d`.
+
+The host worktree was based on `989c752` with these uncommitted profile files
+(saved in evidence `profile/`):
+
+- `configs/iceland_macos_defconfig`: 4K (`CONFIG_XNU_ARM64_16K_PAGES=n`) and
+  `CONFIG_XNU_NATIVE_ADRENO=n`; no `ICELAND_VM16K` compile flag.
+- `board.toml` archives, in order: Y700 legacy display
+  (`--y700-gpu --output-dir build/native-legacy-display`), TurnipMetal core
+  (`--compile-only`), bootable Y700 (`--bootable --clx-header
+  /Users/xiao/Documents/unixnu-opd2513/inputs/y700-clx/A840ClxOpd.h`), Y700
+  link gate (`--link-only --require-bootable`), compat builder, and
+  `prepare-iceland-y700-link.py` last. The old C2 GPU archive and
+  `iceland-gpu-dcvs` target are removed. The first GPU boot-argument profile is
+  already in `payload.kernel_args`, with the old C2 arguments removed;
+  `payload.runtime.gpu_addon` is still `false`.
+- `run-y700-final-kernel.sh` sets the final link inputs:
+
+```sh
+XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,$TREE/build/y700-a840-link/libTurnipMetal-y700-core.a -Wl,-force_load,$TREE/build/y700-a840/libY700A840.a $TREE/build/y700-a840-compat/libY700A840Compat.a"
+```
+
+**Final-link rule.** Do not pass the gate's `ld -r` combined object
+(`build/y700-a840-link/libTurnipMetalY700A840.o`) to the final XNU link. In
+R39 its 10 IOSurface adapter stubs lost their branch immediates and the final
+link resolved them to a common unrelated target, which XnuPrelink rejected
+(`Original stub disagrees with absolute symbol`). Directly force-loading the
+filtered core and Y700 archives (with the compat archive) fixed the prelink.
+The combined object remains a symbol-closure gate only.
+
+The gate needs an existing native kernel as a symbol baseline. Do not delete
+`build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837*` before
+the gate. `scripts/prepare-iceland-y700-link.py` removes the previous link
+outputs after the gate so that the final XNU link is rebuilt.
+
+The R39 gate baseline was the previous 4K prelink output
+(`mach...unstripped`, SHA-256 `34eb6a40...`); the final prelink input has
+SHA-256 `a9118683...` and the final prelinked kernel has SHA-256 `3ebf16d5...`.
+The complete final evidence is under
+`/Users/xiao/Documents/turnipmetal-opd/artifacts/y700-4k-kernel-final/` and
+on the Mac mini at
+`/Users/xiao/Documents/unixnu-opd2513/UniXNUBuild/backups/y700-4k-kernel-final-20261231/`.
+The latest host-suite log is
+`turnipmetal-opd/logs/y700-final-link-host-tests.log`.
+
+## Legacy GPU/SMMU compatibility archive
+
+The R39 final kernel also links
+`build/y700-a840-compat/libY700A840Compat.a`, built by
+`package/build-iceland-y700-compat.py` from 4 objects:
+
+- the upstream `ArmSmmu4KContext.c`, `ArmSmmu4KProgram.c` and
+  `ArmSmmu4KLive.c` sources, with
+  `ArmSmmu4KEncodeContext`, `ArmSmmu4KSyncContextTlb` and
+  `ArmSmmu4KSyncContextTlbPages` renamed to their `ArmSmmu4KLegacy*` names so
+  they coexist with the new Y700 kit;
+- `package/turnipmetal/opd/compat/IcelandLegacyGpuCompat.cpp`, which defines
+  the 17 retired C2/NativeMetal hooks that XNU still references from OPD
+  display/power code. Those hooks are intentionally inactive:
+  - `iceland_gpu_telemetry` and `iceland_gpu_policy_telemetry` report zeros;
+    `iceland_gpu_panel_sample`, `iceland_gpu_limit_status` and
+    `iceland_gpu_real_mhz` return zero; `iceland_gpu_sleep`,
+    `iceland_gpu_input_boost` and `iceland_gpu_display_latched` are no-ops.
+  - `native_adreno_fences`, `native_adreno_fences_detail` and
+    `native_adreno_surface_fence` return false; the old NativeMetal display
+    watch/wake hooks and `native_gpu_trace_*` are disabled.
+  - OPD thermal leveling therefore sees no GPU temperature and keeps its
+    absent-input fallback. The Y700 GPU heat input (`gHeatMilliC`) is still
+    not wired, so this must not be treated as a finished thermal/power policy.
+    The old C2 DCVS/boost/sleep/fence paths are not active in this route.
+
+`package/IcelandLegacyDisplayProbe.cpp` makes the optional old
+`iceland_adreno840_irq_diag` call a weak import and guards it. The final XNU
+link cannot leave even weak imports unresolved, so the compat archive also
+defines all 17 hooks. The contract is checked by
+`tests/Y700CompatContractTest.py`.
 
 ## OPD GPU/GMU OPPs
 
@@ -246,25 +369,29 @@ The Y700 archive no longer references `GpuStart` and defines
 `_baldur_gpu_probe`; the gate checks each input object and accepts only
 `core/A840TurnipAccelerator.o` as a `GpuStart` caller.
 
-Current result: 20 selected core objects + 46 Y700 objects = **66 objects**;
-combined object 886,956 bytes. (The gate rebuilds its filtered-core archive on
-each run, so the report records the combined object's per-run SHA-256.) `ld -r`
-is clean: no warnings (including arm64e ABI mismatches), no duplicate strong
-symbols. The combined object has 464 undefined symbols; all 464 are defined by
-the current 4K XNU baseline image, and 0 are not. `LINK_UNRESOLVED.txt` is
-empty; 0 are unexpected and 0 allowlist entries are stale.
+Final R39 result: 20 selected core objects + 46 Y700 objects = **66 objects**;
+combined object 886,956 bytes, SHA-256
+`d45900ee70ccb1da7bb625dd6ccd828be83673df11bef0fb3887deeea24dae2d`. (The
+gate rebuilds its filtered-core archive on each run, so the report records the
+combined object's per-run SHA-256.) `ld -r` is clean: no warnings (including
+arm64e ABI mismatches), no duplicate strong symbols. The combined object has
+464 undefined symbols; all 464 are defined by the baseline kernel image, and 0
+are not. `LINK_UNRESOLVED.txt` is empty; 0 are unexpected and 0 allowlist
+entries are stale.
 The only `GpuStart` caller among the selected objects is
 `core/A840TurnipAccelerator.o`.
 
-The R39 bootable pass used the generated CLX header and has the same 66-object
-and 464/464/0 counts. With `--require-bootable` the gate refuses a Y700
-archive built from the protocol fixture; the R39 combined bootable object has
-SHA-256 `c4049e117d74bba4ed48627888f0ad620548a39867bdbe596bbd2d44f02c424b`.
+The R39 final bootable pass used the generated CLX header and has the same
+66-object and 464/464/0 counts. With `--require-bootable` the gate refuses a
+Y700 archive built from the protocol fixture; the final Y700 archive has 46
+objects, 3,916,176 B and CLX header SHA-256
+`c591274a1ea369a5b3654ddceb3b496d97d8a2db21f198c41b438267f4c84fd9`.
 Compile-only evidence is retained under
 `turnipmetal-opd/artifacts/c2-slice-y700-a840*/` and
 `turnipmetal-opd/logs/c2-slice-y700-a840*`; bootable evidence is under
 `turnipmetal-opd/artifacts/y700-a840-bootable*/` and
-`turnipmetal-opd/logs/y700-a840-bootable-*`.
+`turnipmetal-opd/logs/y700-a840-bootable-*`; full-kernel evidence is under
+`turnipmetal-opd/artifacts/y700-4k-kernel-final/`.
 
 The allowlist is now empty. The previously expected
 `_sm8750_rpmh_drv2_owner`, `_sm8750_rpmh_write_batch` and `_sm8750_qmp_owner`
@@ -285,9 +412,10 @@ have 129/130 us exit latency, so the GPU's 1 us SCM-lock hold blocks them;
 larger requested caps are conservatively blocked. The idle entry did not read
 the hold mask in the base OPD PSCI patch, so
 `patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch` adds that check. The
-new patch is in the device series and dry-run applies to the current 4K source;
-no XNU image has been rebuilt with it. `tests/CpuIdleBridgeTest.cpp` checks the
-reference count, eight-slot exhaustion and invalid releases.
+new patch is in the device series and is built into the R39 final kernel; the
+compiled `.cache/xnu-work/osfmk/arm64/iceland_cpuidle.c` contains the hold-mask
+load/check. `tests/CpuIdleBridgeTest.cpp` checks the reference count, eight-slot
+exhaustion and invalid releases.
 
 The former IOSurface dependencies are supplied by fixed-address adapters
 generated from `package/turnipmetal/opd/iosurface-bindings-26C5035r.json`.
@@ -299,8 +427,10 @@ binding table pins kernelcache SHA-256
 `d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9` and the
 26C5035r collection slide. All 10 original addresses were checked against that
 kernelcache, and all 10 final targets against the retained IOSurface
-`__TEXT_EXEC` segment. The link gate passes with the adapters selected, but no
-final Y700 prelink has been run yet. The host test
+`__TEXT_EXEC` segment. The link gate passes with the adapters selected, and the
+R39 final Y700 XnuPrelink succeeded: `kernel.json` reports 10/10 targets owned
+by `com.apple.iokit.IOSurface`, 817 native original branches and
+`mapping_complete=true`. The host test
 `tests/IOSurfaceBindingsTest.py` and
 `turnipmetal-opd/logs/y700-iosurface-bindings-verification.log` record the pin
 and the checks.
@@ -317,9 +447,10 @@ word around their TCS transactions and clear CMD_WAIT_FOR_CMPL after each
 finish. The display late probe runs `baldur_gpu_probe` before
 `iceland_audio_probe`, so the GPU opens the QMP channel and ADSP later reuses
 it. `tests/QcomOwnerLockTest.cpp` checks tag ownership and interoperability.
-The OPD Y700 display archive was rebuilt with these changes (14,431,776 B,
-SHA-256 `3905710a483a1eb8f47b982c60f63a2257ac149c72677e999f95c9e903802033`);
-the final link still has to include the core owner-word objects. The display
+The final build rebuilt the OPD Y700 display archive with these changes
+(14,442,024 B, SHA-256
+`0d9dc7e09c529589d4a6e604fac015296c2ebf29ef028c14b8fab23b1e0b830c`); the
+R39 final link includes it with the core owner-word objects. The display
 build needed `ICELAND_ATH12K_OBJS_DIR=<UniXNUBuild>/ath12k-objs` on this host
 because the old `~/unixnu-out/iceland/ath12k-wifi-macos27` directory is absent.
 
@@ -348,13 +479,14 @@ real image. The external `armcpu_spi_attach` callback is C++ on both sides (XNU
 C-parameter bridge; C/C++ callback tables that do cross are covered by the
 ptrauth annotations.
 
-The current 4K XNU kernel image is read only for symbol lookup:
+The gate's baseline symbol reference is the previous 4K prelink output
 `build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped`
-(SHA-256 `9865c341029674c8a98356f2700b73f1a74a8eb72693a091badfd1b012e34922`).
-This is not the final XNU image link. The remaining XNU archives and the OPD
-static startup backend are still outside this first-link pair; the previous
-three RPMh/QMP dependencies are now in the pair. The link evidence is kept
-outside Git under
+(R39 gate SHA-256
+`34eb6a402292b6b2016af592f75eb3d1ccab0564b92ba0c64e60a3c2ca4c25ff`); its role
+is symbol lookup only. After the gate,
+`scripts/prepare-iceland-y700-link.py` removes the old link outputs so the final
+XNU relink runs against the freshly built archives. The R39 final candidate and
+its prelink are described above. Earlier slice evidence is kept outside Git under
 `turnipmetal-opd/artifacts/c2-slice-y700-a840-link/` and
 `turnipmetal-opd/logs/c2-slice-y700-a840-link-*`.
 
@@ -368,11 +500,10 @@ The gate checks that the probe object references `_baldur_gpu_probe` and not
 `build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The default
 build still produces the C2 archive at `build/native-legacy-display/`. The
 optional `--output-dir DIR` writes the same Y700-mode archive elsewhere; the
-final 4K builder can use
+R39 final profile uses
 `--y700-gpu --output-dir build/native-legacy-display` so build-xnu's
-`build/native-legacy-display/` input is the Y700-probe archive. The final Y700
-image builder must use the Y700 display archive and link the bootable Y700
-A840 archive.
+`build/native-legacy-display/` input is the Y700-probe archive. The final kernel
+link includes that archive.
 
 ## GPU boot arguments
 
@@ -384,10 +515,13 @@ and the active row, plus `gpu-metal=2` for the OPD TurnipMetal display
 provider and `gpu-addon=1 gpu-bundle-system=1` for the GPU addon that delivers
 TurnipMetal.bundle. It refuses `fb-gpu=1`, the old C2 display GPU hand-off.
 `package/check-baldur-bootargs.py` checks the source-level combinations, and
-the Y700 compile gate runs it against the profile. The profile is not applied
-to any image or `boot_a` yet; the final 4K image builder must add it, keep the
-addon flags, and remove the old C2 arguments (`iceland-gpu=11`, `gpu-metal=1`,
-`fb-gpu=1`). The 16 KiB fallback keeps its own command line.
+the Y700 compile gate runs it against the profile. The R39 host profile already
+uses it in `payload.kernel_args` and removes the old C2 arguments
+(`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`), but no host payload or boot image
+has been packed and `payload.runtime.gpu_addon` is still false. The next full
+image build must keep these arguments, enable the GPU addon and set both staging
+environments. `boot_a` was not touched; the 16 KiB fallback keeps its own
+command line.
 
 ## TurnipMetal userland addon staging
 
@@ -439,10 +573,11 @@ The device patch
 entry of the board's `patches/xnu-12377/series`, makes the probe also accept
 `/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist` (NativeMetal is
 still tried first). The patch applied and reverse-applied cleanly to the current
-4K `kern_exec.c` in a dry run; the 4K XNU image has not been rebuilt with it
-yet. The final image builder must apply the device series; without this patch a
-TurnipMetal-only addon never reaches stage 5 and `gpu-bundle-system=1` has no
-effect. The apply log is
+4K `kern_exec.c` in a dry run, and the R39 final kernel was built with the
+device series; its compiled `kern_exec.c` accepts the TurnipMetal bundle probe.
+Without the patch a TurnipMetal-only addon never reaches stage 5 and
+`gpu-bundle-system=1` has no effect; the patched behavior still needs a device
+boot. The apply log is
 `turnipmetal-opd/logs/y700-turnipmetal-gpu-addon-probe.log`.
 
 The same device series now includes
@@ -451,10 +586,11 @@ The same device series now includes
 `iceland_cpuidle_hold_mask` but `iceland_cpuidle_enter` never checked it, so
 `armcpu_psci_idle_hold` did not affect CPU idle. The new patch makes the idle
 entry fall through to WFI while any hold bit is set; the Y700
-`CpuIdleBridge.o` and the OPD USB hold rely on it. It applied and
-reverse-applied cleanly on a copy of the current 4K `iceland_cpuidle.c`, and
-dry-run applies to the live source tree; no XNU image has been rebuilt with it.
-The apply log is `turnipmetal-opd/logs/y700-cpuidle-hold-mask-patch.log`.
+`CpuIdleBridge.o` and the OPD USB hold rely on it. It applied and reverse-applied
+cleanly on a copy of the current 4K `iceland_cpuidle.c`, and the R39 final kernel
+was built with the device series; its compiled `iceland_cpuidle.c` contains the
+hold-mask check. The apply log is
+`turnipmetal-opd/logs/y700-cpuidle-hold-mask-patch.log`.
 
 Host validation against the real OPD 4K runtime addon (2026-12-31):
 
@@ -530,7 +666,7 @@ images and the launchd plist, and appends the helper's CDHash to the owner
 trust cache. The runtime writes `opd2513-gpu-firmware.json` with the verified
 contract and the built helper's CDHash. The path requires a generated
 GPU/boot-shims addon and a 4 KiB runtime; the four firmware bytes are not in
-Git, so the final image builder must set this variable.
+Git, so the next full image builder must set this variable.
 
 Host validation with the real `inputs/gpu-fw` files on the Mac mini
 (2026-12-31):
@@ -555,58 +691,52 @@ The test report, helper and combined addon are under
 `turnipmetal-opd/logs/y700-gpu-firmware-loader-test.log`. The host tests now
 compile/sign the helper and reject bad firmware metadata; the full
 `scripts/test-gpu-policy.sh` suite passes with `PreemptA840Test` skipped for
-the missing upstream checkout (latest full-suite log:
-`turnipmetal-opd/logs/y700-rpmh-qmp-host-tests.log`; the earlier
-firmware-focused run is
-`turnipmetal-opd/logs/y700-gpu-firmware-host-tests.log`). The latest
-full-suite log after adding the A840 CLX extractor test is
-`turnipmetal-opd/logs/y700-a840-clx-host-tests.log`. The Y700 compile/link
-gates also pass: 46 source objects / 3,916,176 B; 886,956 B combined; 0
-allowlisted, 0 unexpected/stale; no XNU link. No device boot has run: `BaldurGpu` service
-registration, the root IORegistry property set, launchd execution from Data
-and the platform's firmware preparation still need device validation.
+the missing upstream checkout. The latest full-suite log after the R39 compat
+move is `turnipmetal-opd/logs/y700-final-link-host-tests.log`; it includes the
+A840 CLX extraction test and `Y700CompatContractTest`. The R39 final kernel link
+now includes the 25-object core archive, the 46-object Y700 archive, the
+4-object compat archive and the rebuilt display archive (see the candidate
+section above). No device boot has run: `BaldurGpu` service registration, the
+root IORegistry property set, launchd execution from Data and the platform's
+firmware preparation still need device validation.
 
 ## Still open
 
+- The R39 Y700 build profile is not yet in Git: `configs/iceland_macos_defconfig`,
+  `board.toml` and `run-y700-final-kernel.sh` are host-worktree/evidence files on
+  top of `989c752`. Codify it as an opt-in portable profile while keeping the
+  16 KiB NativeMetal fallback default untouched.
 - `evidence/phase0/HARDWARE_BASELINE.md` is still absent. The live tree
   resolves the IRQ and window data above and the OPD IDR2/IRQ-list match gives
   confidence in the SMMU geometry, but SMMU NUMCB/NUMSMRG 21/24 and the GPU
   ACTLR readback still need direct OPD confirmation.
 - The A840 CLX generator `package/turnipmetal/opd/y700/gen_clx.py` and the
   archive builder's `--bootable --clx-header` mode are now in place; the R39
-  host gate compiled and linked the bootable archive. The local catalog
-  excerpt came from the public A840 CLX patch and is kept outside Git; if the
-  maintainer's private y38 catalog differs, regenerate the header and rebuild.
-  The final 4K XNU image/prelink and device validation remain. The gates take
-  the 4 KiB page state from the 4K XNU compile record; they do not prove the
-  built kernel's page size.
+  final kernel used this bootable archive and its prelink is complete. The local
+  catalog excerpt came from the public A840 CLX patch and is kept outside Git; if
+  the maintainer's private y38 catalog differs, regenerate the header and
+  rebuild. Device validation remains; the host prelink input came from the 4K
+  compile record and emitted a page-4096 MH_FILESET, but a device boot is still
+  the first real page-size check.
 - The runtime AOP catalog code compiles in the Y700 gate, the boot profile
   sets `baldur-gpu-db=1`, and the included `BaldurGpu::prepare` calls
   `A840Catalog::load()`. The runtime wrapper can now stage the firmware helper
   and images (above); the service and delivery still need a device boot.
-- The first link pair (20 selected core + 46 Y700 objects) passes the
-  relocatable gate with no unresolved symbols, but the final XNU image link
-  has not been attempted. The rest of the XNU archives, the rebuilt Y700
-  display archive (built with `--y700-gpu` and the updated OPD power/audio
-  objects), the core owner-word objects and the staged GPU firmware helper
-  must join it. The final prelink must retarget the 10 generated IOSurface
-  adapters; XnuPrelink has not yet run with the Y700 kernel. The shared
-  QMP/RPMh lock integration still needs a device boot. `LINK_UNRESOLVED.txt`
-  must remain empty. The final image builder and link gate must use the
-  bootable Y700 archive (`--bootable --clx-header`) and
-  `--require-bootable`.
-- Two device patches are in the board series and dry-run apply to the current
-  4K source: `iceland-turnipmetal-gpu-addon-probe.patch` (`kern_exec.c`) and
-  `iceland-cpuidle-honor-hold-mask.patch` (`iceland_cpuidle.c`). No 4K XNU
-  image has been rebuilt with either. The final builder must apply the series
-  so that `gpu-bundle-system=1` works with a TurnipMetal-only addon and the
-  Y700 CPU-idle hold is effective.
-- The Y700 `A840Platform`'s Provider services remain part of the final wiring.
-  Its three XNU RPMh/QMP names are supplied by the core bridge and OPD's
+- The R39 final kernel link and prelink are complete (candidate above),
+  including the Y700 display archive, the core owner-word objects and the legacy
+  compat archive. The shared QMP/RPMh lock integration and the Y700 GPU stack
+  still need a device boot; `LINK_UNRESOLVED.txt` must remain empty. No full host
+  boot payload, `boot.img`, GPU addon or trust cache has been produced. The
+  legacy GPU hooks and Y700 GPU heat/thermal wiring remain open (see the
+  compatibility section above).
+- Both device patches are now built into the R39 final kernel (compiled-source
+  checks above). Their runtime effect still needs a device boot; future rebuilds
+  must keep the device series applied.
+- The Y700 `A840Platform`'s Provider services and its XNU RPMh/QMP names are
+  part of the final link. The names are supplied by the core bridge and OPD's
   shared owner-lock changes rather than Y700's kernel RPMh/QMP patches; the
   GCC/SCM shared words are owned by `SharedWords.cpp` in the static stack.
-  `LINK_UNRESOLVED.txt` is empty. The final image builder must link the core
-  owner-word objects with the rebuilt OPD display archive.
+  Runtime behavior still needs a device boot.
 - The first static KMD's level-12 publish now hands the Y700 config to the OPD
   runtime accelerator, and the link gate requires
   `core/A840TurnipAccelerator.o` to be the only `GpuStart` caller. `GpuStart`
@@ -614,17 +744,19 @@ and the platform's firmware preparation still need device validation.
   archive now includes the Y700 firmware/platform service (`BaldurGpu.cpp`) and
   exports `baldur_gpu_probe()`. The display gate now has an opt-in
   `--y700-gpu` mode that selects `baldur_gpu_probe` and writes its own archive;
-  the default display archive still calls the old C2 probe. The final Y700
-  image builder must use the Y700 display archive and link the Y700 and core
-  archives.
+  the default display archive still calls the old C2 probe. The R39 final kernel
+  uses the Y700 display archive and links the Y700 and core archives; the
+  level-12 handoff and `baldur_gpu_probe` are present.
   The OPD-adapted firmware helper is staged by the runtime wrapper when
-  `OPD_GPU_FIRMWARE_DIR` is set; the final builder must set that variable and
-  verify delivery on the tablet.
+  `OPD_GPU_FIRMWARE_DIR` is set; the next full image builder must set that
+  variable and verify delivery on the tablet.
 - The external TurnipMetal plugin bundle (Turnip, metal2vulkan and the Metal
   front end) is staged by the runtime wrapper when `OPD_TURNIPMETAL_BUNDLE` is
   set, as above, but the bundle itself is still not vendored here and the
   plugin/compiler loading through the addon union is not device-validated.
-  The final builder must set the environment and generate an addon.
+  The final kernel has the addon-probe patch, but no full GPU addon has been
+  generated; the next builder must set `OPD_TURNIPMETAL_BUNDLE` and generate
+  the addon.
 - The GPU ICC bandwidth constants are Y700 measurements (idle average 4,728,793
   kBps including a 3,728,793 kBps display share; work peak 5,414,400 kBps).
   OPD's 3392x2400@144 panel has about 22% more pixels/s than Y700's
@@ -634,9 +766,11 @@ and the platform's firmware preparation still need device validation.
 - The current `payload.img` is 200 MiB (`size_mib = 200`). In the staging
   test, TurnipMetal plus the GPU firmware helper took the addon from
   11,952,448 B to 13,644,632 B, a 1,692,184 B (1.61 MiB) increase. The final
-  builder must check the packed payload and keep any `size_mib` increase
+  full-image builder must check the packed payload and keep any `size_mib` increase
   within OPD2513P's 224 MiB trailer limit.
 - The GPU boot-argument profile in `../opd/y700/BOOT_ARGS.md` is validated by
-  the compile gate but is not applied to a 4K image or `boot_a` yet. The final
-  image builder must add it, keep `gpu-addon=1` and `gpu-bundle-system=1`, and
-  remove the old C2 arguments (`iceland-gpu=11`, `gpu-metal=1`, `fb-gpu=1`).
+  the compile gate and is already in the host profile's `payload.kernel_args`,
+  but it has not been packed into a 4K payload or boot image and
+  `payload.runtime.gpu_addon` is still false. The next full image builder must
+  pack it, keep `gpu-addon=1` and `gpu-bundle-system=1`, enable and stage the GPU
+  addon, and verify it. `boot_a` was not touched.

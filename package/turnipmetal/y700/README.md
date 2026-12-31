@@ -105,69 +105,66 @@ The gate verifies every file in `UPSTREAM` against its SHA-256 (154 files at
 this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
 
-`package/link-iceland-y700-a840.py` combines the intended first static core
-selection (20 of the 25 core archive objects; the five old C2 A840GpuAdapter,
+`package/link-iceland-y700-a840.py` combines the final static core selection
+(20 of the 25 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 46 Y700 objects. The 66-object relocatable link has
-no linker warnings; 464 symbols are undefined, 464 resolve against the current
-4K XNU baseline, and 0 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). No XNU link symbol is left in `LINK_UNRESOLVED.txt`; the
-remaining blockers are the final OPD 4K XNU image/prelink, the remaining
-startup/accelerator/display wiring, and device validation.
+are filtered out) with the 46 Y700 objects. The R39 66-object relocatable link
+has no linker warnings; 464 symbols are undefined, 464 resolve against the
+baseline kernel, and 0 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). `LINK_UNRESOLVED.txt` is empty. The final kernel link and
+prelink are complete; remaining work is a full host boot payload/addon and
+device validation.
 
 The R39 bootable mode removes `A840_OPD_COMPILE_ONLY` and compiles with the
 generated `A840ClxOpd.h`; 46 objects, a 3,916,176 B archive and the 66-object
-link passed. `package/link-iceland-y700-a840.py --require-bootable` refuses a
-compile-only fixture archive. No final Y700 XNU image has been built yet.
+link passed. The gate's `--require-bootable` refuses a compile-only fixture
+archive. The R39 final kernel (145,883,136 B, SHA-256
+`3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`) used that
+bootable archive and completed the XNU link/prelink. It also links the separate
+legacy compat archive; the gate's `ld -r` combined object is validation-only
+(direct-link rule in `PORTING.md`).
 
 The core's `ArmCpuBridge.o`, `CpuIdleBridge.o`, the two generated IOSurface
 binding objects and `RpmhQmpBridge.o` supply the Y700 ArmCpu, cpuidle,
 IOSurface, QMP and DRV-2 owner/batch names. OPD's QMP lock and its WCN/ADSP
-RPMh paths now share the owner words and clear CMD_WAIT_FOR_CMPL after active
+RPMh paths share the owner words and clear CMD_WAIT_FOR_CMPL after active
 transactions, so the GPU's DRV-2 owner lock and idle checks interoperate with
-the existing OPD power drivers. The CPU-idle hold becomes effective in OPD's
-idle path only after the new
-`iceland-cpuidle-honor-hold-mask.patch` is built into XNU. The IOSurface
-adapters are retargeted by XnuPrelink to the retained
-`com.apple.iokit.IOSurface` kext; no final Y700 prelink has been run yet.
+the existing OPD power drivers. The CPU-idle hold is built into the R39 final
+kernel (the compiled `iceland_cpuidle.c` contains the hold-mask check). The
+final prelink retargeted all 10 IOSurface adapters to the retained
+`com.apple.iokit.IOSurface` kext and reported `mapping_complete=true`.
 
-The link gate now requires `core/A840TurnipAccelerator.o` to be the only
-selected object referencing `GpuStart`; the Y700 platform's own publish/start
-path was removed. The core `GpuStart` still rejects a repeated or concurrent
-start with `kIOReturnBusy`. The link gate also requires the Y700 archive to
-define `baldur_gpu_probe`. The OPD boot probe still calls the old C2 GPU probe
-by default, but `package/build-iceland-legacy-display.py --y700-gpu` now
-compiles it to call `baldur_gpu_probe` and writes its archive to
-`build/native-legacy-display-y700/libNativeLegacyDisplay.late.a`. The final
-Y700 image builder must use that rebuilt display archive, link the core
-owner-word objects and this Y700 archive. The display archive has been rebuilt
-with the shared OPD QMP/RPMh lock changes (14,431,776 B). On this host that
-build needed `ICELAND_ATH12K_OBJS_DIR=<UniXNUBuild>/ath12k-objs` because the
+The link gate requires `core/A840TurnipAccelerator.o` to be the only selected
+object referencing `GpuStart`; the Y700 platform's own publish/start path was
+removed. `GpuStart` still rejects a repeated or concurrent start with
+`kIOReturnBusy`. The OPD boot probe still calls the old C2 GPU probe by default,
+but `package/build-iceland-legacy-display.py --y700-gpu` compiles it to call
+`baldur_gpu_probe`. The R39 final profile uses that mode with
+`--output-dir build/native-legacy-display`; the final display archive is
+14,442,024 B (SHA-256
+`0d9dc7e09c529589d4a6e604fac015296c2ebf29ef028c14b8fab23b1e0b830c`). On this host
+the build needed `ICELAND_ATH12K_OBJS_DIR=<UniXNUBuild>/ath12k-objs` because the
 old `~/unixnu-out/iceland/ath12k-wifi-macos27` object directory is absent.
-The OPD-adapted firmware helper source and plist are in `../opd/y700/firmware/`
-and `scripts/build-opd2513-runtime.py` builds/signs it with the four verified
-gen80200 images when `OPD_GPU_FIRMWARE_DIR` is set. The first GPU boot-argument
-profile and its deferred thermal/display options are in
-`../opd/y700/BOOT_ARGS.md`; the profile now includes
-`gpu-addon=1 gpu-bundle-system=1` and refuses `fb-gpu=1`, and the final builder
-still has to apply it. The runtime can also stage an external prebuilt
-`TurnipMetal.bundle` into the GPU addon and owner trust cache when
-`OPD_TURNIPMETAL_BUNDLE` is set; the final builder must generate an addon and
-set both environments. The device series also contains
-`iceland-turnipmetal-gpu-addon-probe.patch`, which makes the macOS addon-ready
-probe accept `TurnipMetal.bundle` as well as NativeMetal; it is dry-run applied
-to the current 4K `kern_exec.c` but is not yet built into an image. The series
-also includes `iceland-cpuidle-honor-hold-mask.patch` for the CPU-idle bridge;
-neither patch is built into an image. Device
-validation of the firmware helper, plugin and compiler through the addon union
-is still pending; see `PORTING.md`.
 
-OPD's board, OPP and profile headers are generated under `../opd/y700/`; the
-old hand-written C2 A840 units under `../opd/` are still on the branch but are
-not in the first Y700 link. The current 4K output is a single prelinked
-MH_FILESET `kernel.macho`: the rebuilt native kernel entry plus retained Apple
-kexts, including `com.apple.iokit.IOSurface`. The Y700 hardware layer still
-links into the kernel entry, not as a separate kext; its calls to retained
-kexts use XnuPrelink N_ABS adapters. No XNU image has been built with the Y700
-core, its IOSurface bindings or the shared OPD QMP/RPMh locks, and the tablet
-has not been touched.
+The OPD-adapted firmware helper source and plist are in `../opd/y700/firmware/`;
+`scripts/build-opd2513-runtime.py` builds/signs it with the four verified
+gen80200 images when `OPD_GPU_FIRMWARE_DIR` is set. The first GPU boot-argument
+profile is in `../opd/y700/BOOT_ARGS.md`; the R39 host profile has it in
+`payload.kernel_args` and refuses `fb-gpu=1`, but `payload.runtime.gpu_addon` is
+still false. No full GPU addon has been built; the next full image builder must
+set `OPD_GPU_FIRMWARE_DIR` and `OPD_TURNIPMETAL_BUNDLE` and generate the addon.
+The device series also contains
+`iceland-turnipmetal-gpu-addon-probe.patch` and
+`iceland-cpuidle-honor-hold-mask.patch`; both are built into the R39 final
+kernel (compiled-source checks in `PORTING.md`). Device validation of the
+firmware helper, plugin and compiler through the addon union, the shared locks
+and the thermal/telemetry wiring is still pending.
+
+OPD's board, OPP and profile headers are generated under `../opd/y700/`; the old
+hand-written C2 A840 units under `../opd/` are still on the branch but are not in
+the Y700 link. The R39 output is a single prelinked MH_FILESET `kernel.macho`:
+the rebuilt native kernel entry plus retained Apple kexts, including
+`com.apple.iokit.IOSurface`. The Y700 hardware layer links into the kernel entry,
+not as a separate kext; its calls to retained kexts use XnuPrelink N_ABS
+adapters. No full host boot payload or boot image has been built, no device boot
+has run, and the tablet has not been touched.

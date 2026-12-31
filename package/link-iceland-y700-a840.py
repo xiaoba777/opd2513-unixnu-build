@@ -7,9 +7,15 @@ gate archive into one arm64e relocatable object with `ld -r`.  The retired C2
 A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
 A840GpuHangMonitor objects are removed from the core archive before linking.
 The old hang monitor is retired with them: the Y700 BaldurGpuWatch path owns
-hang sampling in this route.  It never links the objects into an XNU image,
-builds a bootable image or touches the tablet.  The existing 4K XNU kernel
-image is read only as a symbol reference for unresolved-symbol classification.
+hang sampling in this route.  This gate does not run the final XNU link, build
+a bootable image or touch the tablet.  The existing 4K XNU kernel image is read
+only as a symbol reference for unresolved-symbol classification.
+
+The `ld -r` combined object is a validation-only artifact.  Do not pass it to
+the final XNU link: in R39 its 10 IOSurface N_ABS `.original` adapter stubs lost
+their branch immediates and XnuPrelink rejected the result.  The final link
+must force-load the filtered core archive and Y700 archive directly and add the
+legacy compatibility archive; see `package/turnipmetal/y700/PORTING.md`.
 
 Checks:
 - both archive reports match the archive contents and record the C-ABI

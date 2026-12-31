@@ -581,7 +581,7 @@ extern "C" void opd2513_log_putc(char c);
 extern "C" volatile uint32_t armcpu_smp_running __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_core_timer[8] __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_core_sgi[8] __attribute__((weak_import));
-extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]);
+extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]) __attribute__((weak_import));
 extern "C" volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions, native_gop_gpu_failures;
 
 static void fb_opd_puts(const char *s) {
@@ -671,7 +671,7 @@ void fbStatsReport(void *, wait_result_t) {
             }
         }
         uint32_t girq[6] = {};
-        iceland_adreno840_irq_diag(girq);
+        if (&iceland_adreno840_irq_diag) iceland_adreno840_irq_diag(girq);
         const uint64_t copyN = native_legacy_copy_n;
         const uint64_t copySum = native_legacy_copy_sum;
         const uint64_t dCopy = copyN - prevCopyN;

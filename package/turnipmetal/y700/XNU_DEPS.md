@@ -1,17 +1,23 @@
 # Y700 GPU platform: XNU dependencies for OPD 4K XNU
 
-Status 2026-12-31. The user chose the full Y700 GPU platform, including
+Status 2026-12-31 (R39). The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
 OPD 4K XNU tree. The GPU platform's ArmCpu, CPU-idle, IOSurface and RPMh/QMP
 names are now supplied by core bridges/adapters and OPD's shared owner-lock
-changes; no XNU source change was needed for the RPMh/QMP closure. The device
-series carries two dry-run XNU patches (GPU addon probe and cpuidle hold mask);
-no image has been rebuilt with the Y700 stack or them. The current relocatable
-link gate records the exact closure in
-`package/turnipmetal/y700/LINK_UNRESOLVED.txt` (now empty); this file explains
-the owners and the bridge assumptions. The gate read the current 4K XNU kernel
-image only as a symbol reference; no XNU source was changed for it.
+changes; no XNU source change was needed for the RPMh/QMP closure. The R39 4K
+Y700 kernel candidate is linked and prelinked (145,883,136 B, SHA-256
+`3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`), and both
+device patches (GPU addon probe and cpuidle hold mask) are compiled into it.
+The final prelink reports `mapping_complete=true`, 10/10 IOSurface `.original`
+redirects to `com.apple.iokit.IOSurface` and 817 native original branches. The
+relocatable gate resolves 464/464 and
+`package/turnipmetal/y700/LINK_UNRESOLVED.txt` is empty. The final link does not
+use the gate's `ld -r` combined object: it force-loads the filtered core and
+Y700 archives and adds the legacy compat archive. This is still only a kernel;
+no full host payload or boot image, GPU addon, or device validation. The gate
+reads the 4K XNU kernel image only as a symbol reference; no XNU source was
+changed for it.
 
 ## Symbols the GPU platform needs
 
@@ -47,10 +53,11 @@ not part of the imported tree.
 
 ## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has no unresolved symbols;
-`package/turnipmetal/y700/LINK_UNRESOLVED.txt` is empty. The former RPMh/QMP
-entries and the 10 IOSurface names are supplied by the core archive (see
-below).
+The core + Y700 relocatable gate has no unresolved symbols and
+`package/turnipmetal/y700/LINK_UNRESOLVED.txt` is empty. Its combined object is
+a closure gate only; the final link uses the separate archives (see the build
+constraints). The former RPMh/QMP entries and the 10 IOSurface names are
+supplied by the core archive (see below).
 
 - `armcpu_spi_set_enabled` is supplied by the OPD bridge
   `package/turnipmetal/opd/ArmCpuBridge.cpp`. OPD's ArmCpu exports
@@ -71,9 +78,9 @@ below).
   blocked. The base OPD PSCI patch stored `iceland_cpuidle_hold_mask` but
   `iceland_cpuidle_enter` never checked it. The new
   `patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch` adds that check;
-  it dry-run applies to the current 4K source, but no XNU image has been
-  rebuilt with it. `tests/CpuIdleBridgeTest.cpp` covers refcounting, slot
-  exhaustion and invalid handles. The core gate compiles the bridge as
+  it is built into the R39 final kernel, and the compiled
+  `iceland_cpuidle.c` contains the hold-mask check. `tests/CpuIdleBridgeTest.cpp`
+  covers refcounting, slot exhaustion and invalid handles. The core gate compiles the bridge as
   `CpuIdleBridge.o`, and the link gate selects it.
 - The former RPMh/QMP dependencies are supplied by
   `package/turnipmetal/opd/RpmhQmpBridge.cpp` and shared owner-lock changes in
@@ -87,11 +94,11 @@ below).
   `CMD_WAIT_FOR_CMPL` after finish. The display late probe runs
   `baldur_gpu_probe` before `iceland_audio_probe`, so the GPU opens the QMP
   channel and ADSP later reuses it. `tests/QcomOwnerLockTest.cpp` checks tag
-  ownership and interoperability. The OPD Y700 display archive was rebuilt
-  with these changes at 14,431,776 B (SHA-256
-  `3905710a483a1eb8f47b982c60f63a2257ac149c72677e999f95c9e903802033`); its
-  audio/ADSP and power/WCN objects compiled. The final image must link the core
-  owner-word objects and the rebuilt display archive. The display build
+  ownership and interoperability. The final build rebuilt the OPD Y700 display
+  archive with these changes at 14,442,024 B (SHA-256
+  `0d9dc7e09c529589d4a6e604fac015296c2ebf29ef028c14b8fab23b1e0b830c`); its
+  audio/ADSP and power/WCN objects compiled. The R39 final kernel linked it with
+  the core owner-word objects. The display build
   required `ICELAND_ATH12K_OBJS_DIR=<UniXNUBuild>/ath12k-objs` on this host
   because the old `~/unixnu-out/iceland/ath12k-wifi-macos27` directory is
   absent.
@@ -107,12 +114,22 @@ below).
   collection slide `0x1f000000000`. All 10 original addresses were checked
   against that kernelcache, and all 10 final targets were checked in the
   IOSurface `__TEXT_EXEC` segment. The link gate passes with the adapters
-  selected, but the final Y700 prelink is still unbuilt, so XnuPrelink has not
-  yet validated the 10 new redirects. `tests/IOSurfaceBindingsTest.py` and
+  selected, and the R39 final prelink validated all 10 redirects
+  (`kernel.json`: owner `com.apple.iokit.IOSurface`, 817 native original
+  branches, `mapping_complete=true`). `tests/IOSurfaceBindingsTest.py` and
   `turnipmetal-opd/logs/y700-iosurface-bindings-verification.log` record the pin
   and checks. The TurnipMetal user client and surface cache use these methods;
   the `IOSurfaceDeviceCache` callback still has the compile-time ptrauth
   discriminator check in `GpuSurfaceCache.cpp`.
+
+- The final XNU link also adds `libY700A840Compat.a`. It compiles the upstream
+  old ArmSmmu4K Context/Program/Live sources with three colliding names renamed
+  to `ArmSmmu4KLegacy*` for OPD IrisMmu, and defines 17 retired C2/NativeMetal
+  hooks in `package/turnipmetal/opd/compat/IcelandLegacyGpuCompat.cpp`. Those
+  hooks report no old GPU data (zero telemetry, no-op boost/sleep/fence/trace),
+  so OPD thermal leveling keeps its absent-GPU-temperature fallback. The Y700
+  GPU heat input is still unwired; see PORTING's compatibility section. This
+  archive is required because XNU rejects unresolved weak imports.
 
 The previously expected Y700 GPU helper functions are now supplied by the
 static Y700 stack. `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and
@@ -125,8 +142,9 @@ shared words and must not be duplicated.
 
 The link gate fails on any undefined symbol not in the allowlist and on stale
 allowlist entries. The allowlist is empty now and must remain empty for the
-final link. The full host suite passes, including `QcomOwnerLockTest`; the
-latest log is `turnipmetal-opd/logs/y700-rpmh-qmp-host-tests.log`.
+final link. The full host suite passes, including `QcomOwnerLockTest`,
+`A840ClxHeaderTest` and `Y700CompatContractTest`; the latest log is
+`turnipmetal-opd/logs/y700-final-link-host-tests.log`.
 
 ## Candidate Y700 XNU patches
 
@@ -171,10 +189,21 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
 
 ## OPD 4K build constraints
 
-- The 4K XNU tree currently has `CONFIG_XNU_NATIVE_ADRENO=y` and the old
-  `libAdreno740` path. The TurnipMetal 4K build must not link that old GPU
-  archive, old ArmSmmu4K kit, or old `NativeAdreno*` context alongside the
-  Y700 A840 platform.
+- The R39 Y700 4K profile sets `CONFIG_XNU_NATIVE_ADRENO=n` and has no VM16K
+  compile flag; the default 16 KiB NativeMetal profile remains untouched. The
+  Y700 build must not link the old Adreno740 archive or old `NativeAdreno*`
+  context alongside the Y700 A840 platform. The old ArmSmmu4K kit is used only
+  through the separate compat archive with renamed API, never as the old
+  conflicting objects.
+- The R39 final link force-loads the filtered core archive and the Y700
+  archive, then adds `libY700A840Compat.a`. Do not pass the gate's `ld -r`
+  combined object to the final XNU link: in R39 it corrupted the 10 IOSurface
+  adapter branch stubs and XnuPrelink rejected them. The combined object is for
+  symbol-closure validation only. The compat archive supplies the renamed
+  upstream SMMU Live/Program API for IrisMmu and 17 inactive old GPU hooks; see
+  PORTING's final candidate/compat sections. Because those hooks report no GPU
+  temperature, OPD thermal leveling remains on its absent-input fallback until
+  the Y700 GPU heat/telemetry wiring is added.
 - OPD's 4K XNU has `pmap_has_managed_page`, `ml_memory_probe` and
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
@@ -186,8 +215,8 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `IOSurfaceBindingsStubs.generated.o` /
   `IOSurfaceBindingsAddresses.generated.o` adapters, which supply the Y700
   ArmCpu, cpuidle, IOSurface and RPMh/QMP names. `RpmhQmpBridge.o` defines the
-  two owner words shared with OPD's QMP/WCN/ADSP drivers, so the final builder
-  must link it with the rebuilt Y700 display archive. The
+  two owner words shared with OPD's QMP/WCN/ADSP drivers, and the R39 final link
+  included it with the rebuilt Y700 display archive. The
   Y700 archive includes the
   imported `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c`
   helper sources, `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` and the
@@ -203,11 +232,11 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD display
   gate now has an opt-in `--y700-gpu` mode that selects `baldur_gpu_probe` and
   writes its own archive; the default display build still calls the old C2
-  entry. The final Y700 image builder must use the rebuilt Y700 display
-  archive, link the core owner-word objects and the Y700 archive, and use the
-  OPD-adapted firmware helper, which is now staged by the runtime wrapper when
-  `OPD_GPU_FIRMWARE_DIR` is set. The final builder must set that variable;
-  the service and firmware delivery still need a device boot.
+  entry. The R39 final kernel uses the rebuilt Y700 display archive and links
+  the core owner-word objects and the Y700 archive. The OPD-adapted firmware
+  helper is staged by the runtime wrapper when `OPD_GPU_FIRMWARE_DIR` is set;
+  the next full image builder must set that variable, generate the addon and
+  verify delivery on device.
 - The macOS GPU addon code in the 27.3 profile patches declares the addon ready
   only after finding
   `/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist`; a
@@ -216,33 +245,41 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   The device patch
   `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, now in
   `patches/xnu-12377/series`, also accepts
-  `/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist`. It dry-run
-  applies to the current 4K `kern_exec.c`; no XNU image has been rebuilt with
-  it yet, so the final builder must apply the device series.
+  `/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist`. It is built into
+  the R39 final kernel, and the compiled `kern_exec.c` accepts the TurnipMetal
+  probe; its runtime effect still needs a device boot.
 - The base OPD PSCI cpuidle patch defines `armcpu_psci_idle_hold` and stores
   `iceland_cpuidle_hold_mask`, but `iceland_cpuidle_enter` did not check the
   mask. The device patch
   `patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch`, now in the series
   directly after `iceland-psci-cpuidle.patch`, makes any hold bit keep the CPU
-  in WFI instead of PSCI CPU_SUSPEND. It dry-run applies to the current 4K
-  `iceland_cpuidle.c`; no XNU image has been rebuilt with it. Both the OPD USB
+  in WFI instead of PSCI CPU_SUSPEND. It is built into the R39 final kernel, and
+  the compiled `iceland_cpuidle.c` contains the hold-mask check. Both the OPD USB
   hold (mask 1u) and the Y700 GPU hold (mask 2u) need it.
-- The current 4K output is a prelinked MH_FILESET `kernel.macho`: the native
-  kernel entry plus retained Apple kexts, including
-  `com.apple.iokit.IOSurface`. The native kernel has the old AGXAccelerator KMD
-  symbols and there is no separate Y700 GPU kext. The Y700 link stays in the
-  kernel entry; its 10 IOSurface calls use XnuPrelink fixed-address adapters
-  and its QMP/DRV-2 owner words are defined by the core `RpmhQmpBridge.o`. The
-  relocatable link gate is clean with an empty allowlist; the final Y700
-  prelink/image has not been built and must validate those redirects, and the
-  shared lock integration still needs a device boot.
+- The R39 output is a prelinked MH_FILESET `kernel.macho` (145,883,136 B,
+  SHA-256
+  `3ebf16d5c6fa6afd5053c352fa03f8d1d1c26f7aaf32afcef37d8a238ac6305c`): the
+  native kernel entry plus retained Apple kexts, including
+  `com.apple.iokit.IOSurface`. It contains the Y700 static GPU layer and the
+  OPD runtime `A840TurnipAccelerator` (which registers the `AGXAccelerator` OS
+  class name at runtime); the old C2 `_iceland_adreno840_probe` and compile-time
+  `AGXAccelerator` class symbols are absent. There is no separate Y700 GPU kext.
+  The Y700 link stays in the kernel entry; its 10 IOSurface calls use XnuPrelink
+  fixed-address adapters and were retargeted in the final prelink; the
+  QMP/DRV-2 owner words are defined by the core `RpmhQmpBridge.o`. The final
+  link/prelink is complete, but the shared lock integration still needs a device
+  boot.
 - OPD XNU patches live under `patches/xnu-12377/` and its `series`. The ArmCpu
   component (`drivers/ArmCpu`, built as `libArmCpu.a`) is a UniXNU driver, not
   an XNU patch. OPD ArmCpu already exports `armcpu_spi_mask`; the Y700 name is
   supplied by the core ArmCpu bridge above, so no ArmCpu component update is
   needed for the link.
-- No XNU source was modified by the link gates; the current 4K kernel image is
-  read only for unresolved-symbol classification. The addon-probe and cpuidle
-  hold-mask device patches are in the series but are not built into an image
-  yet. OPD's power/audio sources were modified for the shared owner words and
-  wait-bit clearing; those are OPD device-driver sources, not XNU source.
+- The link gates did not modify XNU source; they read the kernel image only for
+  unresolved-symbol classification. The R39 final build applied the device
+  series, and the two patch effects were checked in the compiled
+  `.cache/xnu-work` sources. OPD's power/audio sources were modified for the
+  shared owner words and wait-bit clearing; those are OPD device-driver sources,
+  not XNU source.
+- The R39 Y700 build profile (`configs/iceland_macos_defconfig`, `board.toml`,
+  `run-y700-final-kernel.sh`) is still only in host worktree/evidence, not Git;
+  codify it as an opt-in portable profile before building the full host image.
