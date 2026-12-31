@@ -93,8 +93,14 @@ checkout.
 The host gates are `tests/kernel/a840-adapter.cpp` and
 `tests/kernel/a840-scheduler.cpp` (run by `run-kernel-host.sh`). The scheduler
 fixture covers shared sequence/completion, `current()` returning the head's
-lane, `rewind()` blame and `restart()` replay; a Y700-style external Hangcheck
-is still required around the core scheduler.
+lane, `rewind()` blame and `restart()` replay.
+
+`A840GpuHangcheck.h` is the Y700-style external hang state machine adapted from
+`BaldurGpuWatch`: an error interrupt without completion/read-pointer progress
+for 2 s or silence for 10 s is a hang (the step counts at most 250 ms), and
+there are at most three recovery attempts in ten minutes. Its host test is
+`tests/kernel/a840-hangcheck.cpp`. Wiring it to OPD's timer/IRQ and to the
+recovery sequence (`halt`/`rewind`/restart) is still to be built.
 
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget

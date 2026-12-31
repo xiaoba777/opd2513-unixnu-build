@@ -55,6 +55,9 @@ echo "ok   a840-adapter"
     -pthread -o "$tempdir/a840-scheduler"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-scheduler"
 echo "ok   a840-scheduler"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-hangcheck.cpp -o "$tempdir/a840-hangcheck"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-hangcheck"
+echo "ok   a840-hangcheck"
 
 "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
