@@ -163,34 +163,33 @@ through `GpuDevice::completed()`/`retired()`. It checks the encoded
 `CP_INDIRECT_BUFFER` (the BO's IOVA and dword count), the no-IB `CP_NOP`, the
 context callback, the queue value's publication in the client page and the
 teardown of the connection. The SMMU, power and ring behind the adapter are
-host fakes, except that the walker is the real A840 SMMU TLB walker over a fake
-SMMU register file; freeing the IB buffer must issue TLBIVAL for its IOVA. No
+host fakes, except that the walker is the real A840 SMMU TLB layer over fake
+page/all callbacks; freeing the IB buffer must issue a page invalidation for
+its IOVA. No
 OPD header, MMIO, XNU link or device is involved.
 
 ## Slice 3e-4: A840 SMMU TLB walker (host-only)
 
-`A840GpuSmmu.h/.cpp` implements the TLB half of the new A840 `GpuWalker` over
-the vendored `ArmSmmu4K` kit. The board supplies the kit's `ArmSmmu4KIo`, the
-context bank's register offset, the ASID, the retry budget and
-`begin`/`end`/`still` hooks. `flush` uses page-range TLBIVAL up to the kit's
-512-page limit and TLBIASID otherwise. If `begin` says the registers are
-unavailable it returns `kIOReturnNotReady`, so `GpuSpace` marks the address
-space stale and asks `still`; a kit failure after `begin` returns
-`kIOReturnIOError` and fails the space closed. `settle` is a whole-ASID
-invalidation, `fault` only marks the walker and `discard` is unsupported in
-this first version.
+`A840GpuSmmu.h/.cpp` is the TLB layer of the hybrid A840 SMMU path. The final
+KMD uses the new core's 39-bit paged `GpuSpace` tables with OPD/UniXNU's old
+`ArmSmmu4K` programmer, streams and TLB; the new vendored kit's
+`ArmSmmu4KProgram.o`/`ArmSmmu4KContext.o` are excluded from the final object
+set. The board injects `A840GpuSmmuTlb::pages`/`all` callbacks bound to the old
+kit's TLB maintenance, plus `begin`/`end`/`still` power hooks. `flush` uses
+page-range TLBIVAL up to the 512-page limit and whole-ASID invalidation
+otherwise. If `begin` says the registers are unavailable it returns
+`kIOReturnNotReady`, so `GpuSpace` marks the address space stale and asks
+`still`; a failed TLB callback after `begin` returns `kIOReturnIOError` and
+fails the space closed. `settle` is a whole-ASID invalidation, `fault` only
+marks the walker and `discard` is unsupported in this first version.
 
-This is only TLB maintenance. The new `ArmSmmu4K` kit does not contain the
-A840 SMMU bank/stream bring-up layer, so programming the GPU bank, its stream
-routing, the 39-bit TTBR0/TCR, the CP context/SQE/AQE/ring/memptrs buffers and
-the new TurnipMetal IOAccelerator service are still to be built. The older OPD
-ArmSmmu4K/SMMU context API has the same symbol names with different signatures,
-so it cannot be linked with this kit in the same image.
-
-The host gate `tests/kernel/a840-smmu.cpp` drives the real `ArmSmmu4KProgram`
-functions over a fake SMMU register file: page vs whole-ASID invalidation,
-sleep/NotReady, `still`, TLBSTATUS timeout, I/O failure, settle, fault,
-discard and the `A840WalkerOps` callbacks. No OPD SMMU is instantiated.
+This is only TLB maintenance. The new GPU SMMU context/bank/stream setup, the
+39-bit TTBR0/TCR bridge to the old programmer, the CP SQE/AQE/ring/memptrs
+buffers and the new TurnipMetal IOAccelerator service are still to be built.
+The host gate `tests/kernel/a840-smmu.cpp` drives the walker with fake page/all
+callbacks: the 512-page threshold, sleep/NotReady, `still`, callback failure,
+settle, fault, discard and the `A840WalkerOps` callbacks. No OPD SMMU is
+instantiated.
 
 ## Slice 3f: external hang monitor (host-only)
 
@@ -218,6 +217,27 @@ same 4K XNU image. Those are the adopted targets for host-side integration;
 the backend, GpuSpace/link integration and device validation remain to be
 built. The A840GpuInfo candidate values are approved for host use only until
 the missing hardware baseline is checked.
+
+## Hybrid SMMU architecture (host-only plan)
+
+The final A840 KMD takes the new `GpuSpace` (39-bit) with only the new kit's
+`ArmSmmu4KPaged` tables, while OPD's old `ArmSmmu4K` programmer, stream routing
+and TLB own the GPU SMMU context bank. The old GMU context and its kernel VM
+stay (bank 1/ASID 1/slot 2/SID 5 in the host candidates). The old GPU user
+path (`NativeAdrenoGpuContext`, `NativeAdrenoSubmit`, `NativeAdrenoUserClient`,
+`NativeAdrenoPublish`, `NativeAdrenoAccelerator`, `NativeAdrenoPreempt` and
+`AGXDeviceUserClient`) is excluded, as is the old `libAdreno740.a`. New
+`ArmSmmu4KProgram/Context` objects must not be force-loaded into the final
+image; new `ArmSmmu4KPaged` is required.
+
+This leaves three major host-only tasks before an image: the new
+`A840TurnipGpuContext` (CP SQE/AQE/ring/memptrs buffers in the 39-bit space and
+the CP start sequence), the new TurnipMetal `IOAccelerator` service
+(`MetalPluginName=TurnipMetal`, `MetalPluginClassName=TurnipMetalDevice`,
+`newUserClient` to `GpuNewUserClient`), and a relocatable link-only gate that
+checks the old/new object split and remaining unresolved symbols. The old DCVS
+thread also reads `gRing.completedFence()`, which must be fed by the new ring
+bridge's completion value if the old DCVS is kept.
 
 The archive produced by this gate is not device-tested and is not sufficient
 for a bootable image: the OPD A840 backend, external Hangcheck, GpuSpace/link

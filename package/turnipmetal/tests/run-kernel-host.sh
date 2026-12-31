@@ -77,7 +77,7 @@ echo "ok   a840-ring"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-device"
 echo "ok   a840-device"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-smmu.cpp "$tempdir/smmu.o" \
-    "$tempdir/obj/ArmSmmu4KProgram.o" -pthread -o "$tempdir/a840-smmu"
+    -pthread -o "$tempdir/a840-smmu"
 ASAN_OPTIONS=detect_leaks=0 "$tempdir/a840-smmu"
 echo "ok   a840-smmu"
 "${CXX:-c++}" -std=c++23 "${flags[@]}" tests/kernel/a840-watch.cpp "$tempdir/watch.o" \

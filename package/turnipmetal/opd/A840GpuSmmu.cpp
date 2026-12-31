@@ -3,9 +3,8 @@
 
 namespace a840 {
 
-A840GpuSmmuWalker::A840GpuSmmuWalker(const ArmSmmu4KIo &io, uint64_t contextOffset, unsigned asid,
-                                     unsigned budget, const A840GpuSmmuPower &power)
-    : io_(io), contextOffset_(contextOffset), asid_(asid), budget_(budget), power_(power)
+A840GpuSmmuWalker::A840GpuSmmuWalker(const A840GpuSmmuTlb &tlb, const A840GpuSmmuPower &power)
+    : tlb_(tlb), power_(power)
 {
 }
 
@@ -27,11 +26,10 @@ IOReturn A840GpuSmmuWalker::flush(uint64_t iova, uint64_t bytes)
     if (__atomic_load_n(&failed_, __ATOMIC_ACQUIRE))
         return kIOReturnNotReady;
     return awake([&] {
-        const ArmSmmu4KStatus status =
-            bytes && bytes <= uint64_t(ArmSmmu4KTlbPageLimit) * GpuPageSize
-                ? ArmSmmu4KSyncContextTlbPages(&io_, contextOffset_, asid_, iova, bytes, budget_)
-                : ArmSmmu4KSyncContextTlb(&io_, contextOffset_, asid_, budget_);
-        return status == ArmSmmu4KSuccess ? kIOReturnSuccess : kIOReturnIOError;
+        const bool pageRange = bytes && bytes <= uint64_t(kA840SmmuTlbPageLimit) * GpuPageSize;
+        const bool done = pageRange ? tlb_.pages && tlb_.pages(tlb_.context, iova, bytes)
+                                    : tlb_.all && tlb_.all(tlb_.context);
+        return done ? kIOReturnSuccess : kIOReturnIOError;
     });
 }
 
@@ -52,7 +50,7 @@ void A840GpuSmmuWalker::fault()
 
 IOReturn A840GpuSmmuWalker::discard(uint64_t)
 {
-    return kIOReturnUnsupported;   /* the board's SMMU programmer has no discard path yet */
+    return kIOReturnUnsupported;   /* the old SMMU programmer has no discard path here */
 }
 
 bool A840GpuSmmuWalker::failed() const

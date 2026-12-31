@@ -77,61 +77,23 @@ void fakeRingFailed(void *context) { ++static_cast<FakePower *>(context)->ringFa
 void fakeLog(const char *) {}
 
 struct FakeSmmu {
-    unsigned beginCalls = 0, endCalls = 0, stillCalls = 0;
-    unsigned asidWrites = 0, pageWrites = 0, syncWrites = 0, statusReads = 0;
-    uint32_t asidValues[4]{};
-    uint64_t pageValues[16]{};
+    unsigned beginCalls = 0, endCalls = 0, stillCalls = 0, pagesCalls = 0, allCalls = 0;
+    uint64_t lastIova = 0, lastBytes = 0;
 };
 
-constexpr size_t kSmmuContext = 0x1000;
-
-int smmuRead32(void *cookie, size_t offset, uint32_t *value)
+bool smmuPages(void *cookie, uint64_t iova, uint64_t bytes)
 {
     FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    if (offset == kSmmuContext + 0x7f4) {
-        ++smmu.statusReads;
-        *value = 0;
-        return 0;
-    }
-    return 1;
+    ++smmu.pagesCalls;
+    smmu.lastIova = iova;
+    smmu.lastBytes = bytes;
+    return true;
 }
 
-int smmuRead64(void *, size_t, uint64_t *)
+bool smmuAll(void *cookie)
 {
-    return 1;
-}
-
-int smmuWrite32(void *cookie, size_t offset, uint32_t value)
-{
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    if (offset == kSmmuContext + 0x610) {
-        if (smmu.asidWrites < sizeof smmu.asidValues / sizeof smmu.asidValues[0])
-            smmu.asidValues[smmu.asidWrites] = value;
-        ++smmu.asidWrites;
-        return 0;
-    }
-    if (offset == kSmmuContext + 0x7f0) {
-        ++smmu.syncWrites;
-        return 0;
-    }
-    return 1;
-}
-
-int smmuWrite64(void *cookie, size_t offset, uint64_t value)
-{
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    if (offset == kSmmuContext + 0x620) {
-        if (smmu.pageWrites < sizeof smmu.pageValues / sizeof smmu.pageValues[0])
-            smmu.pageValues[smmu.pageWrites] = value;
-        ++smmu.pageWrites;
-        return 0;
-    }
-    return 1;
-}
-
-int smmuBarrier(void *)
-{
-    return 0;
+    ++static_cast<FakeSmmu *>(cookie)->allCalls;
+    return true;
 }
 
 bool smmuBegin(void *cookie)
@@ -151,17 +113,13 @@ bool smmuStill(void *cookie)
     return true;
 }
 
-ArmSmmu4KIo smmuIo(FakeSmmu &smmu)
+A840GpuSmmuTlb smmuTlb(FakeSmmu &smmu)
 {
-    ArmSmmu4KIo io{};
-    io.cookie = &smmu;
-    io.register_bytes = 0x2000;
-    io.read32 = smmuRead32;
-    io.read64 = smmuRead64;
-    io.write32 = smmuWrite32;
-    io.write64 = smmuWrite64;
-    io.barrier = smmuBarrier;
-    return io;
+    A840GpuSmmuTlb tlb{};
+    tlb.context = &smmu;
+    tlb.pages = smmuPages;
+    tlb.all = smmuAll;
+    return tlb;
 }
 
 A840GpuSmmuPower smmuPower(FakeSmmu &smmu)
@@ -201,7 +159,7 @@ void boardDevice()
 
     FakePower power;
     FakeSmmu smmu;
-    A840GpuSmmuWalker walker(smmuIo(smmu), kSmmuContext, 7, 4, smmuPower(smmu));
+    A840GpuSmmuWalker walker(smmuTlb(smmu), smmuPower(smmu));
     A840GpuOps ops{};
     ops.rings = submit.ringOps();
     ops.walker = walker.walkerOps();
@@ -300,12 +258,9 @@ void boardDevice()
     connection = nullptr;
     drainCalls(64);
     CHECK(pageFreed);
-    bool flushed = false;
-    for (unsigned i = 0; i < smmu.pageWrites && i < sizeof smmu.pageValues / sizeof smmu.pageValues[0]; ++i)
-        if (smmu.pageValues[i] == ((ibIova >> 12) | (7ull << 48)))
-            flushed = true;
-    CHECK(flushed);
-    CHECK(smmu.syncWrites > 0 && smmu.beginCalls > 0 && smmu.endCalls > 0);
+    CHECK(smmu.pagesCalls == 1 && smmu.allCalls == 0);
+    CHECK(smmu.lastIova == ibIova && smmu.lastBytes == GpuPageSize);
+    CHECK(smmu.beginCalls > 0 && smmu.endCalls == smmu.beginCalls);
     HostShutdown();
 }
 

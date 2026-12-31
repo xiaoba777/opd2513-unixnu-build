@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// OPD C2: the SMMU TLB half of the A840 GpuWalker, using TurnipMetal's ArmSmmu4K kit.
-// The board still owns the bank/stream bring-up and the 39-bit root that this walker
-// flushes; this file has no OPD header dependency and only performs TLB maintenance.
+// OPD C2: the GpuWalker TLB layer for the hybrid A840 SMMU path. The final KMD uses
+// TurnipMetal's 39-bit paged GpuSpace tables with OPD's old ArmSmmu4K programmer,
+// streams and TLB; the board injects the page/all invalidation callbacks that bind to
+// that programmer. This file has no ArmSmmu4K header dependency.
 #pragma once
 #include <stdint.h>
 #include "A840GpuAdapter.h"
-#include "ArmSmmu4KProgram.h"
 
 namespace a840 {
 
@@ -20,19 +20,32 @@ struct A840GpuSmmuPower {
     bool (*still)(void *context) = nullptr;
 };
 
+// Board-injected TLB maintenance for the context bank's ASID:
+//   pages(iova, bytes)  TLBIVAL of every page and TLBSYNC;
+//   all()               TLBIASID and TLBSYNC.
+// Both return true once the invalidation has completed. The board binds them to OPD's old
+// ArmSmmu4K programmer/TLB (not to the vendored new ArmSmmu4KProgram, which is excluded
+// from the final A840 KMD object set).
+struct A840GpuSmmuTlb {
+    void *context = nullptr;
+    bool (*pages)(void *context, uint64_t iova, uint64_t bytes) = nullptr;
+    bool (*all)(void *context) = nullptr;
+};
+
+// Both SMMU kit generations use a 512-page TLBIVAL limit.
+inline constexpr unsigned kA840SmmuTlbPageLimit = 512;
+
 // A GpuWalker for one SMMU context bank and ASID. The bank's TTBR0 must already point at
-// the GpuSpace's prepared root and its streams must already be routed to the bank. TLB
-// maintenance follows the A840 board's proven rules:
-//   - flush: page-range TLBIVAL up to ArmSmmu4KTlbPageLimit pages, else TLBIASID;
-//            registers unavailable (begin false) is NotReady, any other kit failure is
+// the GpuSpace's prepared root and its streams must already be routed to the bank:
+//   - flush: page TLBIVAL up to kA840SmmuTlbPageLimit pages, else whole-ASID invalidation;
+//            registers unavailable (begin false) is NotReady, any other failure is
 //            kIOReturnIOError so GpuSpace fails closed;
 //   - settle: whole-ASID invalidation before the first job after a GPU sleep;
 //   - fault: only marks the walker; the board's stream/fault programming is separate;
 //   - discard: unsupported in this first version.
 class A840GpuSmmuWalker final {
 public:
-    A840GpuSmmuWalker(const ArmSmmu4KIo &io, uint64_t contextOffset, unsigned asid, unsigned budget,
-                      const A840GpuSmmuPower &power = {});
+    A840GpuSmmuWalker(const A840GpuSmmuTlb &tlb, const A840GpuSmmuPower &power = {});
     A840GpuSmmuWalker(const A840GpuSmmuWalker &) = delete;
     A840GpuSmmuWalker &operator=(const A840GpuSmmuWalker &) = delete;
 
@@ -55,9 +68,7 @@ private:
     static void faultCallback(void *self);
     static IOReturn discardCallback(void *self, uint64_t physical);
 
-    ArmSmmu4KIo io_{};
-    uint64_t contextOffset_ = 0;
-    unsigned asid_ = 0, budget_ = 0;
+    A840GpuSmmuTlb tlb_{};
     A840GpuSmmuPower power_{};
     bool failed_ = false;
 };

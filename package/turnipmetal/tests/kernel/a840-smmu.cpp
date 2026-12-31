@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* OPD C2 slice 3e-4: the A840 SMMU TLB walker over a fake SMMU and the real ArmSmmu4K kit. */
+/* OPD C2 slice 3f: the hybrid A840 SMMU TLB walker over board-injected page/all callbacks. */
 #include "A840GpuSmmu.h"
 #include <cstdio>
 
@@ -11,201 +11,147 @@ int failures;
 
 #define CHECK(x) do { if (!(x)) { std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
 
-struct FakeSmmu {
-    unsigned beginCalls = 0, endCalls = 0, stillCalls = 0, barriers = 0;
-    unsigned asidWrites = 0, pageWrites = 0, syncWrites = 0, statusReads = 0;
-    uint32_t asidValues[4]{};
-    uint64_t pageValues[8]{};
-    bool beginResult = true, stillResult = true, busy = false, ioError = false;
+struct FakeTlb {
+    unsigned pagesCalls = 0, allCalls = 0, beginCalls = 0, endCalls = 0, stillCalls = 0;
+    uint64_t lastIova = 0, lastBytes = 0;
+    bool pagesOk = true, allOk = true, beginOk = true, stillOk = true;
 };
 
-constexpr size_t kContextOffset = 0x1000;
-
-int fakeRead32(void *cookie, size_t offset, uint32_t *value)
+bool fakePages(void *cookie, uint64_t iova, uint64_t bytes)
 {
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    if (smmu.ioError)
-        return 1;
-    if (offset == kContextOffset + 0x7f4) {
-        ++smmu.statusReads;
-        *value = smmu.busy ? 1u : 0u;
-        return 0;
-    }
-    return 1;
+    FakeTlb &tlb = *static_cast<FakeTlb *>(cookie);
+    ++tlb.pagesCalls;
+    tlb.lastIova = iova;
+    tlb.lastBytes = bytes;
+    return tlb.pagesOk;
 }
 
-int fakeRead64(void *, size_t, uint64_t *)
+bool fakeAll(void *cookie)
 {
-    return 1;
-}
-
-int fakeWrite32(void *cookie, size_t offset, uint32_t value)
-{
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    if (smmu.ioError)
-        return 1;
-    if (offset == kContextOffset + 0x610) {
-        if (smmu.asidWrites < sizeof smmu.asidValues / sizeof smmu.asidValues[0])
-            smmu.asidValues[smmu.asidWrites] = value;
-        ++smmu.asidWrites;
-        return 0;
-    }
-    if (offset == kContextOffset + 0x7f0) {
-        ++smmu.syncWrites;
-        return 0;
-    }
-    return 1;
-}
-
-int fakeWrite64(void *cookie, size_t offset, uint64_t value)
-{
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    if (smmu.ioError)
-        return 1;
-    if (offset == kContextOffset + 0x620) {
-        if (smmu.pageWrites < sizeof smmu.pageValues / sizeof smmu.pageValues[0])
-            smmu.pageValues[smmu.pageWrites] = value;
-        ++smmu.pageWrites;
-        return 0;
-    }
-    return 1;
-}
-
-int fakeBarrier(void *cookie)
-{
-    ++static_cast<FakeSmmu *>(cookie)->barriers;
-    return 0;
-}
-
-ArmSmmu4KIo fakeIo(FakeSmmu &smmu)
-{
-    ArmSmmu4KIo io{};
-    io.cookie = &smmu;
-    io.register_bytes = 0x2000;
-    io.read32 = fakeRead32;
-    io.read64 = fakeRead64;
-    io.write32 = fakeWrite32;
-    io.write64 = fakeWrite64;
-    io.barrier = fakeBarrier;
-    return io;
+    FakeTlb &tlb = *static_cast<FakeTlb *>(cookie);
+    ++tlb.allCalls;
+    return tlb.allOk;
 }
 
 bool fakeBegin(void *cookie)
 {
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    ++smmu.beginCalls;
-    return smmu.beginResult;
+    FakeTlb &tlb = *static_cast<FakeTlb *>(cookie);
+    ++tlb.beginCalls;
+    return tlb.beginOk;
 }
 
 void fakeEnd(void *cookie)
 {
-    ++static_cast<FakeSmmu *>(cookie)->endCalls;
+    ++static_cast<FakeTlb *>(cookie)->endCalls;
 }
 
 bool fakeStill(void *cookie)
 {
-    FakeSmmu &smmu = *static_cast<FakeSmmu *>(cookie);
-    ++smmu.stillCalls;
-    return smmu.stillResult;
+    FakeTlb &tlb = *static_cast<FakeTlb *>(cookie);
+    ++tlb.stillCalls;
+    return tlb.stillOk;
 }
 
-A840GpuSmmuPower fakePower(FakeSmmu &smmu)
+A840GpuSmmuTlb fakeTlb(FakeTlb &tlb)
+{
+    A840GpuSmmuTlb ops{};
+    ops.context = &tlb;
+    ops.pages = fakePages;
+    ops.all = fakeAll;
+    return ops;
+}
+
+A840GpuSmmuPower fakePower(FakeTlb &tlb)
 {
     A840GpuSmmuPower power{};
-    power.context = &smmu;
+    power.context = &tlb;
     power.begin = fakeBegin;
     power.end = fakeEnd;
     power.still = fakeStill;
     return power;
 }
 
-void pageAndAsidFlush()
+void flushPaths()
 {
-    FakeSmmu smmu;
-    A840GpuSmmuWalker walker(fakeIo(smmu), kContextOffset, 7, 4, fakePower(smmu));
+    FakeTlb tlb;
+    A840GpuSmmuWalker walker(fakeTlb(tlb), fakePower(tlb));
     CHECK(walker.flush(0x2000, 2 * GpuPageSize) == kIOReturnSuccess);
-    CHECK(smmu.beginCalls == 1 && smmu.endCalls == 1);
-    CHECK(smmu.pageWrites == 2 && smmu.asidWrites == 0 && smmu.syncWrites == 1 && smmu.statusReads == 1);
-    CHECK(smmu.pageValues[0] == ((0x2000ull >> 12) | (7ull << 48)));
-    CHECK(smmu.pageValues[1] == ((0x3000ull >> 12) | (7ull << 48)));
-    CHECK(smmu.barriers > 0);
-
-    FakeSmmu wide;
-    A840GpuSmmuWalker large(fakeIo(wide), kContextOffset, 9, 4, fakePower(wide));
-    CHECK(large.flush(0, 513 * GpuPageSize) == kIOReturnSuccess);
-    CHECK(wide.asidWrites == 1 && wide.asidValues[0] == 9 && wide.pageWrites == 0);
-    CHECK(wide.syncWrites == 1 && wide.statusReads == 1);
-
-    FakeSmmu settle;
-    A840GpuSmmuWalker all(fakeIo(settle), kContextOffset, 11, 4, fakePower(settle));
-    CHECK(all.settle() == kIOReturnSuccess);
-    CHECK(settle.asidWrites == 1 && settle.asidValues[0] == 11 && settle.pageWrites == 0);
-    CHECK(settle.beginCalls == 1 && settle.endCalls == 1);
+    CHECK(tlb.pagesCalls == 1 && tlb.allCalls == 0);
+    CHECK(tlb.lastIova == 0x2000 && tlb.lastBytes == 2 * GpuPageSize);
+    CHECK(tlb.beginCalls == 1 && tlb.endCalls == 1);
+    CHECK(walker.flush(0x10000, 512 * GpuPageSize) == kIOReturnSuccess);
+    CHECK(tlb.pagesCalls == 2 && tlb.allCalls == 0);
+    CHECK(walker.flush(0x10000, 513 * GpuPageSize) == kIOReturnSuccess);
+    CHECK(tlb.pagesCalls == 2 && tlb.allCalls == 1);
+    CHECK(walker.settle() == kIOReturnSuccess && tlb.allCalls == 2);
+    CHECK(walker.flush(0x2000, 0) == kIOReturnSuccess);
+    CHECK(tlb.pagesCalls == 2 && tlb.allCalls == 3);
 }
 
 void powerStates()
 {
-    FakeSmmu smmu;
-    smmu.beginResult = false;
-    A840GpuSmmuWalker walker(fakeIo(smmu), kContextOffset, 7, 4, fakePower(smmu));
+    FakeTlb tlb;
+    tlb.beginOk = false;
+    A840GpuSmmuWalker walker(fakeTlb(tlb), fakePower(tlb));
     CHECK(walker.flush(0x2000, GpuPageSize) == kIOReturnNotReady);
-    CHECK(smmu.beginCalls == 1 && smmu.endCalls == 0);
-    CHECK(smmu.pageWrites == 0 && smmu.syncWrites == 0 && smmu.statusReads == 0);
-    smmu.stillResult = true;
-    CHECK(walker.still() && smmu.stillCalls == 1);
-    smmu.stillResult = false;
-    CHECK(!walker.still() && smmu.stillCalls == 2);
+    CHECK(tlb.pagesCalls == 0 && tlb.beginCalls == 1 && tlb.endCalls == 0);
+    tlb.stillOk = true;
+    CHECK(walker.still() && tlb.stillCalls == 1);
+    tlb.stillOk = false;
+    CHECK(!walker.still() && tlb.stillCalls == 2);
 
-    FakeSmmu bare;
-    A840GpuSmmuWalker direct(fakeIo(bare), kContextOffset, 7, 4, A840GpuSmmuPower{});
+    FakeTlb bare;
+    A840GpuSmmuWalker direct(fakeTlb(bare), A840GpuSmmuPower{});
     CHECK(!direct.still());
     CHECK(direct.flush(0x2000, GpuPageSize) == kIOReturnSuccess);
-    CHECK(bare.pageWrites == 1 && bare.beginCalls == 0 && bare.endCalls == 0);
+    CHECK(bare.pagesCalls == 1 && bare.beginCalls == 0 && bare.endCalls == 0);
 }
 
 void errorPaths()
 {
-    FakeSmmu timeout;
-    timeout.busy = true;
-    A840GpuSmmuWalker t(fakeIo(timeout), kContextOffset, 7, 4, fakePower(timeout));
-    CHECK(t.flush(0x2000, GpuPageSize) == kIOReturnIOError);
-    CHECK(timeout.statusReads == 4 && timeout.beginCalls == 1 && timeout.endCalls == 1);
-    timeout.busy = false;
-    CHECK(t.settle() == kIOReturnSuccess);
+    FakeTlb tlb;
+    tlb.pagesOk = false;
+    A840GpuSmmuWalker walker(fakeTlb(tlb), fakePower(tlb));
+    CHECK(walker.flush(0x2000, GpuPageSize) == kIOReturnIOError);
+    CHECK(tlb.beginCalls == 1 && tlb.endCalls == 1);
+    tlb.allOk = false;
+    CHECK(walker.settle() == kIOReturnIOError);
 
-    FakeSmmu failed;
-    failed.ioError = true;
-    A840GpuSmmuWalker io(fakeIo(failed), kContextOffset, 7, 4, fakePower(failed));
-    CHECK(io.flush(0x2000, GpuPageSize) == kIOReturnIOError);
-    CHECK(failed.beginCalls == 1 && failed.endCalls == 1);
+    FakeTlb noPagesTlb;
+    A840GpuSmmuTlb noPages = fakeTlb(noPagesTlb);
+    noPages.pages = nullptr;
+    A840GpuSmmuWalker pagesMissing(noPages, fakePower(noPagesTlb));
+    CHECK(pagesMissing.flush(0x2000, GpuPageSize) == kIOReturnIOError);
 
-    FakeSmmu settleTimeout;
-    settleTimeout.busy = true;
-    A840GpuSmmuWalker settle(fakeIo(settleTimeout), kContextOffset, 7, 4, fakePower(settleTimeout));
-    CHECK(settle.settle() == kIOReturnIOError);
+    FakeTlb noAllTlb;
+    A840GpuSmmuTlb noAll = fakeTlb(noAllTlb);
+    noAll.all = nullptr;
+    A840GpuSmmuWalker allMissing(noAll, fakePower(noAllTlb));
+    CHECK(allMissing.settle() == kIOReturnIOError);
 
-    FakeSmmu faulted;
-    A840GpuSmmuWalker fault(fakeIo(faulted), kContextOffset, 7, 4, fakePower(faulted));
+    FakeTlb faulted;
+    A840GpuSmmuWalker fault(fakeTlb(faulted), fakePower(faulted));
     fault.fault();
     CHECK(fault.failed());
     CHECK(fault.flush(0x2000, GpuPageSize) == kIOReturnNotReady);
     CHECK(fault.settle() == kIOReturnNotReady);
-    CHECK(faulted.beginCalls == 0 && faulted.pageWrites == 0);
+    CHECK(faulted.beginCalls == 0 && faulted.pagesCalls == 0 && faulted.allCalls == 0);
     CHECK(fault.discard(0x1000) == kIOReturnUnsupported);
 }
 
 void callbacks()
 {
-    FakeSmmu smmu;
-    A840GpuSmmuWalker walker(fakeIo(smmu), kContextOffset, 5, 4, fakePower(smmu));
+    FakeTlb tlb;
+    A840GpuSmmuWalker walker(fakeTlb(tlb), fakePower(tlb));
     A840WalkerOps ops = walker.walkerOps();
     CHECK(ops.context == &walker && ops.flush && ops.still && ops.settle && ops.fault && ops.discard);
     CHECK(ops.flush(ops.context, 0x4000, GpuPageSize) == kIOReturnSuccess);
-    CHECK(smmu.pageWrites == 1 && smmu.pageValues[0] == ((0x4000ull >> 12) | (5ull << 48)));
-    smmu.stillResult = true;
+    CHECK(tlb.pagesCalls == 1 && tlb.lastIova == 0x4000 && tlb.lastBytes == GpuPageSize);
+    tlb.stillOk = true;
     CHECK(ops.still(ops.context));
-    smmu.stillResult = false;
+    tlb.stillOk = false;
     CHECK(!ops.still(ops.context));
+    CHECK(ops.settle(ops.context) == kIOReturnSuccess && tlb.allCalls == 1);
     ops.fault(ops.context);
     CHECK(walker.failed());
     CHECK(ops.flush(ops.context, 0x4000, GpuPageSize) == kIOReturnNotReady);
@@ -217,7 +163,7 @@ void callbacks()
 
 int main()
 {
-    pageAndAsidFlush();
+    flushPaths();
     powerStates();
     errorPaths();
     callbacks();
