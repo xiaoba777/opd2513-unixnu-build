@@ -1,12 +1,12 @@
 # Y700 GPU platform: XNU dependencies for OPD 4K XNU
 
-Status 2027-01-01 (R43). The user chose the full Y700 GPU platform, including
+Status 2027-01-01 (R44). The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
 OPD 4K XNU tree. The GPU platform's ArmCpu, CPU-idle, IOSurface and RPMh/QMP
 names are now supplied by core bridges/adapters and OPD's shared owner-lock
 changes; no XNU source change was needed for the RPMh/QMP closure. The R42 4K
-Y700 kernel used by the R42 host boot images is linked and prelinked
+Y700 kernel used by the R42 and R44 host boot images is linked and prelinked
 (145,899,520 B, SHA-256
 `1c57eeca1a661f5e60214819cc47b6ff3c10cecdea670a464eef49040724c66d`), and both
 device patches (GPU addon probe and cpuidle hold mask) are compiled into it.
@@ -17,7 +17,8 @@ use the gate's `ld -r` combined object: it force-loads the filtered core and
 Y700 archives and adds the legacy compat archive. R42 built full host boot
 images with the R42 kernel and a TurnipMetal-only addon; no device validation
 has run. R43 added the committed full-image wrapper without changing the kernel
-or the R42 host images. The gate
+or the R42 host images, and R44 ran that wrapper end to end to build the current
+host images (same kernel, addon and trust; regenerated UEFI firmware). The gate
 reads the 4K XNU kernel image only as a symbol reference; no XNU source was
 changed for it. The reproducible profile overlays are tracked under
 `profiles/y700-4k/` and materialized by
@@ -241,10 +242,10 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `BaldurGpu` service when `baldur-gpu-platform` is present. The OPD display
   gate now has an opt-in `--y700-gpu` mode that selects `baldur_gpu_probe` and
   writes its own archive; the default display build still calls the old C2
-  entry. The R42 kernel and host images use the rebuilt Y700 display archive
+  entry. The R42 kernel and the R42/R44 host images use the rebuilt Y700 display archive
   and link the core owner-word objects and the Y700 archive. The OPD-adapted
   firmware helper is staged by the runtime wrapper when `OPD_GPU_FIRMWARE_DIR`
-  is set; the R42 host addon contains it. Device delivery still needs a boot
+  is set; the R42/R44 host addon contains it. Device delivery still needs a boot
   test.
 - The macOS GPU addon code in the 27.3 profile patches declares the addon ready
   only after finding
@@ -294,6 +295,7 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   worktree and running the kernel build. The root 16 KiB NativeMetal board and
   defconfig stay the default. R42 built the full host payload, TurnipMetal-only
   addon and boot images. R43 added the committed full-image wrapper and host
-  tests; the first wrapper-driven full-image rebuild and device validation
-  (requiring explicit user approval) remain. The link gate still needs an
+  tests; R44 ran the wrapper end to end to build the current host images.
+  Device validation (requiring explicit user approval) remains. The link gate
+  still needs an
   existing native kernel baseline in the selected output root.

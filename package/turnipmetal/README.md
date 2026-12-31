@@ -40,8 +40,9 @@ addon (zero NativeMetal entries, with audio and GPU firmware); the images are
 host-only and no device validation has run. R42 rebuilt the 4K kernel with the
 live GPU TSENS telemetry bridge and regenerated the host images, runtime addon,
 trust cache and firmware; those images are also host-only. R43 added the
-committed full-image wrapper `scripts/build-iceland-y700-full-image.py`; no
-new host image was built in R43, so R42 remains the latest host image. The
+committed full-image wrapper `scripts/build-iceland-y700-full-image.py`; R44 ran
+it end to end and built the current host images, with the same kernel, addon
+and trust as R42 and a regenerated UEFI firmware. The
 reproducible opt-in overlays
 are tracked in `profiles/y700-4k/` and materialized by
 `scripts/build-iceland-y700-kernel.py`; the root board/defconfig remain the
@@ -140,7 +141,7 @@ CDHashes, removes the NativeMetal GPU entries, installs
 runtime can also build/sign the OPD-adapted Y700 `adreno-firmware` helper and
 stage it with the four verified gen80200 images when `OPD_GPU_FIRMWARE_DIR` is
 set, adding the helper CDHash to the owner trust cache. The R42 4K XNU
-kernel link/prelink and the R42 full host boot payload/GPU addon are complete;
+kernel link/prelink and the R44 full host boot payload/GPU addon are complete;
 device validation of the firmware service and TurnipMetal plugin/compiler
 through the addon is still pending. The device series now includes
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
@@ -441,7 +442,7 @@ accelerator is the sole owner: the Y700 platform's native
 gate now checks the caller statically. The boot bootstrap that supplies
 firmware and invokes the Y700 platform preparation is now in the static
 archive and the display gate has an opt-in Y700 probe mode. The R42 kernel and
-R42 host images use the Y700 archive and display probe; the R42 addon includes
+R44 host images use the Y700 archive and display probe; the addon includes
 firmware-helper staging through `OPD_GPU_FIRMWARE_DIR`. Device validation
 remains.
 

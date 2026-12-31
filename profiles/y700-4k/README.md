@@ -14,11 +14,12 @@ Two host stages have been exercised:
   wrapper) through UniXNU's `payload`/`firmware`/`bootimg` steps and
   `scripts/pack-opd2513-bootimg.py`. R41 built the first complete
   TurnipMetal-only host images; R42 rebuilt the kernel and images with the GPU
-  TSENS telemetry bridge, and R43 added the committed wrapper
-  `scripts/build-iceland-y700-full-image.py` for this stage.
+  TSENS telemetry bridge; R43 added the committed wrapper
+  `scripts/build-iceland-y700-full-image.py` for this stage, and R44 exercised
+  it end to end to build the current host images.
 
 No command here accesses the tablet, uses `adb`/`fastboot`, or writes `boot_a`
-or `/data/adb/macos`. The R41 and R42 images are host-only and carry
+or `/data/adb/macos`. The R41, R42 and R44 images are host-only and carry
 `hardware_tested=false`.
 
 ## Prerequisites
@@ -323,7 +324,7 @@ python3 scripts/build-iceland-y700-full-image.py \
   --turnipmetal-metadata /absolute/path/TurnipMetal.json \
   --gpu-firmware-dir ../inputs/gpu-fw \
   --avb-wrapper /absolute/path/wrap-opd2513-avb96.py \
-  --out ../dist-y700-r43
+  --out ../dist-y700-r44
 ```
 
 Use `--dry-run` to validate the inputs and print the commands without building.
@@ -335,10 +336,60 @@ the profile/argument guards, command plan, environment, output verification
 (including negative cases), summary/checksums and a CLI dry-run. The wrapper was
 also run with `--dry-run` against the actual R42 board and kernel, and its
 verifier was run against the actual R42 full-image evidence; both passed. No
-new host image was produced in R43, so the R42 host images remain the latest
-images and the first wrapper-driven full-image rebuild remains. The latest host
+new host image was produced in R43. R44 then ran the wrapper end to end on the
+Mac mini and built `dist-y700-r44`; see the R44 section below. The latest host
 suite log is
 `turnipmetal-opd/logs/y700-full-image-wrapper-host-tests.log`.
+
+## R44 wrapper-driven full-image rebuild
+
+R44 was the first complete image build driven by
+`scripts/build-iceland-y700-full-image.py` (commit `2de3b2c`, wrapper SHA-256
+`c3c021a9ad862ccf4921dcb9945aec8a36f2726221edd046a08f20da7354803c`) on the Mac
+mini. It ran `ipsw fetch`, rebuilt payload and UEFI firmware, packed `boot.img`
+and the embedded image, and built the 96 MiB AVB image. It reused the R42 kernel
+and the prebuilt runtime base addon/trust (base addon SHA-256 `a1786df4...`,
+base trust SHA-256 `5a2e21bc...`). The run needed no `WORKSPACE_ROOT` or
+`ICELAND_ATH12K_OBJS_DIR` environment beyond the toolchain `PATH` and
+`DEVELOPER_DIR`. The wrapper's `summary.json` records `hardware_tested=false`,
+no device/adb/fastboot/reboot operation and no `boot_a` or `/data/adb/macos`
+write.
+
+- Kernel: unchanged R42 image, 145,899,520 B, SHA-256
+  `1c57eeca1a661f5e60214819cc47b6ff3c10cecdea670a464eef49040724c66d`;
+  `mapping_complete=true` and 817 retained original branches.
+- `payload.img`: 200 MiB, SHA-256
+  `7c060181d381234a688bede7d8abf6046e607232556d5e66f499e800c4a90e23`,
+  carrying kernel `1c57eeca...`.
+- `boot.img`: 210,612,224 B, SHA-256
+  `a2f1053940f697d8e7aa38d28116952c8ce2998d5d7f764a22dc0f8a10a54ad2`,
+  header version 4. The regenerated UEFI FD SHA-256 is
+  `6785ee7ec9c9874161ce5bcbf0ff03d0fe85498fff8e7380c4c7ed04a3001b37` (R42:
+  `0a924e84...`), so payload/boot/embedded/AVB hashes differ from R42 while the
+  kernel, addon and trust hashes are unchanged.
+- `boot-opd2513-embedded.img`: 66,748,416 B, SHA-256
+  `ed4c1b6ca415719e5945afd338d61adba6a4c52a78dd62b29f7048d46e6861f7`,
+  4096-byte pages, internal size field 212,861,152 B.
+- `boot-macos-opd2513-local.img`: 100,663,296 B (96 MiB AVB), SHA-256
+  `074ae072a6c4c6204a1a14ac561977dafbc0505f8dc9472ed3ee008541673182`.
+- Addon and trust are byte-identical to R42: 66 entries / 13,644,624 B, SHA-256
+  `03761f2fc48f39a6d0f117ead2c86ee7b4ac33092a925dc6414b55710f2b6112`,
+  zero NativeMetal; owner trust 451,932 B, 8 modules / 18,821 CDHashes,
+  SHA-256 `ea4b4bde2015ff8dbf83138c9271f3b910db1b2da1d98834827cf5fbeea692fa`,
+  with both TurnipMetal CDHashes and the firmware helper CDHash present.
+- The command line remains 991 bytes; `baldur-gpu-top` remains off. The wrapper
+  summary SHA-256 is
+  `c629c4e75dcdd241bd2aafc61d0d2631360e86c3e82621ac0d4783b624db9735`, the
+  output `SHA256SUMS` SHA-256 is
+  `f9ded446eac0bd25b4f7135b316e23d1b1540e644c6f63aba8347dc915bb921f`, and the
+  wrapper build log is
+  `turnipmetal-opd/artifacts/y700-4k-full-image-r44/logs/wrapper-build.log`
+  (8,690 B, SHA-256 `7f3bb19f...`).
+
+The R44 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r44/`
+and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r44/`. No
+device validation has run; any tablet boot or reboot requires explicit user
+approval first.
 
 ## Output and limits
 
@@ -370,9 +421,9 @@ Sixteen remain inactive; `iceland_gpu_telemetry` now maps live.dts
 `tsens5@0x0c22e000` and reports the hottest valid GPU sensor as deci-C to OPD
 thermal leveling and the battery probe, and feeds the Y700 idle top's
 `baldur_gpu_heat` input at up to 1 Hz. The top remains off because the private
-y38 CLX limits are not verified and no device validation has run. The R42 host
-images now contain the R42 kernel, the regenerated TurnipMetal-only addon,
-payload and boot images, but no device validation has run and the image
-metadata records `hardware_tested=false`. Any device validation requires
-explicit user approval first. See `package/turnipmetal/y700/PORTING.md` for the
-full porting state and evidence.
+y38 CLX limits are not verified and no device validation has run. The R44 (and
+earlier R42) host images contain the R42 kernel, the regenerated
+TurnipMetal-only addon, payload and boot images, but no device validation has
+run and the image metadata records `hardware_tested=false`. Any device
+validation requires explicit user approval first. See
+`package/turnipmetal/y700/PORTING.md` for the full porting state and evidence.
