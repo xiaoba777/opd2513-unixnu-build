@@ -20,4 +20,5 @@ iceland-shutdown-watchdog.patch
 iceland-vm16k.patch
 iceland-work-interval-tg-release.patch
 iceland-psci-cpuidle.patch
+iceland-cpuidle-honor-hold-mask.patch
 iceland-turnipmetal-gpu-addon-probe.patch

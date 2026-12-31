@@ -42,15 +42,15 @@ It excludes the Y700 native-kext accelerator/display/glue units, includes the
 firmware/platform service (`BaldurGpu.cpp`) and does not compile the
 TurnipMetal core. The combined core + Y700 relocatable link
 gate now combines the intended first-link objects with `ld -r` (no XNU link):
-16 selected core objects (the five retired C2 objects, including the old
-A840GpuHangMonitor, are filtered out; the OPD ArmCpu bridge is one of the
-selected objects) + 46 Y700 objects = 62 objects, no linker warnings, 476
-undefined symbols, 461 resolved by the current 4K XNU baseline, and 15
-allowlisted dependencies (0 unexpected). The link gate now also fails
+17 selected core objects (the five retired C2 objects, including the old
+A840GpuHangMonitor, are filtered out; the OPD ArmCpu and CPU-idle bridges are
+two of the selected objects) + 46 Y700 objects = 63 objects, no linker
+warnings, 475 undefined symbols, 462 resolved by the current 4K XNU baseline,
+and 13 allowlisted dependencies (0 unexpected). The link gate now also fails
 on a stale allowlist entry and enforces that only
 `A840TurnipAccelerator.o` references `GpuStart`, and that the Y700 archive
 defines the `baldur_gpu_probe` boot entry. The allowlist dropped from 24
-to 15: `A830Votes.cpp`,
+to 13: `A830Votes.cpp`,
 `NativeAdrenoGmuMemory.cpp`, `Sm8750SocInfo.c` and
 `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` are now imported into the static
 Y700 stack, and the Y700 platform's native `NativeAdrenoGpuPublished` service
@@ -58,7 +58,14 @@ and `GpuStart` call were replaced by the OPD runtime accelerator, removing the
 three `AppleARMIODevice` dependencies. `opd/ArmCpuBridge.cpp` now supplies the
 Y700 `armcpu_spi_set_enabled` name by mapping it to OPD ArmCpu's
 `armcpu_spi_mask`; the host test checks the enabled/masked polarity. The
-allowlist is
+`opd/CpuIdleBridge.cpp` supplies the Y700 cpuidle latency hold/release names
+through OPD's `armcpu_psci_idle_hold(2u, ...)`, keeping OPD's USB hold bit
+(1u) separate; it implements Y700's eight-slot handle API and is covered by
+`tests/CpuIdleBridgeTest.cpp`. The idle entry honors the hold mask only after
+`patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch` is built into the
+4K XNU; the base OPD PSCI patch stored the mask but did not check it. The new
+patch is in the device series and dry-run applies to the current 4K source,
+but no XNU image has been rebuilt with it. The allowlist is
 `y700/LINK_UNRESOLVED.txt`; see
 `y700/XNU_DEPS.md` for owners and candidate patches. The link gate command is:
 
@@ -84,7 +91,10 @@ through the addon are still pending. The device series now includes
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
 macOS addon-ready probe accept `TurnipMetal.bundle/Contents/Info.plist` as well
 as NativeMetal's; it has been dry-run applied to the current 4K `kern_exec.c`
-but is not yet built into an image. See `y700/PORTING.md` and
+but is not yet built into an image. It also includes
+`patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch` for the CPU-idle
+bridge described above; neither patch is built into an image yet. See
+`y700/PORTING.md` and
 `opd/y700/BOOT_ARGS.md`.
 
 This directory is the C2 port of TurnipMetal's kernel side to OPD2513. The

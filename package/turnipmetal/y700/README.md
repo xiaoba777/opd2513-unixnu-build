@@ -104,15 +104,19 @@ this run), requires all 49 `SOURCES` entries to be listed there, and validates
 the first GPU boot-argument profile.
 
 `package/link-iceland-y700-a840.py` combines the intended first static core
-selection (16 of the 21 core archive objects; the five old C2 A840GpuAdapter,
+selection (17 of the 22 core archive objects; the five old C2 A840GpuAdapter,
 A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and A840GpuHangMonitor objects
-are filtered out) with the 46 Y700 objects. The 62-object relocatable link has
-no linker warnings; 476 symbols are undefined, 461 resolve against the current
-4K XNU baseline, and 15 are expected dependencies in `LINK_UNRESOLVED.txt` (0
-unexpected; 0 stale). The remaining blockers are those 15 dependencies
-(RPMh/QMP owners, cpuidle latency holds, and 10 IOSurface platform symbols), the real
+are filtered out) with the 46 Y700 objects. The 63-object relocatable link has
+no linker warnings; 475 symbols are undefined, 462 resolve against the current
+4K XNU baseline, and 13 are expected dependencies in `LINK_UNRESOLVED.txt` (0
+unexpected; 0 stale). The remaining blockers are those 13 dependencies
+(RPMh/QMP owners and 10 IOSurface platform symbols), the real
 A840 CLX input, and the OPD static
 startup/accelerator/display wiring.
+
+The core's `ArmCpuBridge.o` and `CpuIdleBridge.o` supply the Y700 ArmCpu and
+cpuidle names; the CPU-idle hold becomes effective in OPD's idle path only
+after the new `iceland-cpuidle-honor-hold-mask.patch` is built into XNU.
 
 The link gate now requires `core/A840TurnipAccelerator.o` to be the only
 selected object referencing `GpuStart`; the Y700 platform's own publish/start
@@ -135,7 +139,9 @@ still has to apply it. The runtime can also stage an external prebuilt
 set both environments. The device series also contains
 `iceland-turnipmetal-gpu-addon-probe.patch`, which makes the macOS addon-ready
 probe accept `TurnipMetal.bundle` as well as NativeMetal; it is dry-run applied
-to the current 4K `kern_exec.c` but is not yet built into an image. Device
+to the current 4K `kern_exec.c` but is not yet built into an image. The series
+also includes `iceland-cpuidle-honor-hold-mask.patch` for the CPU-idle bridge;
+neither patch is built into an image. Device
 validation of the firmware helper, plugin and compiler through the addon union
 is still pending; see `PORTING.md`.
 

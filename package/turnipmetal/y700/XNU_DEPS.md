@@ -3,7 +3,9 @@
 Status 2026-12-31. The user chose the full Y700 GPU platform, including
 `A840Platform`'s power, clocks, ICC/RSC/DRV-2 and completion/IRQ state machine.
 This file lists the Y700 XNU-side dependencies found in the Y700 tree and the
-OPD 4K XNU tree. Nothing here has been applied to OPD's 4K XNU yet. The current
+OPD 4K XNU tree. None of the remaining Y700 dependencies here is built into an
+OPD 4K XNU image yet; the device series carries two dry-run patches (GPU addon
+probe and cpuidle hold mask), but no image has been rebuilt with them. The current
 relocatable link gate records the exact current closure in
 `package/turnipmetal/y700/LINK_UNRESOLVED.txt`; this file explains owners and
 porting paths. The gate read the current 4K XNU kernel image only as a symbol
@@ -18,8 +20,8 @@ reference; no XNU source was changed for it.
 | `sm8750_qmp_owner` | XNU AOSS QMP lock patch | missing |
 | `sm8750_gcc_vote_owner` | Y700 board/driver shared word: strong definition in `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (weak one in `Sm8750GpuPower.c`), not an XNU patch | present in static Y700 stack (`SharedWords.cpp`) |
 | `sm8750_scm_owner` | Y700 board/driver shared word: `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` (also `Sm8750Gpu/board/Sm8750Gpu.cpp` on other boards), not an XNU patch | present in static Y700 stack (`SharedWords.cpp`) |
-| `sm8750_cpuidle_latency_hold` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` holds the CPU idle latency | missing |
-| `sm8750_cpuidle_latency_release` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` releases it | missing |
+| `sm8750_cpuidle_latency_hold` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` holds the CPU idle latency | supplied by `package/turnipmetal/opd/CpuIdleBridge.cpp` through OPD's `armcpu_psci_idle_hold(2u, ...)`; effective after `iceland-cpuidle-honor-hold-mask.patch` is built into XNU |
+| `sm8750_cpuidle_latency_release` | Y700 XNU cpuidle patch (see below); `Sm8750ScmLock.h` releases it | supplied by `package/turnipmetal/opd/CpuIdleBridge.cpp` through OPD's `armcpu_psci_idle_hold(2u, ...)`; effective after `iceland-cpuidle-honor-hold-mask.patch` is built into XNU |
 | `armcpu_spi_set_enabled` | Y700 ArmCpu export; Y700 IRQ enable/disable paths and A840Irq use it | supplied by `package/turnipmetal/opd/ArmCpuBridge.cpp` via OPD's `armcpu_spi_mask` (`enabled` maps to `!masked`) |
 | `arm_vm_outside_range` | Y700 DRAM-outside patch | present |
 | `pmap_has_managed_page` | XNU `pmap.h`; Y700 A840Catalog uses it | present |
@@ -40,10 +42,10 @@ imported tree.
 
 ## Link-gate closure details
 
-The combined core + Y700 relocatable gate currently has 15 expected unresolved
-symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Five are missing
-entries in the table above (three RPMh/QMP owners and two CPU idle latency
-symbols); the other 10 are IOSurface platform symbols not shown in the table.
+The combined core + Y700 relocatable gate currently has 13 expected unresolved
+symbols in `package/turnipmetal/y700/LINK_UNRESOLVED.txt`. Three are missing
+entries in the table above (the RPMh/QMP owners); the other 10 are IOSurface
+platform symbols not shown in the table.
 
 - `armcpu_spi_set_enabled` is supplied by the OPD bridge
   `package/turnipmetal/opd/ArmCpuBridge.cpp`. OPD's ArmCpu exports
@@ -55,6 +57,19 @@ symbols); the other 10 are IOSurface platform symbols not shown in the table.
   propagation; the core build gate compiles the bridge as `ArmCpuBridge.o` and
   the Y700 link gate selects it. If OPD ArmCpu later exports
   `armcpu_spi_set_enabled`, remove the bridge to avoid a duplicate definition.
+- The Y700 cpuidle latency hold/release names are supplied by the OPD core
+  bridge `package/turnipmetal/opd/CpuIdleBridge.cpp`. It keeps Y700's
+  eight-slot, 0-based handle API and calls OPD's `armcpu_psci_idle_hold(2u,
+  ...)` only while at least one handle is active; OPD's USB driver uses mask
+  1u. OPD's PSCI retention states have 129/130 us exit latency, so the GPU's
+  1 us SCM-lock hold blocks them; larger requested caps are conservatively
+  blocked. The base OPD PSCI patch stored `iceland_cpuidle_hold_mask` but
+  `iceland_cpuidle_enter` never checked it. The new
+  `patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch` adds that check;
+  it dry-run applies to the current 4K source, but no XNU image has been
+  rebuilt with it. `tests/CpuIdleBridgeTest.cpp` covers refcounting, slot
+  exhaustion and invalid handles. The core gate compiles the bridge as
+  `CpuIdleBridge.o`, and the link gate selects it.
 - 10 IOSurface symbols: `IOSurfaceRoot` lookups, `IOSurface` accessors,
   `IOSurfaceDeviceCache` and `IOSurfaceSharedEvent`. The retained TurnipMetal
   core user client and surface cache use them. The current 4K XNU kernel image
@@ -84,7 +99,7 @@ port them into XNU unless they are removed from the static stack. Likewise,
 shared words and must not be duplicated.
 
 The link gate fails on any undefined symbol not in the allowlist and on stale
-allowlist entries. The 15 entries are the exact current gap list; the gate
+allowlist entries. The 13 entries are the exact current gap list; the gate
 should be clean with an empty allowlist once these are supplied.
 
 ## Candidate Y700 XNU patches
@@ -110,9 +125,11 @@ its behavior and the SM8850 BCM/GPU paths.
 - `local/arm64-sm8850-ddr-sync-1-asks-the-AOP-for-the-DDR-durations.patch`
   - check with the ACD/DRV-2 path before including.
 - `sm8750/k27/0061-k27-sm8750-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch`
-  - defines `sm8750_cpuidle_latency_hold/release`; `Sm8750ScmLock.h` uses the
-    pair. Part of the broader Y700 idle/sleep series; check for conflicts with
-    OPD's 4K XNU.
+  - defines the handle-based hold/release pair used by `Sm8750ScmLock.h`. OPD
+    does not import this idle policy; it maps the GPU's 1 us hold to OPD's
+    existing hold mask via `CpuIdleBridge.cpp`, and
+    `iceland-cpuidle-honor-hold-mask.patch` makes that mask effective. The
+    rest of Y700's idle/sleep series is not part of this first link.
 - Other sleep-set patches near the end of Y700's series may be needed for full
   suspend/wake, but the first GPU bring-up can leave automatic sleep/recovery
   off.
@@ -131,10 +148,11 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `arm_vm_outside_range`, so those three are not porting gaps.
 - AOP command DB rails/BCMs are OPD runtime data. Do not replace them with
   Y700's compiled `kPower`/`kArcAddress`/`kSh1` tables.
-- The link gate's first static selection is the 16 core objects left after
+- The link gate's first static selection is the 17 core objects left after
   filtering A840GpuAdapter, A840GpuRing, A840GpuSmmu, A840TurnipGpuContext and
   A840GpuHangMonitor plus the 46 Y700 objects. The selected core includes OPD's
-  `ArmCpuBridge.o`, which supplies the Y700 `armcpu_spi_set_enabled` name. The
+  `ArmCpuBridge.o` and `CpuIdleBridge.o`, which supply the Y700
+  `armcpu_spi_set_enabled` and cpuidle hold/release names. The
   Y700 archive includes the
   imported `A830Votes.cpp`, `NativeAdrenoGmuMemory.cpp` and `Sm8750SocInfo.c`
   helper sources, `drivers/soc/usb/Sm8750Dwc3/SharedWords.cpp` and the
@@ -165,6 +183,14 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   `/Library/GPUBundles/TurnipMetal.bundle/Contents/Info.plist`. It dry-run
   applies to the current 4K `kern_exec.c`; no XNU image has been rebuilt with
   it yet, so the final builder must apply the device series.
+- The base OPD PSCI cpuidle patch defines `armcpu_psci_idle_hold` and stores
+  `iceland_cpuidle_hold_mask`, but `iceland_cpuidle_enter` did not check the
+  mask. The device patch
+  `patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch`, now in the series
+  directly after `iceland-psci-cpuidle.patch`, makes any hold bit keep the CPU
+  in WFI instead of PSCI CPU_SUSPEND. It dry-run applies to the current 4K
+  `iceland_cpuidle.c`; no XNU image has been rebuilt with it. Both the OPD USB
+  hold (mask 1u) and the Y700 GPU hold (mask 2u) need it.
 - The current 4K output is a single `kernel.macho`; the baseline kernel already
   contains the old AGXAccelerator KMD symbols and there is no separate kext
   payload. The first Y700 link is in-kernel, so the 10 IOSurface symbols need an
@@ -174,5 +200,7 @@ be rebased, and the 16 KiB NativeMetal fallback must not receive them.
   an XNU patch. OPD ArmCpu already exports `armcpu_spi_mask`; the Y700 name is
   supplied by the core ArmCpu bridge above, so no ArmCpu component update is
   needed for the link.
-- No XNU source was modified for these gates; the current 4K kernel image is
-  read only for unresolved-symbol classification.
+- No XNU source was modified by the link gates; the current 4K kernel image is
+  read only for unresolved-symbol classification. The addon-probe and cpuidle
+  hold-mask device patches are in the series but are not built into an image
+  yet.

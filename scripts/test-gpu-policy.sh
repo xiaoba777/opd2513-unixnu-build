@@ -9,7 +9,8 @@ cleanup_policy_tests() {
         "$tempdir/IdleRefreshPolicyTest" "$tempdir/LlccPolicyTest" "$tempdir/WifiWaitPolicyTest" \
         "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
         "$tempdir/OskPolicyTest" "$tempdir/TapAutoPolicyTest" "$tempdir/TurnipMetalDisplayTest" \
-        "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test" "$tempdir/ArmCpuBridgeTest"
+        "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test" "$tempdir/ArmCpuBridgeTest" \
+        "$tempdir/CpuIdleBridgeTest"
     rm -rf "$tempdir/stubs"
     rmdir "$tempdir"
 }
@@ -21,6 +22,10 @@ trap cleanup_policy_tests EXIT
 "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
     -I tests/stubs tests/ArmCpuBridgeTest.cpp -o "$tempdir/ArmCpuBridgeTest"
 "$tempdir/ArmCpuBridgeTest"
+
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
+    tests/CpuIdleBridgeTest.cpp -o "$tempdir/CpuIdleBridgeTest"
+"$tempdir/CpuIdleBridgeTest"
 
 for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest TapAutoPolicyTest TurnipMetalDisplayTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \

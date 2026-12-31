@@ -24,6 +24,7 @@ on:
       - 'tests/DcvsLoopTest.cpp'
       - 'tests/TurnipMetalDisplayTest.cpp'
       - 'tests/ArmCpuBridgeTest.cpp'
+      - 'tests/CpuIdleBridgeTest.cpp'
       - 'tests/stubs/**'
       - 'tests/RuntimeStageTest.py'
       - 'scripts/build-opd2513-runtime.py'

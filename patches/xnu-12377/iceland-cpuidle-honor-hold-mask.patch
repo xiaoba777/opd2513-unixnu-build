@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: APSL-2.0
+# OPD2513 (SM8850P) PSCI cpuidle hold-mask consumer.
+# iceland-psci-cpuidle.patch defines armcpu_psci_idle_hold() and stores
+# iceland_cpuidle_hold_mask, but iceland_cpuidle_enter() never checked it.
+# OPD's USB driver holds bit mask 1u and the Y700 GPU bridge
+# (package/turnipmetal/opd/CpuIdleBridge.cpp) holds bit mask 2u while the
+# secure-call lock owns its CPU. Make any held bit keep the CPU in WFI
+# instead of entering PSCI CPU_SUSPEND. No behavior changes when no bit is
+# held.
+
+diff --git a/osfmk/arm64/iceland_cpuidle.c b/osfmk/arm64/iceland_cpuidle.c
+--- a/osfmk/arm64/iceland_cpuidle.c
++++ b/osfmk/arm64/iceland_cpuidle.c
+@@ -143,7 +143,8 @@
+ 	const uint64_t t0 = iceland_cntvct();
+ 	const uint32_t mode = os_atomic_load(&iceland_cpuidle_cur, relaxed);
+ 	const bool dbg = (os_atomic_load(&mp_kdp_trap, relaxed) != 0);
+-	const bool enter_ret = iceland_cpuidle_should_enter(
++	const bool held = os_atomic_load(&iceland_cpuidle_hold_mask, relaxed) != 0;
++	const bool enter_ret = !held && iceland_cpuidle_should_enter(
+ 	    mode,
+ 	    iceland_cpuidle_mask,
+ 	    cpu,

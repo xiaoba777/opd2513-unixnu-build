@@ -17,9 +17,10 @@ _sm8750_rpmh_drv2_owner y700-rpmh-qmp
 _sm8750_rpmh_write_batch y700-rpmh-qmp
 _sm8750_qmp_owner y700-rpmh-qmp
 #
-# Y700 CPU idle latency holding.
-_sm8750_cpuidle_latency_hold y700-cpuidle
-_sm8750_cpuidle_latency_release y700-cpuidle
+# Y700 CPU idle latency hold/release are supplied by
+# package/turnipmetal/opd/CpuIdleBridge.cpp through OPD's
+# armcpu_psci_idle_hold(2u, ...).  The idle entry honors the hold mask after
+# patches/xnu-12377/iceland-cpuidle-honor-hold-mask.patch.
 #
 # armcpu_spi_set_enabled is supplied by package/turnipmetal/opd/ArmCpuBridge.cpp
 # (OPD's armcpu_spi_mask with the enabled/masked polarity inverted).
