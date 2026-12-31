@@ -102,6 +102,14 @@ there are at most three recovery attempts in ten minutes. Its host test is
 `tests/kernel/a840-hangcheck.cpp`. Wiring it to OPD's timer/IRQ and to the
 recovery sequence (`halt`/`rewind`/restart) is still to be built.
 
+`A840GpuRecover.h` is the Y700-style recovery sequence host model. It drives a
+board peer through `refuses`/`ahead`/`close`/`pause`/`halt`/`plan`/`cycle`/
+`start`/`resume`/`whole`/`open`/`back`/`retell`, stops at the first failure,
+and its restart safety is peer-controlled. Its host test is
+`tests/kernel/a840-recover.cpp`. The peer that binds this to OPD's IRQ, platform
+recovery and `GpuDevice::halt`/`rewind` is still to be built, and no automatic
+tablet reboot is enabled.
+
 The user chose the OPD old ring/SMMU/CpInit/Timer base (no Y700
 A830Rings/new ring/ICC/DRV-2), a 39-bit/512 GiB GpuSpace, the 3/4-RAM budget
 with the 1.5 GiB render reserve, and linking the A840/TurnipMetal KMD into the
