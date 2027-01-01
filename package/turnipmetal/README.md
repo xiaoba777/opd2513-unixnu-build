@@ -37,13 +37,16 @@ host gates. The R39 final 4K Y700 kernel was then linked and prelinked
 `com.apple.iokit.IOSurface`). R41 then built the first complete host boot
 payload and boot images using the R40 kernel and a 66-entry TurnipMetal-only
 addon (zero NativeMetal entries, with audio and GPU firmware); the images are
-host-only and no device validation has run. R42 rebuilt the 4K kernel with the
+host-only and no successful device validation has run. R42 rebuilt the 4K kernel with the
 live GPU TSENS telemetry bridge and regenerated the host images, runtime addon,
 trust cache and firmware; those images are also host-only. R43 added the
 committed full-image wrapper `scripts/build-iceland-y700-full-image.py`; R44 ran
 it end to end and built the current host images, with the same kernel, addon
-and trust as R42 and a regenerated UEFI firmware. The
-reproducible opt-in overlays
+and trust as R42 and a regenerated UEFI firmware. R44 was later RAM-booted once
+(R47) with explicit approval; the attempt failed at the initial launchd
+MAC/AMFI policy and returned to Android. See
+[profiles/y700-4k/DEVICE_VALIDATION.md](../../profiles/y700-4k/DEVICE_VALIDATION.md).
+The reproducible opt-in overlays
 are tracked in `profiles/y700-4k/` and materialized by
 `scripts/build-iceland-y700-kernel.py`; the root board/defconfig remain the
 default 16 KiB NativeMetal route. The static Y700 A840 source set has also
@@ -143,7 +146,7 @@ stage it with the four verified gen80200 images when `OPD_GPU_FIRMWARE_DIR` is
 set, adding the helper CDHash to the owner trust cache. The R42 4K XNU
 kernel link/prelink and the R44 full host boot payload/GPU addon are complete;
 device validation of the firmware service and TurnipMetal plugin/compiler
-through the addon is still pending. The device series now includes
+through the addon is still pending; R47 stopped at launchd before this stage. The device series now includes
 `patches/xnu-12377/iceland-turnipmetal-gpu-addon-probe.patch`, which makes the
 macOS addon-ready probe accept `TurnipMetal.bundle/Contents/Info.plist` as well
 as NativeMetal's; it is built into the R39 final kernel, whose compiled

@@ -18,9 +18,11 @@ Two host stages have been exercised:
   `scripts/build-iceland-y700-full-image.py` for this stage, and R44 exercised
   it end to end to build the current host images.
 
-No command here accesses the tablet, uses `adb`/`fastboot`, or writes `boot_a`
-or `/data/adb/macos`. The R41, R42 and R44 images are host-only and carry
-`hardware_tested=false`.
+No build command here accesses the tablet, uses `adb`/`fastboot`, or writes
+`boot_a` or `/data/adb/macos`. R41 and R42 are host-only images. R44 was
+RAM-booted once (R47) after explicit user approval and failed at the initial
+launchd MAC/AMFI check; see [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md). All
+image metadata still records `hardware_tested=false`.
 
 Related host-side references:
 
@@ -29,8 +31,9 @@ Related host-side references:
   rejected for this kernel.
 - [UEFI_REPRODUCIBILITY.md](UEFI_REPRODUCIBILITY.md): the R42/R44 UEFI FD
   byte-difference analysis.
-- [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md): first-boot diagnostics,
-  cleanup/recovery prerequisites, and the observation checklist.
+- [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md): the R47 first-boot result,
+  launchd/MAC findings, diagnostics, cleanup/recovery prerequisites and the
+  observation checklist.
 - [EVIDENCE.md](EVIDENCE.md): host artifact locations, manifests, host-suite
   logs and preserved fallback hashes.
 
@@ -231,9 +234,10 @@ DarwinBoot rejects a kernel command line longer than 1000 bytes. The original
 Y700 profile was 1049 bytes, so the full-image profile drops `no-lc=1` (no
 current bootloader/kernel consumer found), `msgbuf=1048576`, `debug=0x14e` and
 `opd2513-panic-reboot=1`; the resulting line is 991 bytes. The first three are
-diagnostic/buffer-size settings. Removing `opd2513-panic-reboot=1` disables
-automatic PSCI reset on panic for this candidate, consistent with the rule
-that tablet reboots require explicit user consent.
+diagnostic/buffer-size settings. The last one is not a disable switch: the
+kernel source initializes `opd2513-panic-reboot` to 1 when the argument is
+absent, so only an explicit `opd2513-panic-reboot=0` disables the PSCI reset.
+The R47 panic reset the tablet to Android, matching that default.
 
 The Y700 GPU arguments (`gpu-metal=2`, `gpu-addon=1`, `gpu-bundle-system=1`,
 `baldur-gpu-platform=12`, `baldur-gpu-db=1`, `baldur-gpu-idle=300`,
@@ -288,7 +292,8 @@ The TSENS bridge's behavior and remaining thermal limits are documented in
 `package/turnipmetal/y700/PORTING.md`. `baldur-gpu-top` remains off: the
 private y38 CLX catalog expected by Y700's `baldur_clx.py` was not found in the
 available local or Mac mini checkouts, the command line has no room for the
-argument without removing a retained one, and no device validation has run.
+argument without removing a retained one, and no device validation had run at
+that stage.
 
 The R42 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r42/`
 and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r42/`;
@@ -416,14 +421,41 @@ write.
   (8,690 B, SHA-256 `7f3bb19f...`).
 
 The R44 evidence is under `turnipmetal-opd/artifacts/y700-4k-full-image-r44/`
-and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r44/`. No
-device validation has run; any tablet boot or reboot requires explicit user
-approval first.
+and on the Mac mini at `.../UniXNUBuild/backups/y700-4k-full-image-r44/`. R44
+was later RAM-booted once (R47) after explicit user approval; that attempt
+failed at the launchd MAC/AMFI check (see below). Any further boot or reboot
+requires explicit user approval first.
 
 The R44 UEFI checkout was commit
 `4972f097dbd28a88a7480f5cb3e0f20e0a7c6c4d`, with target macOS 27.3 build
 `26C5035r`. R42 and R44 used the same UEFI commit; their FD difference is
 isolated in [UEFI_REPRODUCIBILITY.md](UEFI_REPRODUCIBILITY.md).
+
+## R47 first RAM boot of R44
+
+R47 was the first device boot of the 4K R44 image. After explicit user approval
+the tablet was restarted into the bootloader and R44's embedded image was
+loaded with RAM-only `fastboot boot` (`Sending OKAY`, `Booting OKAY`, 1.771 s).
+It reached XNU but panicked in `psignal_internal` because initproc/launchd
+received a SIGKILL with `OS_REASON_EXEC` / `EXEC_EXIT_REASON_SECURITY_POLICY`;
+the matching refusal is the `imgp->ip_mac_return != 0` branch of
+`process_signature`. The tablet reset to Android.
+
+The target 26C5035r `/sbin/launchd` CDHash `b779f3ae...` is present in the
+target trust cache and the R44 owner trust cache, and the AMFI 26C5035r
+`PAGE_SHIFT_CONST` binding is present. The failure is therefore a runtime
+AMFI/MAC refusal rather than a missing launchd hash in the trust bundle. No
+successful macOS, GPU/Metal, or Maps/thermal result exists. No `fastboot flash`
+was used and `boot_a` and `/data/adb/macos` were unchanged.
+
+The command line omits `opd2513-panic-reboot`, which the kernel defaults to 1:
+the panic auto-reset is enabled and was observed. Only an explicit `=0` would
+disable it. The attempt used the existing `/Library/GPUBundles`; cleanup was
+not authorized or performed.
+
+Full details, the rawdump evidence and the next diagnostic options are in
+[DEVICE_VALIDATION.md](DEVICE_VALIDATION.md) and
+[EVIDENCE.md](EVIDENCE.md).
 
 ## R45 from-source runtime-base ABI finding
 
@@ -469,7 +501,9 @@ candidate. It completed the host-only follow-ups:
 
 The R44 summary produced before this pass does not contain the new OS-build /
 UEFI-commit fields; its UEFI commit is in the R44 evidence. Device validation
-still requires explicit user approval.
+was later approved and attempted once in R47; that first boot failed at
+launchd. See [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md). The next diagnostic
+boot requires explicit user approval.
 
 ## Output and limits
 
@@ -501,9 +535,12 @@ Sixteen remain inactive; `iceland_gpu_telemetry` now maps live.dts
 `tsens5@0x0c22e000` and reports the hottest valid GPU sensor as deci-C to OPD
 thermal leveling and the battery probe, and feeds the Y700 idle top's
 `baldur_gpu_heat` input at up to 1 Hz. The top remains off because the private
-y38 CLX limits are not verified and no device validation has run. The R44 (and
+y38 CLX limits are not verified and no successful device validation has run.
+The R44 (and
 earlier R42) host images contain the R42 kernel, the regenerated
-TurnipMetal-only addon, payload and boot images, but no device validation has
-run and the image metadata records `hardware_tested=false`. Any device
+TurnipMetal-only addon, payload and boot images. R44 has one failed RAM-only
+first boot (R47) at launchd; no successful device validation has run and the
+image metadata still records `hardware_tested=false`. Any further device
 validation requires explicit user approval first. See
+[DEVICE_VALIDATION.md](DEVICE_VALIDATION.md) and
 `package/turnipmetal/y700/PORTING.md` for the full porting state and evidence.

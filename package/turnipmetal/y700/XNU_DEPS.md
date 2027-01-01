@@ -15,11 +15,13 @@ branches. The relocatable gate resolves 464/464 and
 `package/turnipmetal/y700/LINK_UNRESOLVED.txt` is empty. The final link does not
 use the gate's `ld -r` combined object: it force-loads the filtered core and
 Y700 archives and adds the legacy compat archive. R42 built full host boot
-images with the R42 kernel and a TurnipMetal-only addon; no device validation
-has run. R43 added the committed full-image wrapper without changing the kernel
-or the R42 host images, and R44 ran that wrapper end to end to build the current
-host images (same kernel, addon and trust; regenerated UEFI firmware). The gate
-reads the 4K XNU kernel image only as a symbol reference; no XNU source was
+images with the R42 kernel and a TurnipMetal-only addon. R43 added the committed
+full-image wrapper without changing the kernel or the R42 host images, and R44
+ran that wrapper end to end to build the current host images (same kernel,
+addon and trust; regenerated UEFI firmware). R44 was later RAM-booted once (R47)
+with explicit approval and failed at the initial launchd exec with
+`OS_REASON_EXEC`/`SECURITY_POLICY`; no successful device validation has run. The
+gate reads the 4K XNU kernel image only as a symbol reference; no XNU source was
 changed for it. The reproducible profile overlays are tracked under
 `profiles/y700-4k/` and materialized by
 `scripts/build-iceland-y700-kernel.py`; the root 16 KiB NativeMetal

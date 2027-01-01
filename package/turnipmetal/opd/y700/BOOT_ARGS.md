@@ -4,7 +4,9 @@ Status 2027-01-01 (R44). This is the GPU-argument contract for the first static
 Y700 link on OPD2513. The R42 host profile has this profile in
 `payload.kernel_args` and removes the old C2 GPU arguments (`iceland-gpu=11`,
 `gpu-metal=1`, `fb-gpu=1`). The R42 and R44 host boot images were built from
-the R42 kernel with this profile and a TurnipMetal-only addon; no device was touched.
+the R42 kernel with this profile and a TurnipMetal-only addon. R44 was later
+RAM-booted once (R47) and failed at launchd with
+`OS_REASON_EXEC`/`SECURITY_POLICY`; no successful device validation has run.
 Future full 4K images must keep this profile on the kernel command line and
 keep the old arguments out. The profile's `gpu-metal=2`
 replaces mode 1 and selects the OPD TurnipMetal surface-fence provider. The old
@@ -69,7 +71,7 @@ consumer here because the Y700 BaldurCpu/BaldurThermal service is not imported.
 
 | Argument | Why it stays off for the first static profile |
 | --- | --- |
-| `baldur-gpu-top=MHz` | Goes above the 826 MHz boot row (902/1000/1050/1200 in Y700). It needs idle and a GPU heat input. The R42 compat archive maps `tsens5@0x0c22e000` and feeds `baldur_gpu_heat` at up to 1 Hz, so the idle top now has a heat guard. It stays off because the CLX limits come from the public A840 patch excerpt rather than the private y38 catalog, the 991-byte command line has no room for it without removing a retained argument, and no device validation has run. |
+| `baldur-gpu-top=MHz` | Goes above the 826 MHz boot row (902/1000/1050/1200 in Y700). It needs idle and a GPU heat input. The R42 compat archive maps `tsens5@0x0c22e000` and feeds `baldur_gpu_heat` at up to 1 Hz, so the idle top now has a heat guard. It stays off because the CLX limits come from the public A840 patch excerpt rather than the private y38 catalog, the 991-byte command line has no room for it without removing a retained argument, and no successful device validation has run. |
 | `baldur-gpu-recover=1`, `baldur-gpu-restart=5..600` | Recovery needs the interrupt and a restart value; the first static path leaves automatic recovery off. A reboot-loop policy on OPD needs its own validation. |
 | `baldur-gpu-dark-bw=1` | Low bandwidth with the display dark needs idle, idle-host and a display signal that the timing engines are stopped. The OPD display provider's dark/timing wiring is not validated. |
 | `baldur-gpu-dark-off=1` | Needs recover, idle-host and dark-bw; it inherits all of their open items. |
@@ -115,14 +117,16 @@ if the profile violates an error rule.
 
 DarwinBoot copies the kernel command line into a 1024-byte buffer and rejects
 more than 1000 bytes. The Y700 arguments took this profile to 1049 bytes, so
-the R42 full-image profile removes `no-lc=1` (no consumer found in the current
+the R42 full-image profile omits `no-lc=1` (no consumer found in the current
 bootloader/kernel sources), `msgbuf=1048576`, `debug=0x14e` and
-`opd2513-panic-reboot=1` (automatic PSCI reset on panic). The resulting line is
-991 bytes. The nine Y700 GPU arguments, `use_contiguous_hint=0`,
-`interrupt-masked-debug-mode=0`, `sched_preemption_disable_debug_mode=0`,
-`window-auto=0`, `-no_slto_panic`, `-v` and `serial=3` are retained.
-`tests/Y700ProfileTest.py` enforces the 1000-byte limit; any new argument must
-be balanced by removing another one.
+`opd2513-panic-reboot=1`. The resulting line is 991 bytes. The last one is not
+a disable switch: the kernel source defaults `opd2513-panic-reboot` to 1 when
+the argument is absent, and only an explicit `=0` disables the PSCI reset. The
+R47 panic reset the tablet to Android, matching that default. The nine Y700 GPU
+arguments, `use_contiguous_hint=0`, `interrupt-masked-debug-mode=0`,
+`sched_preemption_disable_debug_mode=0`, `window-auto=0`, `-no_slto_panic`,
+`-v` and `serial=3` are retained. `tests/Y700ProfileTest.py` enforces the
+1000-byte limit; any new argument must be balanced by removing another one.
 
 ## Validation
 

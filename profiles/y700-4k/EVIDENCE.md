@@ -1,8 +1,9 @@
-# Y700 4K host evidence and backups
+# Y700 4K host and device evidence and backups
 
-The full evidence bundles and build logs are kept outside Git, as required for
-binaries, images, and host artifacts. This file is the tracked index of their
-locations and manifest hashes. On the Mac mini, `.../UniXNUBuild` below is
+The full device evidence, evidence bundles and build logs are kept outside Git,
+as required for binaries, images, and host artifacts. This file is the tracked
+index of their locations and manifest hashes. On the Mac mini,
+`.../UniXNUBuild` below is
 `/Users/xiao/Documents/unixnu-opd2513/UniXNUBuild`; local artifacts are under
 `/Users/xiao/Documents/turnipmetal-opd/artifacts`.
 
@@ -14,7 +15,7 @@ locations and manifest hashes. On the Mac mini, `.../UniXNUBuild` below is
 | R42 kernel | `turnipmetal-opd/artifacts/y700-4k-kernel-r42/` | `.../backups/y700-4k-kernel-r42/` | `manifest.txt`: `caf0e3286229b4d23b1cdf4be59ca59ba62f421323aad4dc6aa52d0650c4b2f0` |
 | R42 full image | `turnipmetal-opd/artifacts/y700-4k-full-image-r42/` | `.../backups/y700-4k-full-image-r42/` | `0d9104e0bf19da15aae39278b5c85b1b8428c01ef73ff4b25eba24434fc14f36` |
 | R43 wrapper validation | `turnipmetal-opd/artifacts/y700-full-image-wrapper-r43/` | `.../backups/y700-full-image-wrapper-r43/` | `529333141c35de46e8b3a26aa71892f0d68677a3fd416af98c9b56020aa31a37` |
-| R44 full image (current host candidate) | `turnipmetal-opd/artifacts/y700-4k-full-image-r44/` | `.../backups/y700-4k-full-image-r44/` | `312f5a0703f366028f91c1e271b9608734420c95b6d755960db9c14c05376090` |
+| R44 full image (current host candidate; first boot failed at launchd) | `turnipmetal-opd/artifacts/y700-4k-full-image-r44/` | `.../backups/y700-4k-full-image-r44/` | `312f5a0703f366028f91c1e271b9608734420c95b6d755960db9c14c05376090` |
 | R45 source-base ABI experiment | `turnipmetal-opd/artifacts/y700-source-base-r45/` | `.../backups/y700-source-base-r45/` | `12f85b821c29ffd17f85bf8915607a54aec8c73c4bb13a9cab360dd397beabaf` |
 | Runtime base archive | `turnipmetal-opd/artifacts/y700-runtime-base-4k/` | `.../backups/y700-runtime-base-4k/` | `41c4b8e56b8864a10f90f1b78a3bade1d4eed05d17fa971ecbd2a92829efe0b2` |
 
@@ -41,6 +42,25 @@ post-R45 wrapper version is
 `49016613e72bfd19ecfa4ed808952c7383e13a02a0cebe448c7da1536bf2e6dd`; its changes
 are metadata/preflight additions, including the `normalized` block, and it has
 not produced a new host image.
+
+## First RAM boot evidence (R47)
+
+R44 was RAM-booted once on the tablet after explicit user approval. It failed
+at the initial launchd MAC/AMFI policy check and reset to Android; see
+[DEVICE_VALIDATION.md](DEVICE_VALIDATION.md). No successful macOS, GPU/Metal, or
+Maps/thermal validation exists.
+
+| Bundle | Local evidence | Mac mini backup | Manifest SHA-256 |
+| --- | --- | --- | --- |
+| First RAM boot (R47) | `turnipmetal-opd/artifacts/y700-4k-first-boot-r47/` | `.../backups/y700-4k-first-boot-r47/` | `2246d9c5814eb0ca5d9755527fdeb6c747ad52c904523687314443180c8cc361` |
+
+- rawdump first 8 MiB: `rawdump/rawdump-first-8m.bin`, SHA-256
+  `a6e24247702a9c6987bc93cd43a723cd13c2780f575c6dc04b080385827f0ac8`;
+- extracted current body: `rawdump/panic-body.bin`, SHA-256
+  `9fa9e6d8bad5bebe4a5c5435919b592cdc5f8207d390012f67b44d288560c10b`;
+- the bundle's 17 files are listed in its `manifest.json` and include the
+  rawdump header/body, boot and read-only logs, the target launchd/CDHash
+  checks, and the read-only `boot_a` and `/data/adb/macos` integrity evidence.
 
 R45 details:
 

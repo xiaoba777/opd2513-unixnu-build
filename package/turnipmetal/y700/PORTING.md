@@ -217,14 +217,15 @@ runtime profile, and did not touch the tablet.
   `9420d965f0c4e1b962f67ac5a1da50fc2dbb7863676b9fd6ec33c6c8d8f1e2f5`,
   containing both TurnipMetal CDHashes and the `adreno-firmware` helper
   CDHash.
-- The kernel command line is 991 bytes after removing `no-lc=1`,
+- The kernel command line is 991 bytes after omitting `no-lc=1`,
   `msgbuf=1048576`, `debug=0x14e` and `opd2513-panic-reboot=1` to satisfy
   DarwinBoot's 1000-byte limit. The nine Y700 GPU arguments,
   `use_contiguous_hint=0`, `interrupt-masked-debug-mode=0`,
   `sched_preemption_disable_debug_mode=0`, `window-auto=0`, `-no_slto_panic`,
-  `-v` and `serial=3` are retained. Automatic reboot on panic is disabled for
-  this candidate, consistent with the rule that tablet reboots need explicit
-  consent.
+  `-v` and `serial=3` are retained. The kernel source defaults
+  `opd2513-panic-reboot` to 1 when it is absent; only an explicit `=0` disables
+  the PSCI reset. The R47 panic reset the tablet to Android, matching that
+  default.
 - The boot image is 210,612,224 B and the embedded size field is 212,861,152 B,
   both below the 224 MiB trailer limit. All image metadata records
   `hardware_tested=false`; no `adb`/`fastboot`, device reboot or
@@ -377,8 +378,8 @@ The R39 final kernel also links
     still applies if the TSENS mapping or read fails. The Y700 idle top's GPU
     heat input is now fed, but `baldur-gpu-top` remains off: the CLX limits
     come from the public A840 patch excerpt and have not been checked against
-    the private y38 catalog, and no device validation has run. The old C2
-    DCVS/boost/sleep/fence paths are not active in this route.
+    the private y38 catalog, and no successful device validation has run. The
+    old C2 DCVS/boost/sleep/fence paths are not active in this route.
 
 `package/IcelandLegacyDisplayProbe.cpp` makes the optional old
 `iceland_adreno840_irq_diag` call a weak import and guards it. The final XNU
@@ -975,8 +976,14 @@ firmware preparation still need device validation.
   R44 regenerated the UEFI firmware again, changing the FD and boot-image
   hashes, while its addon and trust cache are identical to R42. The R44 boot
   images record
-  `hardware_tested=false`. Any device boot or reboot requires explicit user
-  approval; automatic panic reboot is disabled in this candidate.
+  `hardware_tested=false`. R44 was later RAM-booted once (R47) with explicit
+  approval; the attempt failed at the initial launchd exec with
+  `OS_REASON_EXEC`/`SECURITY_POLICY` and returned to Android. The target
+  launchd CDHash is present in the trust cache; see
+  `profiles/y700-4k/DEVICE_VALIDATION.md`. The kernel defaults
+  `opd2513-panic-reboot` to 1 when absent; only an explicit `=0` disables the
+  PSCI reset, and the R47 panic reset the tablet as that default implies. Any
+  further device boot requires explicit user approval.
 - The R44 host `payload.img` is 200 MiB, `boot.img` is 210,612,224 B and the
   embedded image size field is 212,861,152 B (R42: 210,608,128 B), all below
   OPD2513P's 224 MiB trailer limit. Future payload increases must be rechecked.
