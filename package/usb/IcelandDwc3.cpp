@@ -35,6 +35,8 @@ struct IcelandSuperVoocTelemetry {
 };
 int iceland_supervooc_get_telemetry(IcelandSuperVoocTelemetry *out) __attribute__((weak_import));
 void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void iceland_apps_smmu_lock(void) __attribute__((weak_import));
+void iceland_apps_smmu_unlock(void) __attribute__((weak_import));
 extern volatile uint32_t native_legacy_pm_stage, native_legacy_pm_calls, native_legacy_pm_callbacks, native_legacy_pm_ordinal;
 extern volatile int native_legacy_pm_status;
 volatile uint32_t native_usb_stats[54] = {};
@@ -923,6 +925,10 @@ static void forceHostThread(void *seconds, wait_result_t) {
 
 static bool smmuIdentity() {
     if (!mapRegion(gSmmu, kSmmu, kSmmuSize)) return false;
+    struct AppsSmmuGuard {
+        AppsSmmuGuard() { if (&iceland_apps_smmu_lock) iceland_apps_smmu_lock(); }
+        ~AppsSmmuGuard() { if (&iceland_apps_smmu_unlock) iceland_apps_smmu_unlock(); }
+    } smmuGuard;
     const uint32_t idr0 = gSmmu.va[0x20 / 4], idr1 = gSmmu.va[0x24 / 4];
     unsigned groups = idr0 & 255u;
     if (groups > 128u) groups = 128u;

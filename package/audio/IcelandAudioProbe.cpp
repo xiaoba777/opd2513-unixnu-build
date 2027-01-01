@@ -31,6 +31,9 @@ extern "C" {
 #include "../common/IcelandSmmuBypass.h"
 void iceland_adsp_start(unsigned mode);
 void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void iceland_apps_smmu_lock(void) __attribute__((weak_import));
+void iceland_apps_smmu_unlock(void) __attribute__((weak_import));
+extern volatile int32_t native_adsp_stats[16];
 void opd2513_ufs_heartbeat_flush(const char *tag) __attribute__((weak_import));
 void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
 void sheng_audio_service_start(void);
@@ -134,6 +137,7 @@ struct AudioCtx {
     volatile uint32_t want;
     volatile uint32_t adspUp;
     volatile uint32_t sleepReq;
+    bool smmuOk;
     bool graphReady;
     bool running;
     bool tone;
@@ -141,6 +145,8 @@ struct AudioCtx {
     bool micGraphReady;
     bool micRunning;
     bool micHpfDone;
+    uint32_t bringUpTries;
+    uint64_t lastBringUpMs;
     uint64_t nextPeriod, donePeriod, firstPeriod, stopAsked;
     uint64_t micStartMs, micStopAsked, micFramesTotal;
     int64_t baseLead;
@@ -424,39 +430,39 @@ bool openSpeakerGraph(AudioCtx *a) {
     uint32_t st = 0xff;
     // 1. Request PRI_TDM_IBIT (0x200) at 12.288 MHz (48kHz * 32bit * 8 slots) via PRM
     if (!gprCmd(a, ar_prm_clock(b, sizeof b, AR_PRM_IID, ++a->token, 0x200u, 12288000u), b, AR_OP_PRM_REQUEST, &st)) {
-        IOLog("iceland-audio: PRM PRI_TDM_IBIT 12.288MHz failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: PRM PRI_TDM_IBIT 12.288MHz failed st=0x%x\n", st); return false;
     }
     // 2. Open PRIMARY_TDM_RX_0 back-end (MFC -> TDM_SINK) + configure 8x32b TDM & FL/FRx4 map
     if (!gprCmd(a, buildPrimaryTdmOpen(b, sizeof b, ++a->token), b, AR_OP_GRAPH_OPEN, &st)) {
-        IOLog("iceland-audio: open_primary_tdm failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: open_primary_tdm failed st=0x%x\n", st); return false;
     }
     if (!gprCmd(a, buildPrimaryTdmMfcCfg(b, sizeof b, ++a->token), b, AR_OP_SET_CFG, &st)) {
-        IOLog("iceland-audio: config_primary_tdm_mfc failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: config_primary_tdm_mfc failed st=0x%x\n", st); return false;
     }
     if (!gprCmd(a, buildPrimaryTdmSinkCfg(b, sizeof b, ++a->token), b, AR_OP_SET_CFG, &st)) {
-        IOLog("iceland-audio: config_primary_tdm_sink failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: config_primary_tdm_sink failed st=0x%x\n", st); return false;
     }
     // 3. Open playback stream (WR_SHMEM -> PCM_DEC -> PCM_CNV -> MFC)
     if (!gprCmd(a, ar_open_playback_stream(b, sizeof b, kPort, ++a->token), b, AR_OP_GRAPH_OPEN, &st)) {
-        IOLog("iceland-audio: open_playback_stream failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: open_playback_stream failed st=0x%x\n", st); return false;
     }
     if (!gprCmd(a, ar_config_playback_stream(b, sizeof b, kPort, ++a->token, &f), b, AR_OP_SET_CFG, &st)) {
-        IOLog("iceland-audio: config_playback_stream failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: config_playback_stream failed st=0x%x\n", st); return false;
     }
     if (!gprCmd(a, ar_config_playback_shmem(b, sizeof b, kPort, ++a->token, &f), b, AR_OP_SET_CFG, &st)) {
-        IOLog("iceland-audio: config_playback_shmem failed st=0x%x\n", st); return false;
+        iceland_power_log("iceland-audio: config_playback_shmem failed st=0x%x\n", st); return false;
     }
     // Try ADSP MEM_MAP with stream index 1 (pa | 1<<32), fallback to raw physical pa if refused
     if (!gprCmd(a, ar_map(b, sizeof b, kPort, ++a->token, a->dspAddr, kDmaBytes), b, AR_OP_MEM_MAP, &st)) {
-        IOLog("iceland-audio: MEM_MAP(0x%llx) failed st=0x%x, trying raw pa 0x%llx\n",
+        iceland_power_log("iceland-audio: MEM_MAP(0x%llx) failed st=0x%x, trying raw pa 0x%llx\n",
               (unsigned long long)a->dspAddr, st, (unsigned long long)kLowDmaPa);
         a->dspAddr = kLowDmaPa;
         if (!gprCmd(a, ar_map(b, sizeof b, kPort, ++a->token, a->dspAddr, kDmaBytes), b, AR_OP_MEM_MAP, &st)) {
-            IOLog("iceland-audio: MEM_MAP(raw 0x%llx) failed st=0x%x\n", (unsigned long long)kLowDmaPa, st);
+            iceland_power_log("iceland-audio: MEM_MAP(raw 0x%llx) failed st=0x%x\n", (unsigned long long)kLowDmaPa, st);
             return false;
         }
     }
-    IOLog("iceland-audio: AudioReach PRIMARY_TDM_RX_0 (12.288MHz 8x32b, 6-spkr) OPEN + MEM_MAP OK! handle=0x%x addr=0x%llx\n",
+    iceland_power_log("iceland-audio: AudioReach PRIMARY_TDM_RX_0 (12.288MHz 8x32b, 6-spkr) OPEN + MEM_MAP OK! handle=0x%x addr=0x%llx\n",
           a->memHandle, (unsigned long long)a->dspAddr);
     return true;
 }
@@ -995,7 +1001,7 @@ void handleAnswer(AudioCtx *a, const ArAnswer &ans) {
 bool configureAudioSmmuBypass() {
     Region smmu;
     if (!mapRegion(0x15000000ULL, 0x100000ULL, smmu)) {
-        IOLog("iceland-audio: apps-smmu map(0x100000) failed\n");
+        iceland_power_log("iceland-audio: apps-smmu map(0x100000) failed\n");
         return false;
     }
     auto sRd = [](void *c, unsigned off) -> uint32_t {
@@ -1005,43 +1011,138 @@ bool configureAudioSmmuBypass() {
         wr32(reinterpret_cast<uintptr_t>(c), off, v);
     };
     struct smmu_io io = { reinterpret_cast<void *>(smmu.va), sRd, sWr };
-    const uint32_t scr0 = sRd(io.ctx, 0x00u);
-    const uint32_t idr0 = sRd(io.ctx, 0x20u);
-    const uint32_t idr1 = sRd(io.ctx, 0x24u);
-    const uint32_t idr2 = sRd(io.ctx, 0x28u);
-    const uint32_t gfsr = sRd(io.ctx, 0x48u);
-    const unsigned banks = idr1 & 0xffu;
-    const unsigned pages = 1u << (((idr1 >> 28) & 7u) + 1u);
-    uint32_t lastSctlr = 0, lastCbar = 0, lastCba2r = 0;
-    if (banks >= 2u && (pages + banks) * 4096u <= 0x100000u) {
-        const unsigned last = banks - 1u;
-        lastSctlr = sRd(io.ctx, (pages + last) * 4096u);
-        lastCbar  = sRd(io.ctx, 0x1000u + 4u * last);
-        lastCba2r = sRd(io.ctx, 0x1800u + 4u * last);
+    struct AppsSmmuGuard {
+        AppsSmmuGuard() { if (&iceland_apps_smmu_lock) iceland_apps_smmu_lock(); }
+        ~AppsSmmuGuard() { if (&iceland_apps_smmu_unlock) iceland_apps_smmu_unlock(); }
+    } smmuGuard;
+
+    const struct smmu_plan pAud = smmu_plan_bypass(&io, 0x1001u, kLowDmaPa, kDmaBytes);
+    if (pAud.error) {
+        iceland_power_log("iceland-audio: SMMU audio bypass plan failed: %s (slot=%u bank=%u)\n",
+                          pAud.error, pAud.slot, pAud.bank);
+        return false;
     }
-    const struct smmu_plan pAud  = smmu_plan_bypass(&io, 0x1001u, kLowDmaPa, kDmaBytes);
-    const struct smmu_plan pWifi = smmu_plan_bypass(&io, 0x1401u, 0xb0000000ULL, 0x08000000ULL);
-    IOLog("iceland-audio: SMMU(RO) scr0=0x%x idr=(%x,%x,%x) gfsr=0x%x banks=%u pages=%u lastCb=(sctlr=%x cbar=%x cba2r=%x)\n",
-          scr0, idr0, idr1, idr2, gfsr, banks, pages, lastSctlr, lastCbar, lastCba2r);
-    IOLog("iceland-audio: SMMU plan aud(0x1001)=[slot=%u bank=%u reuse=%d rdy=%d err='%s'] wifi(0x1401)=[slot=%u bank=%u reuse=%d rdy=%d err='%s']\n",
-          pAud.slot, pAud.bank, pAud.reuse, pAud.bank_ready, pAud.error ? pAud.error : "ok",
-          pWifi.slot, pWifi.bank, pWifi.reuse, pWifi.bank_ready, pWifi.error ? pWifi.error : "ok");
-    if (pAud.error) return false;
 
     // Configure all 4 msm-audio-ion SIDs (live.dts: <0x1001 0x80>, <0x1041 0x20>) on shared bypass bank (banks-1)
     static const uint16_t kAudSids[4] = { 0x1001u, 0x1081u, 0x1041u, 0x1061u };
     unsigned mapped = 0;
+    const char *lastErr = "ok";
     for (unsigned i = 0; i < 4u; ++i) {
         struct smmu_plan p = smmu_plan_bypass(&io, kAudSids[i], kLowDmaPa, kDmaBytes);
         const char *err = smmu_configure_bypass(&io, &p, kAudSids[i]);
         if (!err) {
             mapped++;
         } else {
-            IOLog("iceland-audio: SMMU sid=0x%04x bypass failed: %s\n", kAudSids[i], err);
+            lastErr = err;
+            iceland_power_log("iceland-audio: SMMU sid=0x%04x bypass failed: %s\n", kAudSids[i], err);
         }
     }
-    IOLog("iceland-audio: SMMU audio bypass mapped=%u/4 bank=%u slot0=%u\n", mapped, pAud.bank, pAud.slot);
-    return mapped > 0;
+    iceland_power_log("iceland-audio: SMMU audio bypass mapped=%u/4 bank=%u slot0=%u err='%s'\n",
+                      mapped, pAud.bank, pAud.slot, lastErr);
+    return mapped == 4u;
+}
+
+bool bringUpAudioGraph(AudioCtx *a) {
+    if (!a->smmuOk) {
+        a->smmuOk = configureAudioSmmuBypass();
+        if (!a->smmuOk) {
+            iceland_power_log("iceland-audio: bringUp skipped (SMMU bypass not ready)\n");
+            return false;
+        }
+    }
+    if (!__atomic_load_n(&a->adspUp, __ATOMIC_ACQUIRE)) return false;
+    if (!dspReady(a)) {
+        iceland_power_log("iceland-audio: ADSP SPF ready timeout (rx=%d st=0x%x adsp=(%d,%d))\n",
+                          native_audio_stats[2], native_audio_stats[1],
+                          native_adsp_stats[0], native_adsp_stats[1]);
+        return false;
+    }
+    iceland_power_log("iceland-audio: ADSP SPF READY! opening Primary-I2S0 speaker graph...\n");
+    bool opened = false;
+    for (unsigned attempt = 0; attempt < 3u; ++attempt) {
+        if (openSpeakerGraph(a)) {
+            opened = true;
+            break;
+        }
+        if (attempt + 1u < 3u) IOSleep(500);
+    }
+    if (!opened) return false;
+
+    native_audio_stats[0] = 56;
+    a->graphReady = true;
+    // Log factory POR registers of amp 0 before powering up, then run silent 80 ms TDM/TFA9866 check
+    if (native_audio_stats[6]) {
+        uint16_t p00=0, p01=0, p02=0, p04=0, p20=0, p21=0, p22=0;
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x00u, &p00);
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x01u, &p01);
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x02u, &p02);
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x04u, &p04);
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x20u, &p20);
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x21u, &p21);
+        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x22u, &p22);
+        iceland_power_log("iceland-audio: TFA0 POR r00=%04x r01=%04x r02=%04x r04=%04x r20=%04x r21=%04x r22=%04x\n",
+                          p00, p01, p02, p04, p20, p21, p22);
+    }
+    // Silent 80 ms I2S/TFA9866 bring-up verification (audible 750 Hz boot chime disabled).
+    if (a->outSamples) {
+        memset(a->outSamples, 0, kRingFrames * kChannels * sizeof(int16_t));
+    }
+    a->tone = true;
+    startOutput(a);
+    const uint64_t endTone = nowMs() + 80ULL;
+    while (nowMs() < endTone) {
+        ArAnswer ans;
+        if (nextAnswer(a, ans, 40u)) handleAnswer(a, ans);
+    }
+    // Read live TFA9866 status + physical GPIO122(SCK)/123(D0)/124(D1)/125(WS) toggles while streaming!
+    uint32_t sckT = 0, wsT = 0, d0T = 0, d1T = 0, cfg122 = 0, cfg125 = 0;
+    {
+        Region pSck, pD0, pD1, pWs;
+        if (mapRegion(kTlmm + 122ULL * 0x1000ULL, 0x1000, pSck) &&
+            mapRegion(kTlmm + 123ULL * 0x1000ULL, 0x1000, pD0) &&
+            mapRegion(kTlmm + 124ULL * 0x1000ULL, 0x1000, pD1) &&
+            mapRegion(kTlmm + 125ULL * 0x1000ULL, 0x1000, pWs)) {
+            cfg122 = rd32(pSck.va, 0u);
+            cfg125 = rd32(pWs.va,  0u);
+            uint32_t prevS = rd32(pSck.va, 4u) & 1u;
+            uint32_t prev0 = rd32(pD0.va,  4u) & 1u;
+            uint32_t prev1 = rd32(pD1.va,  4u) & 1u;
+            uint32_t prevW = rd32(pWs.va,  4u) & 1u;
+            for (unsigned k = 0; k < 512u; ++k) {
+                uint32_t curS = rd32(pSck.va, 4u) & 1u;
+                uint32_t cur0 = rd32(pD0.va,  4u) & 1u;
+                uint32_t cur1 = rd32(pD1.va,  4u) & 1u;
+                uint32_t curW = rd32(pWs.va,  4u) & 1u;
+                if (curS != prevS) { sckT++; prevS = curS; }
+                if (cur0 != prev0) { d0T++;  prev0 = cur0; }
+                if (cur1 != prev1) { d1T++;  prev1 = cur1; }
+                if (curW != prevW) { wsT++;  prevW = curW; }
+                IODelay(1);
+            }
+        }
+    }
+    uint16_t liveSt0[ICELAND_TFA_AMPS] = {}, liveSt1[ICELAND_TFA_AMPS] = {};
+    uint16_t sys0 = 0, clk0 = 0, man0 = 0, tdm0 = 0, tdm1 = 0;
+    for (unsigned i = 0; i < ICELAND_TFA_AMPS; ++i) {
+        (void)tfaRegRead16(a, iceland_tfa_amps[i].bus, iceland_tfa_amps[i].addr, 0x10u, &liveSt0[i]);
+        (void)tfaRegRead16(a, iceland_tfa_amps[i].bus, iceland_tfa_amps[i].addr, 0x11u, &liveSt1[i]);
+    }
+    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x12u, &man0);
+    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x00u, &sys0);
+    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x04u, &clk0);
+    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x12u, &man0);
+    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x20u, &tdm0);
+    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x21u, &tdm1);
+    iceland_power_log("iceland-audio: LIVE PLAYBACK TEST wrSent=%d wrDone=%d st=0x%x sckT=%u wsT=%u d0T=%u d1T=%u cfg=(%x,%x) r00=%04x r04=%04x man0=%04x tdm=(%04x,%04x) st0=%04x st1=(%04x,%04x,%04x,%04x,%04x,%04x)\n",
+          native_audio_stats[4], native_audio_stats[5], native_audio_stats[1],
+          sckT, wsT, d0T, d1T, cfg122, cfg125, sys0, clk0, man0, tdm0, tdm1, liveSt0[0],
+          liveSt1[0], liveSt1[1], liveSt1[2], liveSt1[3], liveSt1[4], liveSt1[5]);
+    stopOutput(a);
+    a->tone = false;
+    if (a->outSamples) memset(a->outSamples, 0, kRingFrames * kChannels * sizeof(int16_t));
+    // Open bottom microphone capture path (WCD9395 + swr2 + TX_CODEC_DMA_TX_3 -> inRing)
+    a->micGraphReady = openMicGraph(a);
+    return true;
 }
 
 void audioWorker(void *arg, wait_result_t) {
@@ -1211,92 +1312,17 @@ void audioWorker(void *arg, wait_result_t) {
     }
 
     // 4. Configure safe last-bank SMMU bypass for Audio SIDs (0x1001/0x1081/0x1041/0x1061), then wait for ADSP GLINK
-    const bool smmuOk = configureAudioSmmuBypass();
+    a->smmuOk = configureAudioSmmuBypass();
     for (unsigned w = 0; w < 300u && !__atomic_load_n(&a->adspUp, __ATOMIC_ACQUIRE); ++w) IOSleep(100);
     if (__atomic_load_n(&a->adspUp, __ATOMIC_ACQUIRE)) {
-        if (dspReady(a)) {
-            IOLog("iceland-audio: ADSP SPF READY! opening Primary-I2S0 speaker graph...\n");
-            if (openSpeakerGraph(a)) {
-                native_audio_stats[0] = 56;
-                if (smmuOk) {
-                    a->graphReady = true;
-                    // Log factory POR registers of amp 0 before powering up, then run 450 ms gentle 750 Hz chime!
-                    if (native_audio_stats[6]) {
-                        uint16_t p00=0, p01=0, p02=0, p04=0, p20=0, p21=0, p22=0;
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x00u, &p00);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x01u, &p01);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x02u, &p02);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x04u, &p04);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x20u, &p20);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x21u, &p21);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x22u, &p22);
-                        iceland_power_log("iceland-audio: TFA0 POR r00=%04x r01=%04x r02=%04x r04=%04x r20=%04x r21=%04x r22=%04x\n",
-                                          p00, p01, p02, p04, p20, p21, p22);
-                    }
-                    // Silent 80 ms I2S/TFA9866 bring-up verification (audible 750 Hz boot chime disabled).
-                    if (a->outSamples) {
-                        memset(a->outSamples, 0, kRingFrames * kChannels * sizeof(int16_t));
-                    }
-                    a->tone = true;
-                    startOutput(a);
-                    const uint64_t endTone = nowMs() + 80ULL;
-                    while (nowMs() < endTone) {
-                        ArAnswer ans;
-                        if (nextAnswer(a, ans, 40u)) handleAnswer(a, ans);
-                    }
-                    // Read live TFA9866 status + physical GPIO122(SCK)/123(D0)/124(D1)/125(WS) toggles while streaming!
-                    uint32_t sckT = 0, wsT = 0, d0T = 0, d1T = 0, cfg122 = 0, cfg125 = 0;
-                    {
-                        Region pSck, pD0, pD1, pWs;
-                        if (mapRegion(kTlmm + 122ULL * 0x1000ULL, 0x1000, pSck) &&
-                            mapRegion(kTlmm + 123ULL * 0x1000ULL, 0x1000, pD0) &&
-                            mapRegion(kTlmm + 124ULL * 0x1000ULL, 0x1000, pD1) &&
-                            mapRegion(kTlmm + 125ULL * 0x1000ULL, 0x1000, pWs)) {
-                            cfg122 = rd32(pSck.va, 0u);
-                            cfg125 = rd32(pWs.va,  0u);
-                            uint32_t prevS = rd32(pSck.va, 4u) & 1u;
-                            uint32_t prev0 = rd32(pD0.va,  4u) & 1u;
-                            uint32_t prev1 = rd32(pD1.va,  4u) & 1u;
-                            uint32_t prevW = rd32(pWs.va,  4u) & 1u;
-                            for (unsigned k = 0; k < 512u; ++k) {
-                                uint32_t curS = rd32(pSck.va, 4u) & 1u;
-                                uint32_t cur0 = rd32(pD0.va,  4u) & 1u;
-                                uint32_t cur1 = rd32(pD1.va,  4u) & 1u;
-                                uint32_t curW = rd32(pWs.va,  4u) & 1u;
-                                if (curS != prevS) { sckT++; prevS = curS; }
-                                if (cur0 != prev0) { d0T++;  prev0 = cur0; }
-                                if (cur1 != prev1) { d1T++;  prev1 = cur1; }
-                                if (curW != prevW) { wsT++;  prevW = curW; }
-                                IODelay(1);
-                            }
-                        }
-                    }
-                    uint16_t liveSt0[ICELAND_TFA_AMPS] = {}, liveSt1[ICELAND_TFA_AMPS] = {};
-                    uint16_t sys0 = 0, clk0 = 0, man0 = 0, tdm0 = 0, tdm1 = 0;
-                    for (unsigned i = 0; i < ICELAND_TFA_AMPS; ++i) {
-                        (void)tfaRegRead16(a, iceland_tfa_amps[i].bus, iceland_tfa_amps[i].addr, 0x10u, &liveSt0[i]);
-                        (void)tfaRegRead16(a, iceland_tfa_amps[i].bus, iceland_tfa_amps[i].addr, 0x11u, &liveSt1[i]);
-                    }
-                    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x12u, &man0);
-                    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x00u, &sys0);
-                    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x04u, &clk0);
-                    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x12u, &man0);
-                    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x20u, &tdm0);
-                    (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x21u, &tdm1);
-                    iceland_power_log("iceland-audio: LIVE PLAYBACK TEST wrSent=%d wrDone=%d st=0x%x sckT=%u wsT=%u d0T=%u d1T=%u cfg=(%x,%x) r00=%04x r04=%04x man0=%04x tdm=(%04x,%04x) st0=%04x st1=(%04x,%04x,%04x,%04x,%04x,%04x)\n",
-                          native_audio_stats[4], native_audio_stats[5], native_audio_stats[1],
-                          sckT, wsT, d0T, d1T, cfg122, cfg125, sys0, clk0, man0, tdm0, tdm1, liveSt0[0],
-                          liveSt1[0], liveSt1[1], liveSt1[2], liveSt1[3], liveSt1[4], liveSt1[5]);
-                    stopOutput(a);
-                    a->tone = false;
-                    if (a->outSamples) memset(a->outSamples, 0, kRingFrames * kChannels * sizeof(int16_t));
-                    // Open bottom microphone capture path (WCD9395 + swr2 + TX_CODEC_DMA_TX_3 -> inRing)
-                    a->micGraphReady = openMicGraph(a);
-                }
-            }
-        } else {
-            IOLog("iceland-audio: ADSP SPF ready timeout (rx=%d st=0x%x)\n", native_audio_stats[2], native_audio_stats[1]);
-        }
+        a->bringUpTries++;
+        a->lastBringUpMs = nowMs();
+        (void)bringUpAudioGraph(a);
+    } else {
+        iceland_power_log("iceland-audio: ADSP GLINK adsp_apps timeout after 30s (adsp=(%d,%d,0x%x,0x%x) smmu=%d)\n",
+                          native_adsp_stats[0], native_adsp_stats[1],
+                          native_adsp_stats[3], native_adsp_stats[11],
+                          a->smmuOk ? 1 : 0);
     }
     native_audio_stats[0] = 60;
 
@@ -1339,7 +1365,15 @@ void audioWorker(void *arg, wait_result_t) {
                 while (nextAnswer(a, ans, 0u)) handleAnswer(a, ans);
             }
         } else {
-            IOSleep(50);
+            if (a->bringUpTries < 5u &&
+                __atomic_load_n(&a->adspUp, __ATOMIC_ACQUIRE) &&
+                (nowMs() - a->lastBringUpMs >= 3000ULL)) {
+                a->bringUpTries++;
+                a->lastBringUpMs = nowMs();
+                (void)bringUpAudioGraph(a);
+            } else {
+                IOSleep(50);
+            }
         }
         if (nowMs() - lastDiagMs >= 30000ULL && a->ctl) {
             lastDiagMs = nowMs();
@@ -1350,13 +1384,19 @@ void audioWorker(void *arg, wait_result_t) {
                 (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x12u, &dMan0);
                 (void)tfaRegRead16(a, iceland_tfa_amps[0].bus, iceland_tfa_amps[0].addr, 0x11u, &dSt1);
             }
-            iceland_power_log("iceland-audio: HAL diag loads=%u vol=%u wr=%d/%d inFl=%u run=%d mic=(rdy=%d,run=%d,bufs=%u,pk=%u) want=0x%x late=%u holes=%u peak=%u lead=%u man0=%04x st1=%04x sync=(%d,%d,%d)\n",
+            iceland_power_log("iceland-audio: HAL diag loads=%u vol=%u wr=%d/%d inFl=%u run=%d mic=(rdy=%d,run=%d,bufs=%u,pk=%u) want=0x%x late=%u holes=%u peak=%u lead=%u man0=%04x st1=%04x sync=(%d,%d,%d) adsp=(%d,%d,0x%x,0x%x) aud=(%d,0x%x,smmu=%d,up=%u,rdy=%d)\n",
                               diag->loads, diag->volume_milli, native_audio_stats[4], native_audio_stats[5],
                               a->inFlight, a->running ? 1 : 0, a->micGraphReady ? 1 : 0, a->micRunning ? 1 : 0,
                               a->micBufsDone, a->micPeak, want,
                               a->ctl->out_late, a->ctl->out_holes, (unsigned)(native_audio_service[7] & 0xffffu),
                               a->ctl->lead_frames, dMan0, dSt1,
-                              native_audio_sync[0], native_audio_sync[1], native_audio_sync[2]);
+                              native_audio_sync[0], native_audio_sync[1], native_audio_sync[2],
+                              native_adsp_stats[0], native_adsp_stats[1],
+                              native_adsp_stats[3], native_adsp_stats[11],
+                              native_audio_stats[0], native_audio_stats[1],
+                              a->smmuOk ? 1 : 0,
+                              __atomic_load_n(&a->adspUp, __ATOMIC_ACQUIRE),
+                              a->graphReady ? 1 : 0);
         }
     }
 }

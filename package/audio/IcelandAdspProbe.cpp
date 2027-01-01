@@ -18,6 +18,8 @@
 
 extern "C" void iceland_aoss_qmp_lock(void) __attribute__((weak_import));
 extern "C" void iceland_aoss_qmp_unlock(void) __attribute__((weak_import));
+extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2))) __attribute__((weak_import));
+extern "C" volatile uint32_t sm8750_scm_owner __attribute__((weak_import));
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomMdt.h"
@@ -35,6 +37,8 @@ volatile int32_t native_adsp_stats[16] = {};
 volatile int32_t native_adsp_audio[8] = {};
 char native_adsp_text[96] = {};
 }
+
+#define adspLog(...) do { if (&iceland_power_log) iceland_power_log(__VA_ARGS__); else IOLog(__VA_ARGS__); } while (0)
 
 namespace {
 enum Stage {
@@ -105,6 +109,8 @@ struct ShengAdspChannel {
     Message *queue;
     uint32_t head, count;
 };
+
+#define adspLog(...) do { if (&iceland_power_log) iceland_power_log(__VA_ARGS__); else IOLog(__VA_ARGS__); } while (0)
 
 namespace {
 ShengAdspChannel gClients[kClients];
@@ -238,7 +244,52 @@ bool readCmdDb(uint8_t *copy) {
 QcomRpmhResource gLcx, gLmx, gXo;
 int gTcs = -1;
 IOLock *gRpmhLock = nullptr;
+IOLock *gScmLock = nullptr;
+uint32_t gScmDepth = 0;
+bool gScmAcquired = false;
+constexpr uint32_t kScmTagAdsp = 0x41445350u; // "ADSP"
 uint8_t *gCmdDbCache = nullptr;
+
+class ScmOwnerGuard final {
+    bool active_ = false;
+
+public:
+    ScmOwnerGuard() {
+        if (!&sm8750_scm_owner || !gScmLock) return;
+        IOLockLock(gScmLock);
+        if (gScmDepth == 0u) {
+            bool got = false;
+            for (unsigned waited = 0u; waited < 30000u; ++waited) {
+                if (iceland_owner_try(&sm8750_scm_owner, kScmTagAdsp)) {
+                    got = true;
+                    break;
+                }
+                IOSleep(1);
+            }
+            if (!got) {
+                adspLog("iceland-adsp: WARN sm8750_scm_owner held by 0x%x after 30s; proceeding\n",
+                        __atomic_load_n(&sm8750_scm_owner, __ATOMIC_ACQUIRE));
+            }
+            gScmAcquired = got;
+        }
+        gScmDepth++;
+        active_ = true;
+        IOLockUnlock(gScmLock);
+    }
+
+    ~ScmOwnerGuard() {
+        if (!active_ || !&sm8750_scm_owner || !gScmLock) return;
+        IOLockLock(gScmLock);
+        if (gScmDepth > 0u) {
+            gScmDepth--;
+            if (gScmDepth == 0u && gScmAcquired) {
+                (void)iceland_owner_give(&sm8750_scm_owner, kScmTagAdsp);
+                gScmAcquired = false;
+            }
+        }
+        IOLockUnlock(gScmLock);
+    }
+};
 
 class RpmhOwnerGuard final {
     bool held_ = false;
@@ -329,27 +380,40 @@ int vote(uint32_t lcx, uint32_t lmx, uint32_t xo = 0) {
     QcomRpmhWrite writes[16];
     const unsigned n = qcom_rpmh_active_request(&gLayout, (unsigned)gTcs, addresses, values, cnt, writes, 16);
     if (!n) { if (gRpmhLock) IOLockUnlock(gRpmhLock); return -22; }
-    RpmhOwnerGuard owner;
-    if (!owner) { if (gRpmhLock) IOLockUnlock(gRpmhLock); return -22; }
-    wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
-    for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
-    uint64_t deadline;
-    clock_interval_to_deadline(100, kMillisecondScale, &deadline);
     bool done = false;
-    while (mach_absolute_time() < deadline) {
-        if (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits) {
-            done = true;
+    bool ownerOk = false;
+    for (unsigned attempt = 0; attempt < 2u; ++attempt) {
+        RpmhOwnerGuard owner;
+        if (!owner) {
+            if (attempt == 0u) { IOSleep(2); continue; }
             break;
         }
-        IODelay(50);
+        ownerOk = true;
+        wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
+        for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
+        uint64_t deadline;
+        clock_interval_to_deadline(100, kMillisecondScale, &deadline);
+        done = false;
+        while (mach_absolute_time() < deadline) {
+            if (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits) {
+                done = true;
+                break;
+            }
+            IODelay(50);
+        }
+        const unsigned m = qcom_rpmh_finish(&gLayout, (unsigned)gTcs, writes, 16);
+        for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
+        wr(gRsc, kRscTcs + gLayout.wait_for_cmpl + gLayout.tcs_stride * (uint32_t)gTcs, 0u);
+        owner.release();
+        if (done) break;
+        adspLog("iceland-adsp: RPMh vote TCS1 timeout attempt=%u lcx=%u lmx=%u xo=%u\n",
+                attempt + 1u, lcx, lmx, xo);
+        if (attempt == 0u) IOSleep(2);
     }
-    const unsigned m = qcom_rpmh_finish(&gLayout, (unsigned)gTcs, writes, 16);
-    for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
-    wr(gRsc, kRscTcs + gLayout.wait_for_cmpl + gLayout.tcs_stride * (uint32_t)gTcs, 0u);
+    if (!ownerOk) { if (gRpmhLock) IOLockUnlock(gRpmhLock); return -22; }
     native_adsp_stats[15] = (native_adsp_stats[15] & ~0xffff) | (int32_t)(lcx | (lmx << 8) | (done ? 0u : (1u << 15)));
-    owner.release();
     if (gRpmhLock) IOLockUnlock(gRpmhLock);
-    return 0;
+    return (!done && (lcx || lmx || xo)) ? -60 : 0;
 }
 
 int voteBcm(uint32_t addr, uint32_t val) {
@@ -361,6 +425,7 @@ int voteBcm(uint32_t addr, uint32_t val) {
 
 struct ScmResult { int64_t x0; uint64_t x1; };
 ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c) {
+    ScmOwnerGuard scmGuard;
     ScmResult result = { -1, 0 };
     for (unsigned busy = 0; busy < 20u; ++busy) {
         uint64_t function = qcom_scm_fn(QCOM_SCM_SVC_PIL, command), session = 0;
@@ -669,18 +734,18 @@ bool startColdBoot() {
     Image &dtb = gDtbImage, &adsp = gAdspImage;
     int rc = openFirmware(dtb, adsp, path, sizeof path);
     if (rc) {
-        IOLog("iceland-adsp: openFirmware failed rc=%d path=%s\n", rc, path);
+        adspLog("iceland-adsp: openFirmware failed rc=%d path=%s\n", rc, path);
         note("fw: ", path);
         fail(StFirmware, rc);
         return false;
     }
     native_adsp_stats[7] = (int32_t)(adsp.size >> 10);
     stage(StFirmware);
-    IOLog("iceland-adsp: firmware opened dtb=%llu B (%u segs) adsp=%llu B (%u segs)\n",
+    adspLog("iceland-adsp: firmware opened dtb=%llu B (%u segs) adsp=%llu B (%u segs)\n",
           (unsigned long long)dtb.size, dtb.mdt.count, (unsigned long long)adsp.size, adsp.mdt.count);
 
     if (native_adsp_stats[3] > 0) {
-        IOLog("iceland-adsp: slave-kernel already active (0x%x), reusing\n", native_adsp_stats[3]);
+        adspLog("iceland-adsp: slave-kernel already active (0x%x), reusing\n", native_adsp_stats[3]);
         release(dtb); release(adsp);
         if (!attachIrqs()) return false;
         stage(StReady);
@@ -688,7 +753,7 @@ bool startColdBoot() {
     }
 
     if ((rc = allocItem(kItemOut, QCOM_SMP2P_ITEM_BYTES))) {
-        IOLog("iceland-adsp: SMP2P alloc failed rc=%d\n", rc);
+        adspLog("iceland-adsp: SMP2P alloc failed rc=%d\n", rc);
         fail(StSmp2p, rc); release(dtb); release(adsp); return false;
     }
     qcom_smp2p_init_out(&gP2p, reinterpret_cast<volatile uint32_t *>(item(kItemOut, nullptr)), 0, kRemotePid);
@@ -696,7 +761,7 @@ bool startColdBoot() {
     stage(StSmp2p);
 
     if (!attachIrqs()) {
-        IOLog("iceland-adsp: attachIrqs failed\n");
+        adspLog("iceland-adsp: attachIrqs failed\n");
         release(dtb); release(adsp); return false;
     }
     kickSmp2p();
@@ -712,18 +777,18 @@ bool startColdBoot() {
             waitUntil(1000, [] { return qcom_qmp_step(&gQmp) == QcomQmpOpen || gQmp.state < 0; });
         native_adsp_stats[5] = (native_adsp_stats[5] & ~0xff) | (gQmp.state & 0xff);
         if (gQmp.state != QcomQmpOpen) {
-            IOLog("iceland-adsp: AOSS QMP open failed state=%d\n", gQmp.state);
+            adspLog("iceland-adsp: AOSS QMP open failed state=%d\n", gQmp.state);
             fail(StLoadState, gQmp.state); release(dtb); release(adsp); return false;
         }
         qcom_qmp_send(&gQmp, "{class: image, res: load_state, name: adsp, val: on}");
         if (!waitUntil(1000, [] { return qcom_qmp_step(&gQmp) == QcomQmpOpen; })) {
             qcom_qmp_abandon(&gQmp);
-            IOLog("iceland-adsp: AOSS QMP load_state timeout\n");
+            adspLog("iceland-adsp: AOSS QMP load_state timeout\n");
             fail(StLoadState, -60); release(dtb); release(adsp); return false;
         }
     }
     stage(StLoadState);
-    IOLog("iceland-adsp: AOSS QMP load_state=on OK\n");
+    adspLog("iceland-adsp: AOSS QMP load_state=on OK\n");
 
     uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
     uint32_t lcx = 0, lmx = 0, xo = 0;
@@ -745,7 +810,7 @@ bool startColdBoot() {
     }
     if (db) IOFreeData(db, kCmdDbSize);
     if (!dbOk || (rc = vote(lcx, lmx, xo))) {
-        IOLog("iceland-adsp: RPMh lcx/lmx/xo vote failed dbOk=%d rc=%d\n", dbOk ? 1 : 0, rc);
+        adspLog("iceland-adsp: RPMh lcx/lmx/xo vote failed dbOk=%d rc=%d\n", dbOk ? 1 : 0, rc);
         fail(StRails, dbOk ? rc : -2); release(dtb); release(adsp); return false;
     }
     // Vote SM8850P ADSP interconnect BCMs (rproc_ddr + crypto_ddr: LP0, MC0, SH0, SN0)
@@ -755,41 +820,48 @@ bool startColdBoot() {
         if (bcmAddrs[b] && voteBcm(bcmAddrs[b], bcmVoteVal) == 0) bcmMask |= (1u << b);
     }
     stage(StRails);
-    IOLog("iceland-adsp: RPMh lcx=%u(0x%x) lmx=%u(0x%x) xo=%u(0x%x) bcmMask=0x%x(LP0=%x,MC0=%x,SH0=%x,SN0=%x) st15=0x%x\n",
+    adspLog("iceland-adsp: RPMh lcx=%u(0x%x) lmx=%u(0x%x) xo=%u(0x%x) bcmMask=0x%x(LP0=%x,MC0=%x,SH0=%x,SN0=%x) st15=0x%x\n",
           lcx, gLcx.address, lmx, gLmx.address, xo, gXo.address, bcmMask,
           bcmAddrs[0], bcmAddrs[1], bcmAddrs[2], bcmAddrs[3], native_adsp_stats[15]);
 
     // Boot ADSP DTB (PAS 36)
-    if ((rc = authenticateHeader(dtb, kPasDtb, kDtbBase))) {
-        IOLog("iceland-adsp: PAS DTB(36) auth failed rc=%d x0=%d x1=0x%x\n", rc, native_adsp_stats[13], native_adsp_stats[14]);
-        fail(StDtb, rc); vote(0, 0); release(dtb); release(adsp); return false;
-    }
-    if ((rc = loadSegments(dtb, kDtbBase, kDtbSize)) ||
-        (rc = scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasDtb, 0, 0)) ? 0 : -3)) {
-        IOLog("iceland-adsp: PAS DTB(36) failed rc=%d x0=%d x1=0x%x\n", rc, native_adsp_stats[13], native_adsp_stats[14]);
-        fail(StDtb, rc); vote(0, 0); release(dtb); release(adsp); return false;
+    {
+        ScmOwnerGuard dtbGuard;
+        if ((rc = authenticateHeader(dtb, kPasDtb, kDtbBase))) {
+            adspLog("iceland-adsp: PAS DTB(36) auth failed rc=%d x0=%d x1=0x%x\n", rc, native_adsp_stats[13], native_adsp_stats[14]);
+            fail(StDtb, rc); vote(0, 0); release(dtb); release(adsp); return false;
+        }
+        if ((rc = loadSegments(dtb, kDtbBase, kDtbSize)) ||
+            (rc = scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasDtb, 0, 0)) ? 0 : -3)) {
+            adspLog("iceland-adsp: PAS DTB(36) failed rc=%d x0=%d x1=0x%x\n", rc, native_adsp_stats[13], native_adsp_stats[14]);
+            fail(StDtb, rc); vote(0, 0); release(dtb); release(adsp); return false;
+        }
     }
     stage(StDtb);
-    IOLog("iceland-adsp: PAS DTB(36) AUTH_AND_RESET OK!\n");
+    adspLog("iceland-adsp: PAS DTB(36) AUTH_AND_RESET OK!\n");
 
     // Boot ADSP image (PAS 1)
-    if ((rc = authenticateHeader(adsp, kPasAdsp, kAdspBase))) {
-        IOLog("iceland-adsp: PAS ADSP(1) auth failed rc=%d x0=%d x1=0x%x\n", rc, native_adsp_stats[13], native_adsp_stats[14]);
-        fail(StLoaded, rc); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
-    }
-    if ((rc = loadSegments(adsp, kAdspBase, kAdspSize))) {
-        IOLog("iceland-adsp: PAS ADSP(1) load failed rc=%d\n", rc);
-        fail(StLoaded, rc); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
-    }
-    stage(StLoaded);
-    IOLog("iceland-adsp: PAS ADSP(1) segments loaded into 0x%llx, calling AUTH_AND_RESET...\n", (unsigned long long)kAdspBase);
-    const uint64_t began = mach_absolute_time();
-    if (!scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasAdsp, 0, 0))) {
-        IOLog("iceland-adsp: PAS ADSP(1) AUTH_AND_RESET failed x0=%d x1=0x%x\n", native_adsp_stats[13], native_adsp_stats[14]);
-        fail(StStarted, -3); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
+    uint64_t began = 0;
+    {
+        ScmOwnerGuard adspGuard;
+        if ((rc = authenticateHeader(adsp, kPasAdsp, kAdspBase))) {
+            adspLog("iceland-adsp: PAS ADSP(1) auth failed rc=%d x0=%d x1=0x%x\n", rc, native_adsp_stats[13], native_adsp_stats[14]);
+            fail(StLoaded, rc); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
+        }
+        if ((rc = loadSegments(adsp, kAdspBase, kAdspSize))) {
+            adspLog("iceland-adsp: PAS ADSP(1) load failed rc=%d\n", rc);
+            fail(StLoaded, rc); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
+        }
+        stage(StLoaded);
+        adspLog("iceland-adsp: PAS ADSP(1) segments loaded into 0x%llx, calling AUTH_AND_RESET...\n", (unsigned long long)kAdspBase);
+        began = mach_absolute_time();
+        if (!scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasAdsp, 0, 0))) {
+            adspLog("iceland-adsp: PAS ADSP(1) AUTH_AND_RESET failed x0=%d x1=0x%x\n", native_adsp_stats[13], native_adsp_stats[14]);
+            fail(StStarted, -3); shutdownDsp(true, false); vote(0, 0); release(dtb); release(adsp); return false;
+        }
     }
     stage(StStarted);
-    IOLog("iceland-adsp: PAS ADSP(1) AUTH_AND_RESET OK, waiting SMP2P slave-kernel READY...\n");
+    adspLog("iceland-adsp: PAS ADSP(1) AUTH_AND_RESET OK, waiting SMP2P slave-kernel READY...\n");
 
     const bool ready = waitUntil(6000, [] { serviceSmp2p(); return (gSlave & (kReady | kFatal)) != 0; });
     uint64_t ns = 0;
@@ -815,7 +887,7 @@ bool startColdBoot() {
         }
         uint32_t rxFifoSz = 0;
         (void)item(kItemGlinkRx, &rxFifoSz);
-        IOLog("iceland-adsp: SMP2P READY failed ready=%d slave=0x%x ms=%d ipccIrqs=%d inSz=%u gInSz=%u rxSz=%u text='%s' in0=(%x,%x,%x,%x)\n",
+        adspLog("iceland-adsp: SMP2P READY failed ready=%d slave=0x%x ms=%d ipccIrqs=%d inSz=%u gInSz=%u rxSz=%u text='%s' in0=(%x,%x,%x,%x)\n",
               ready ? 1 : 0, gSlave, native_adsp_stats[8], native_adsp_stats[2], inSz, gInSz, rxFifoSz, native_adsp_text,
               inW ? inW[0] : 0u, inW ? inW[1] : 0u, inW ? inW[2] : 0u, inW ? inW[3] : 0u);
         fail(StReady, ready ? -5 : -60);
@@ -823,7 +895,7 @@ bool startColdBoot() {
         return false;
     }
     stage(StReady);
-    IOLog("iceland-adsp: ADSP READY in %d ms! slave=0x%x handover=%d ipccIrqs=%d\n",
+    adspLog("iceland-adsp: ADSP READY in %d ms! slave=0x%x handover=%d ipccIrqs=%d\n",
           native_adsp_stats[8], gSlave, gHandedOver ? 1 : 0, native_adsp_stats[2]);
     return true;
 }
@@ -834,7 +906,7 @@ bool startGlink() {
     uint32_t size = 0;
     volatile uint8_t *desc = item(kItemGlinkDesc, nullptr), *txf = item(kItemGlinkTx, &size);
     if (rc || !desc || !txf) {
-        IOLog("iceland-adsp: GLINK SMEM alloc failed rc=%d\n", rc);
+        adspLog("iceland-adsp: GLINK SMEM alloc failed rc=%d\n", rc);
         fail(StGlink, rc ? rc : -2);
         return false;
     }
@@ -844,7 +916,7 @@ bool startGlink() {
     gGlinkStarted = true;
     applyClients();
     serviceGlink();
-    IOLog("iceland-adsp: GLINK initialized! tx=%u rx=%u ver=%d\n", size, gGlink.rx.length, gGlink.version_agreed);
+    adspLog("iceland-adsp: GLINK initialized! tx=%u rx=%u ver=%d\n", size, gGlink.rx.length, gGlink.version_agreed);
     return true;
 }
 
@@ -856,7 +928,7 @@ void adspWorker(void *arg, wait_result_t) {
         !mapWindow(gIpcc, kIpcc, 0x1000) || !mapWindow(gAoss, kAoss, 0x1000) ||
         !mapWindow(gRsc, kRscDrv, 0x10000)) {
         fail(StMapped, -12);
-        IOLog("iceland-adsp: MMIO map failed\n");
+        adspLog("iceland-adsp: MMIO map failed\n");
         thread_terminate(current_thread());
         return;
     }
@@ -865,7 +937,7 @@ void adspWorker(void *arg, wait_result_t) {
     stage(StMapped);
     survey();
     stage(StSurveyed);
-    IOLog("iceland-adsp: survey items=0x%x slave=%d aoss=0x%x rsc_drv=0x%08x\n",
+    adspLog("iceland-adsp: survey items=0x%x slave=%d aoss=0x%x rsc_drv=0x%08x\n",
           native_adsp_stats[4], native_adsp_stats[3], native_adsp_stats[5], native_adsp_stats[6]);
     if (mode < 2u || !startColdBoot() || !startGlink()) {
         thread_terminate(current_thread());
@@ -1004,6 +1076,7 @@ extern "C" void iceland_adsp_start(unsigned mode) {
     IOLog("iceland-adsp: spawning worker mode=%u\n", mode);
     if (!gClientLock) gClientLock = IOLockAlloc();
     if (!gRpmhLock) gRpmhLock = IOLockAlloc();
+    if (!gScmLock) gScmLock = IOLockAlloc();
     thread_t th = nullptr;
     kern_return_t kr = kernel_thread_start(adspWorker, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &th);
     if (kr == KERN_SUCCESS) thread_deallocate(th);

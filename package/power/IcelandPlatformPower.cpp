@@ -38,6 +38,8 @@ void iceland_thermal_level_probe(void);
 void iceland_llcc_probe(void);
 void iceland_aoss_qmp_lock(void);
 void iceland_aoss_qmp_unlock(void);
+void iceland_apps_smmu_lock(void);
+void iceland_apps_smmu_unlock(void);
 void iceland_power_probe(void);
 }
 
@@ -230,6 +232,23 @@ extern "C" void iceland_aoss_qmp_lock(void) {
 
 extern "C" void iceland_aoss_qmp_unlock(void) {
     (void)iceland_owner_give(&sm8750_qmp_owner, IcelandQmpOwnerTag);
+}
+
+static volatile uint32_t gAppsSmmuLock = 0u;
+
+extern "C" void iceland_apps_smmu_lock(void) {
+    for (;;) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&gAppsSmmuLock, &expected, 1u, false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return;
+        }
+        IOSleep(1);
+    }
+}
+
+extern "C" void iceland_apps_smmu_unlock(void) {
+    __atomic_store_n(&gAppsSmmuLock, 0u, __ATOMIC_RELEASE);
 }
 
 extern "C" void iceland_power_probe(void) {

@@ -38,6 +38,7 @@ int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
+extern volatile uint32_t sm8750_scm_owner __attribute__((weak_import));
 
 volatile int32_t native_video_stats[24];
 char native_video_text[128];
@@ -243,6 +244,23 @@ int kitBarrier(void *) { barrier(); return 0; }
 // ---- SCM calls ----
 struct ScmResult { int64_t x0; uint64_t x1; };
 ScmResult scm(uint32_t svc, uint32_t command, unsigned count, uint64_t a, uint64_t b, uint64_t c, uint64_t d, unsigned rwSecond = 0) {
+    constexpr uint32_t kScmTagVideo = 0x56494445u; // "VIDE" (Sm8750ScmTagVideo)
+    bool scmHeld = false;
+    if (&sm8750_scm_owner) {
+        for (unsigned waited = 0u; waited < 30000u; ++waited) {
+            uint32_t expected = 0u;
+            if (__atomic_compare_exchange_n(&sm8750_scm_owner, &expected, kScmTagVideo, false,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                scmHeld = true;
+                break;
+            }
+            IOSleep(1);
+        }
+        if (!scmHeld) {
+            iceland_power_log("[video] WARN sm8750_scm_owner held by 0x%x after 30s; proceeding\n",
+                              __atomic_load_n(&sm8750_scm_owner, __ATOMIC_ACQUIRE));
+        }
+    }
     ScmResult result = { -1, 0 };
     const uint32_t arginfo = qcom_scm_args(count, 0, rwSecond ? QCOM_SCM_RW : 0, 0);
     for (unsigned busy = 0; busy < 20u; ++busy) {
@@ -266,6 +284,11 @@ ScmResult scm(uint32_t svc, uint32_t command, unsigned count, uint64_t a, uint64
         }
         if (result.x0 != QCOM_SCM_V2_EBUSY) break;
         IOSleep(30);
+    }
+    if (scmHeld) {
+        uint32_t expected = kScmTagVideo;
+        (void)__atomic_compare_exchange_n(&sm8750_scm_owner, &expected, 0u, false,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     }
     if (result.x0 || result.x1) {
         native_video_stats[12] = static_cast<int32_t>(result.x0);

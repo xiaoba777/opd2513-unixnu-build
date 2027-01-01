@@ -14,6 +14,7 @@
 extern void *IOMalloc(size_t size);
 extern void IOFree(void *address, size_t size);
 extern void IOLog(const char *format, ...);
+extern void IOSleep(unsigned int ms);
 
 int sheng_fw_open(const char *path, void **handle, uint64_t *size);
 int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
@@ -49,6 +50,25 @@ struct iceland_fw_part {
 
 static struct iceland_fw_part *gPart = NULL;
 static FatVolume *gVolume = NULL;
+static volatile uint32_t gModemMountLock = 0u;
+static volatile uint32_t gPartCacheLock = 0u;
+
+static void fwLockAcquire(volatile uint32_t *lock)
+{
+    for (;;) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(lock, &expected, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return;
+        }
+        IOSleep(1u);
+    }
+}
+
+static void fwLockRelease(volatile uint32_t *lock)
+{
+    __atomic_store_n(lock, 0u, __ATOMIC_RELEASE);
+}
 
 static int partRead(void *context, uint64_t offset, void *to, size_t length)
 {
@@ -65,13 +85,18 @@ static int partRead(void *context, uint64_t offset, void *to, size_t length)
             length -= (size_t)n * 4096u;
             continue;
         }
+        const size_t take = (4096u - within < length) ? (4096u - within) : length;
+        fwLockAcquire(&gPartCacheLock);
         if (p->cached != lba) {
             p->cached = UINT64_MAX;
-            if (!lockedPartRead(p->lun, p->first + lba, 1u, p->block)) return EIO;
+            if (!lockedPartRead(p->lun, p->first + lba, 1u, p->block)) {
+                fwLockRelease(&gPartCacheLock);
+                return EIO;
+            }
             p->cached = lba;
         }
-        const size_t take = (4096u - within < length) ? (4096u - within) : length;
         memcpy(out, p->block + within, take);
+        fwLockRelease(&gPartCacheLock);
         out += take;
         offset += take;
         length -= take;
@@ -82,12 +107,18 @@ static int partRead(void *context, uint64_t offset, void *to, size_t length)
 static int mountModem(void)
 {
     static const char *const names[2] = { "modem_a", "modem_b" };
-    if (gVolume) return 0;
+    if (__atomic_load_n(&gVolume, __ATOMIC_ACQUIRE)) return 0;
+    fwLockAcquire(&gModemMountLock);
+    if (__atomic_load_n(&gVolume, __ATOMIC_ACQUIRE)) {
+        fwLockRelease(&gModemMountLock);
+        return 0;
+    }
     struct iceland_fw_part *p = (struct iceland_fw_part *)IOMalloc(sizeof(*p));
     FatVolume *v = (FatVolume *)IOMalloc(sizeof(*v));
     if (!p || !v) {
         if (p) IOFree(p, sizeof(*p));
         if (v) IOFree(v, sizeof(*v));
+        fwLockRelease(&gModemMountLock);
         return ENOMEM;
     }
     memset(p, 0, sizeof(*p));
@@ -107,10 +138,12 @@ static int mountModem(void)
     if (rc) {
         IOFree(p, sizeof(*p));
         IOFree(v, sizeof(*v));
+        fwLockRelease(&gModemMountLock);
         return rc;
     }
     gPart = p;
-    gVolume = v;
+    __atomic_store_n(&gVolume, v, __ATOMIC_RELEASE);
+    fwLockRelease(&gModemMountLock);
     return 0;
 }
 

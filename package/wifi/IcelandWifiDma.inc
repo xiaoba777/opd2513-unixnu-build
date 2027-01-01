@@ -3,7 +3,15 @@
 // Dynamically allocates a free SMR slot (never hardcoding SMR 13 / bank 9) and verifies UFS SMR0/S2CR0/CB0
 // remain completely untouched before and after SMMU programming and teardown.
 
+extern "C" void iceland_apps_smmu_lock(void) __attribute__((weak_import));
+extern "C" void iceland_apps_smmu_unlock(void) __attribute__((weak_import));
+
 namespace {
+
+struct AppsSmmuGuard {
+    AppsSmmuGuard() { if (&iceland_apps_smmu_lock) iceland_apps_smmu_lock(); }
+    ~AppsSmmuGuard() { if (&iceland_apps_smmu_unlock) iceland_apps_smmu_unlock(); }
+};
 
 constexpr uint64_t kAppsSmmuPa   = 0x15000000ULL;
 constexpr uint64_t kAppsSmmuSz   = 0x00100000ULL;
@@ -179,24 +187,27 @@ bool wifiSmmuMap() {
     if (!wifiUfsCensus("before", false)) return false;
 
     const struct smmu_io sio = { reinterpret_cast<void *>(gHw.smmu.va), smmuReadCb, smmuWriteCb };
-    gHw.smmuPlan = smmu_plan_bypass_masked(&sio, kPcie0SidBase, kPcie0SidMask, kWifiDmaPa, kWifiDmaSz);
-    if (gHw.smmuPlan.error) {
-        iceland_power_log("iceland-wifi: SMMU plan failed: %s (slot=%u bank=%u)\n",
-                          gHw.smmuPlan.error, gHw.smmuPlan.slot, gHw.smmuPlan.bank);
-        return false;
-    }
+    {
+        AppsSmmuGuard smmuGuard;
+        gHw.smmuPlan = smmu_plan_bypass_masked(&sio, kPcie0SidBase, kPcie0SidMask, kWifiDmaPa, kWifiDmaSz);
+        if (gHw.smmuPlan.error) {
+            iceland_power_log("iceland-wifi: SMMU plan failed: %s (slot=%u bank=%u)\n",
+                              gHw.smmuPlan.error, gHw.smmuPlan.slot, gHw.smmuPlan.bank);
+            return false;
+        }
 
-    if (gHw.smmuPlan.slot == 0u) {
-        iceland_power_log("iceland-wifi: SMMU refused slot 0 (reserved for UFS)\n");
-        return false;
-    }
+        if (gHw.smmuPlan.slot == 0u) {
+            iceland_power_log("iceland-wifi: SMMU refused slot 0 (reserved for UFS)\n");
+            return false;
+        }
 
-    gHw.done |= kDoneSmmu;
-    const char *err = smmu_configure_bypass_masked(&sio, &gHw.smmuPlan, kPcie0SidBase, kPcie0SidMask);
-    if (err) {
-        iceland_power_log("iceland-wifi: SMMU configure failed: %s (slot=%u bank=%u)\n",
-                          err, gHw.smmuPlan.slot, gHw.smmuPlan.bank);
-        return false;
+        gHw.done |= kDoneSmmu;
+        const char *err = smmu_configure_bypass_masked(&sio, &gHw.smmuPlan, kPcie0SidBase, kPcie0SidMask);
+        if (err) {
+            iceland_power_log("iceland-wifi: SMMU configure failed: %s (slot=%u bank=%u)\n",
+                              err, gHw.smmuPlan.slot, gHw.smmuPlan.bank);
+            return false;
+        }
     }
 
     const uint32_t gfsr = rd32(gHw.smmu.va, 0x48u);
@@ -213,7 +224,10 @@ bool wifiSmmuMap() {
 void wifiSmmuQuiesce(uint32_t d) {
     if (!(d & kDoneSmmu) || !gHw.smmu.va) return;
     const struct smmu_io sio = { reinterpret_cast<void *>(gHw.smmu.va), smmuReadCb, smmuWriteCb };
-    smmu_teardown_bypass(&sio, &gHw.smmuPlan);
+    {
+        AppsSmmuGuard smmuGuard;
+        smmu_teardown_bypass(&sio, &gHw.smmuPlan);
+    }
     (void)wifiUfsCensus("after-quiesce", true);
 }
 
