@@ -14,8 +14,27 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
+#include <stdarg.h>
+
+extern "C" void opd2513_log_putc(char c) __attribute__((weak_import));
 
 namespace {
+
+void turnipRawLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void turnipRawLog(const char *fmt, ...)
+{
+    if (!opd2513_log_putc)
+        return;
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    for (int i = 0; i < n && buf[i]; ++i)
+        opd2513_log_putc(buf[i]);
+}
 
 constexpr char kOsClassName[] = "AGXAccelerator";
 constexpr char kBaseClassName[] = "IOAccelerator";
@@ -48,9 +67,12 @@ const OSMetaClass *waitForAcceleratorBase()
             waited += gap;
             base = OSMetaClass::getMetaClassWithName(name);
         }
-        if (!base)
+        if (!base) {
             IOLog("turnipmetal: IOAccelerator not present after %u ms (kext load 0x%x)\n", waited,
                   unsigned(load));
+            turnipRawLog("[turnipmetal] IOAccelerator missing after %u ms (load 0x%x)\n", waited,
+                         unsigned(load));
+        }
     }
     OSSafeReleaseNULL(name);
     return base;
@@ -112,7 +134,13 @@ OSDefineOperatorMethods(A840TurnipAccelerator)
 IOReturn A840TurnipAccelerator::newUserClient(task_t owningTask, void *securityID, UInt32 type,
                                                OSDictionary *properties, IOUserClient **handler)
 {
-    return GpuNewUserClient(this, owningTask, securityID, type, properties, handler);
+    static uint32_t gUcLogged = 0;
+    const IOReturn rc = GpuNewUserClient(this, owningTask, securityID, type, properties, handler);
+    const uint32_t idx = __atomic_fetch_add(&gUcLogged, 1u, __ATOMIC_RELAXED);
+    if (idx < 32) {
+        turnipRawLog("[turnipmetal] uc#%u type=%u rc=0x%x\n", idx, unsigned(type), unsigned(rc));
+    }
+    return rc;
 }
 
 namespace a840 {
@@ -146,6 +174,8 @@ IOReturn A840TurnipAcceleratorPublish(GpuDevice *device, const GpuDeviceConfig &
                 base->getClassSize() != sizeof(A840TurnipAccelerator)) {
                 IOLog("turnipmetal: unexpected IOAccelerator layout (size %u, base size %u)\n",
                       unsigned(sizeof(A840TurnipAccelerator)), unsigned(base->getClassSize()));
+                turnipRawLog("[turnipmetal] bad IOAccelerator layout size=%u base=%u\n",
+                             unsigned(sizeof(A840TurnipAccelerator)), unsigned(base->getClassSize()));
                 result = kIOReturnUnsupported;
                 break;
             }
@@ -158,6 +188,7 @@ IOReturn A840TurnipAcceleratorPublish(GpuDevice *device, const GpuDeviceConfig &
             OSSafeReleaseNULL(existingName);
             if (taken) {
                 IOLog("turnipmetal: class %s already exists\n", kOsClassName);
+                turnipRawLog("[turnipmetal] class %s already exists\n", kOsClassName);
                 result = kIOReturnBusy;
                 break;
             }
@@ -170,6 +201,7 @@ IOReturn A840TurnipAcceleratorPublish(GpuDevice *device, const GpuDeviceConfig &
             const OSReturn loaded = OSMetaClass::postModLoad(handle);
             if (loaded != kOSReturnSuccess) {
                 IOLog("turnipmetal: %s postModLoad failed 0x%x\n", kOsClassName, unsigned(loaded));
+                turnipRawLog("[turnipmetal] %s postModLoad failed 0x%x\n", kOsClassName, unsigned(loaded));
                 result = kIOReturnError;
                 break;
             }
@@ -209,6 +241,7 @@ IOReturn A840TurnipAcceleratorPublish(GpuDevice *device, const GpuDeviceConfig &
             parent = IOService::getResourceService();
         if (!parent || !accelerator->attach(parent)) {
             IOLog("turnipmetal: no accelerator parent or attach failed\n");
+            turnipRawLog("[turnipmetal] no accelerator parent or attach failed\n");
             result = kIOReturnNotAttached;
             break;
         }
@@ -216,12 +249,15 @@ IOReturn A840TurnipAcceleratorPublish(GpuDevice *device, const GpuDeviceConfig &
         result = GpuStart(device, accelerator, config);
         if (result) {
             IOLog("turnipmetal: GpuStart failed 0x%x\n", unsigned(result));
+            turnipRawLog("[turnipmetal] GpuStart failed 0x%x\n", unsigned(result));
             break;
         }
         accelerator->registerService();
         __atomic_store_n(&gPublishState, 2, __ATOMIC_RELEASE);
         IOLog("turnipmetal: %s registered (IOAccelerator, MetalPluginName=%s, chip_id=0x%08x)\n",
               kOsClassName, kMetalPluginName, config.info.chip_id);
+        turnipRawLog("[turnipmetal] %s registered (MetalPluginName=%s chip=0x%08x)\n",
+                     kOsClassName, kMetalPluginName, config.info.chip_id);
         return kIOReturnSuccess;
     } while (false);
 

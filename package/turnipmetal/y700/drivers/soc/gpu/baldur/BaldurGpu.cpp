@@ -11,6 +11,19 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <pexpert/pexpert.h>
 #include <mach/mach_time.h>
+#include <stdarg.h>
+extern "C" void opd2513_log_putc(char c) __attribute__((weak_import));
+static void baldurRawLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void baldurRawLog(const char *fmt, ...) {
+    if (!opd2513_log_putc) return;
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    for (int i = 0; i < n && buf[i]; ++i) opd2513_log_putc(buf[i]);
+}
 #endif
 
 // The platform has no separate GPU service in its device tree. Match once
@@ -79,6 +92,7 @@ void note(uint32_t step, uint32_t value, uint32_t detail = 0) {
     if (!prepSession) prepSession = static_cast<uint32_t>(mach_absolute_time()) | 1;
     const uint32_t words[4] = {kPrepTag, step, value, detail};
     A840Trace::emit(prepSession, prepIndex++, words, [](const char *line) { IOLog("%s", line); });
+    baldurRawLog("[baldur-prep] step=%u val=0x%x detail=0x%x\n", step, value, detail);
 }
 #endif
 } // namespace
@@ -98,6 +112,9 @@ bool BaldurGpu::start(IOService *provider) {
     setProperty("BaldurGpuStage", "WaitingForFirmware");
     IOLockUnlock(lock_);
     registerService();
+#ifndef ADRENO830_HOST_TEST
+    baldurRawLog("[baldur-gpu] start registered\n");
+#endif
     return true;
 }
 
@@ -122,6 +139,9 @@ IOReturn BaldurGpu::prepare(OSDictionary *files) {
     if (!rc && A840Catalog::requested()) {
         const auto result = candidate->catalog.load();
         IOLog("BaldurGpu: AOP catalog %u\n", unsigned(result));
+#ifndef ADRENO830_HOST_TEST
+        baldurRawLog("[baldur-gpu] catalog=%u\n", unsigned(result));
+#endif
         note(3, unsigned(result));
         if (result != A840Catalog::Ready) rc = kIOReturnNotReady;
     }
@@ -140,6 +160,9 @@ IOReturn BaldurGpu::prepare(OSDictionary *files) {
     }
     note(7, rc);
     if (rc) {
+#ifndef ADRENO830_HOST_TEST
+        baldurRawLog("[baldur-gpu] prepare-fail rc=0x%x\n", unsigned(rc));
+#endif
         if (candidate) {
             if (candidate->tables.ready() && candidate->tables.release()) rc = kIOReturnIOError;
             if (candidate->buffers.ready() && candidate->buffers.release()) rc = kIOReturnIOError;
@@ -154,8 +177,16 @@ IOReturn BaldurGpu::prepare(OSDictionary *files) {
     setProperty("BaldurGmuRanges", static_cast<uint64_t>(session_->buffers.count()), 32);
     setProperty("BaldurGpuStage", "WaitingForPlatform");
     baldurGpuCoherenceProperty(this);
-    if (const char *stage = baldurGpuPlatform(session_->platform, session_->catalog, note))
+    if (const char *stage = baldurGpuPlatform(session_->platform, session_->catalog, note)) {
         setProperty("BaldurGpuStage", stage);
+#ifndef ADRENO830_HOST_TEST
+        baldurRawLog("[baldur-gpu] stage=%s\n", stage);
+#endif
+    } else {
+#ifndef ADRENO830_HOST_TEST
+        baldurRawLog("[baldur-gpu] stage=(null)\n");
+#endif
+    }
     baldurGpuRing(this);
     return kIOReturnSuccess;
 }

@@ -27,11 +27,25 @@
 #include <mach/vm_param.h>   // max_mem
 #include <sys/errno.h>
 #include <sys/sysctl.h>
+#include <stdarg.h>
 #include "BaldurGpuCoherence.h"
 #include "BaldurGpuCore.h"
 #include "BaldurGpuPeers.h"
 #include "BaldurGpuRing.h"
 #include "BaldurGpuWatch.h"
+
+extern "C" void opd2513_log_putc(char c) __attribute__((weak_import));
+static void baldurPlatRawLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void baldurPlatRawLog(const char *fmt, ...) {
+    if (!opd2513_log_putc) return;
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    for (int i = 0; i < n && buf[i]; ++i) opd2513_log_putc(buf[i]);
+}
 
 // BaldurGpuWatch.cpp
 void baldurGpuWatchStart(bool (*poisoned)(), void (*poison)());
@@ -153,8 +167,10 @@ void lose(uint32_t reason) {
     gDevice.lose();
     static uint32_t said;
     const uint32_t errors = completion ? completion->seen() : 0;
-    if (!__atomic_exchange_n(&said, 1u, __ATOMIC_ACQ_REL))
+    if (!__atomic_exchange_n(&said, 1u, __ATOMIC_ACQ_REL)) {
         IOLog("BaldurGpu: device lost: reason %u, the interrupt's errors %#x (%s)\n", reason, errors, errorNames(errors));
+        baldurPlatRawLog("[baldur-err] device lost reason=%u err=0x%x\n", reason, errors);
+    }
     baldurGpuWatchLost();
 }
 } // namespace
@@ -554,6 +570,7 @@ struct Machine {
     static void lost() { baldurGpuWatchLost(); }
     static void spaceGone() {
         IOLog("BaldurGpu: the GPU's address space has given itself up, a TLB flush or a page table went wrong: no job runs any more\n");
+        baldurPlatRawLog("[baldur-err] address space gone\n");
         ::lose(A830ReasonSmmuFault);
     }
     static bool ahead() { return baldurGpuWatchAhead(); }
@@ -636,6 +653,7 @@ namespace {
 // nothing here is ever freed. Records 103, 104.
 IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &start, unsigned &step) {
     namespace B = BaldurGpuBoard;
+    baldurPlatRawLog("[baldur-pub] start\n");
     step = 1;
     if (!platform.cpHeld() || platform.state() != A840Platform::State::Running) return kIOReturnNotReady;
     auto &gpu = space.gpu();
@@ -686,6 +704,7 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
     baldurGpuCoherenceAfter(rc ? "none this boot" : "published");
     if (rc) {
         IOLog("BaldurGpu: no GPU this boot: its caches and the CPUs' do not agree (%#x)\n", rc);
+        baldurPlatRawLog("[baldur-pub] coherence fail rc=0x%x\n", unsigned(rc));
         return rc;
     }
     A830ClockPair clocks{};
@@ -706,7 +725,10 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
             start.rings().keepOne();
         }
     }
-    if (!platform.handoff()) return kIOReturnIOError;
+    if (!platform.handoff()) {
+        baldurPlatRawLog("[baldur-pub] handoff fail\n");
+        return kIOReturnIOError;
+    }
     step = 3;
     gpu.setPower(gBanks.power());
     GpuDeviceConfig config{};
@@ -717,6 +739,7 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
     config.output_bits = gpu.outputBits();
     config.render_reserve = kRenderReserve;
     rc = a840::A840TurnipAcceleratorPublish(&gDevice, config);
+    baldurPlatRawLog("[baldur-pub] accel publish rc=0x%x\n", unsigned(rc));
     if (rc) {
         IOLog("BaldurGpu: OPD accelerator publish failed (%#x)\n", rc);
         if (completion) completion->stop();
@@ -725,6 +748,7 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
     if (paired) gDevice.setClock(clocks.gpu, clocks.cpu);
     registerMemory();
     step = 4;
+    baldurPlatRawLog("[baldur-pub] ok\n");
     return kIOReturnSuccess;
 }
 
@@ -830,6 +854,8 @@ bool baldurGpuHung(uint32_t retired, bool told) {
     IOLog("%s\n", line);
     IOLog("BaldurGpu: the GPU hangs%s%s\n", told ? ", the interrupt named " : " without an error",
           told ? errorNames(completion->errors()) : "");
+    baldurPlatRawLog("[baldur-err] hang told=%u err=0x%x\n", told ? 1u : 0u,
+                     told && completion ? completion->errors() : 0u);
     if (gParts.recover && recover(retired)) return true;
     lose(A830ReasonHang);
     return false;
@@ -1317,7 +1343,10 @@ static const char *platformSteps(A840Platform &platform, const A840Catalog &cata
         holder = sm8750_qmp_lock_take(&sm8750_qmp_owner, Sm8750QmpTagA840, [](void *, uint32_t ms) { IOSleep(ms); }, nullptr);
     const bool prepared = !holder && platform.prepare(provider(h), catalog, demand);
     if (!holder) sm8750_qmp_lock_give(&sm8750_qmp_owner, Sm8750QmpTagA840);
-    else IOLog("BaldurGpu: the AOSS QMP mailbox stayed with %#x: no GPU this boot\n", holder);
+    else {
+        IOLog("BaldurGpu: the AOSS QMP mailbox stayed with %#x: no GPU this boot\n", holder);
+        baldurPlatRawLog("[baldur-err] qmp holder=0x%x\n", holder);
+    }
     note(10, prepared ? kIOReturnSuccess : kIOReturnNotReady, diagnose(platform));
     if (!prepared) return "PlatformRefused";
     if (level < 2) return "PlatformMailbox";
@@ -1383,6 +1412,8 @@ const char *baldurGpuPlatform(A840Platform &platform, const A840Catalog &catalog
                               void (*note)(uint32_t, uint32_t, uint32_t)) {
     const bool first = !gUsed;
     const char *stage = platformSteps(platform, catalog, note);
+    baldurPlatRawLog("[baldur-plat] level=%u stage=%s gpuStarted=%u\n",
+                     gHandoff.level, stage ? stage : "(null)", GpuStarted() ? 1u : 0u);
     // A GPU was asked for and there is none, whichever step refused: the desktop is not there either.
     if (first && gHandoff.level >= 12 && !GpuStarted()) baldurGpuWatchNone();
     return stage;

@@ -647,11 +647,33 @@ void fbStatsReport(void *, wait_result_t) {
     uint64_t prevDirectFlips = 0;
     uint64_t prevVsyncSent = 0;
     extern volatile uint32_t native_legacy_direct[9] __attribute__((weak_import));
+    extern volatile int native_gpu_addon_stage __attribute__((weak_import));
+    extern volatile int native_gpu_addon_status __attribute__((weak_import));
+    extern volatile int native_gpu_addon_files __attribute__((weak_import));
+    extern volatile int native_gpu_addon_written __attribute__((weak_import));
+    extern volatile int native_gpu_addon_same __attribute__((weak_import));
+    extern volatile int native_gpu_addon_failed __attribute__((weak_import));
+    extern volatile int native_gpu_addon_error __attribute__((weak_import));
+    static bool loggedAddon = false;
     uint64_t freq = 19200000ULL;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     if (!freq) freq = 19200000ULL;
     for (unsigned round = 1; round <= 40; ++round) {
         IOSleep(5000);
+        if (!loggedAddon && &native_gpu_addon_stage) {
+            loggedAddon = true;
+            char aline[192];
+            snprintf(aline, sizeof aline,
+                     "[addon] stage=%d st=%d files=%d wr=%d same=%d fail=%d err=%d\n",
+                     (int)native_gpu_addon_stage,
+                     &native_gpu_addon_status ? (int)native_gpu_addon_status : -999,
+                     &native_gpu_addon_files ? (int)native_gpu_addon_files : -999,
+                     &native_gpu_addon_written ? (int)native_gpu_addon_written : -999,
+                     &native_gpu_addon_same ? (int)native_gpu_addon_same : -999,
+                     &native_gpu_addon_failed ? (int)native_gpu_addon_failed : -999,
+                     &native_gpu_addon_error ? (int)native_gpu_addon_error : -999);
+            fb_opd_puts(aline);
+        }
         if (round < 7 && !native_legacy_swap_validation_calls && !native_legacy_transfer_calls) continue;
         uint32_t nonzero = 0, sampleMid = 0;
         if (native_legacy_gop_virtual && native_legacy_gop_bytes >= 3392ULL * 2400 * 4) {
