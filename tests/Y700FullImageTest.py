@@ -214,9 +214,9 @@ def make_fixture(root: Path, board_info) -> dict:
 def test_profile_contract(tmp: Path) -> None:
     board = make_board(tmp / "valid")
     info = mod["load_board"](board)
-    assert len(info.args) == 62
+    assert len(info.args) == 63
     assert info.args_line == " ".join(info.args)
-    assert len(info.args_line.encode()) == 991
+    assert len(info.args_line.encode()) == 999
     for required in mod["Y700_REQUIRED_ARGS"]:
         assert required in info.args
     assert info.defconfig_name == "iceland_macos_defconfig"
@@ -231,11 +231,16 @@ def test_profile_contract(tmp: Path) -> None:
          "old C2 GPU arguments"),
         ("missing db", {"mutate_board": lambda t: t.replace('  "baldur-gpu-db=1",\n', "")},
          "baldur-gpu-db=1"),
+        ("missing no-lc", {"mutate_board": lambda t: t.replace('  "no-lc=1",\n', "")},
+         "no-lc=1"),
         ("gpu addon off", {"mutate_board": lambda t: t.replace(
             "gpu_addon = true", "gpu_addon = false")}, "gpu_addon must be true"),
         ("16K pages", {"mutate_defconfig": lambda t: t.replace(
             "CONFIG_XNU_ARM64_16K_PAGES=n", "CONFIG_XNU_ARM64_16K_PAGES=y")},
          "not the 4 KiB XNU route"),
+        ("cs hash cache off", {"mutate_defconfig": lambda t: t.replace(
+            "CONFIG_XNU_NATIVE_CS_HASH_CACHE=y", "CONFIG_XNU_NATIVE_CS_HASH_CACHE=n")},
+         "CONFIG_XNU_NATIVE_CS_HASH_CACHE=y"),
         ("native adreno", {"mutate_defconfig": lambda t: t.replace(
             "CONFIG_XNU_NATIVE_ADRENO=n", "CONFIG_XNU_NATIVE_ADRENO=y")},
          "still enables the old NativeMetal KMD"),

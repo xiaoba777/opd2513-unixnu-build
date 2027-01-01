@@ -34,12 +34,12 @@ Y700_GPU_ARGS = [
     "baldur-gpu-active=1",
 ]
 Y700_REMOVED_BASE_ARGS = {
-    "no-lc=1",
     "msgbuf=1048576",
     "debug=0x14e",
     "opd2513-panic-reboot=1",
 }
 KEEP_BASE_ARGS = {
+    "no-lc=1",
     "use_contiguous_hint=0",
     "interrupt-masked-debug-mode=0",
     "sched_preemption_disable_debug_mode=0",
@@ -109,10 +109,12 @@ def main():
     command_line = " ".join(profile["payload"]["kernel_args"])
     assert len(command_line.encode()) <= 1000, "DarwinBoot command line exceeds 1000 bytes"
 
-    # The only defconfig changes are removing the 16 KiB define and the old KMD.
+    # The only defconfig changes are removing the 16 KiB define, enabling the
+    # 4 KiB CS hash cache, and disabling the old KMD.
     expected_cfg = dict(default_cfg)
     expected_cfg["CONFIG_XNU_EXTRA_CFLAGS"] = default_cfg[
         "CONFIG_XNU_EXTRA_CFLAGS"].replace(" -DICELAND_VM16K=1", "")
+    expected_cfg["CONFIG_XNU_NATIVE_CS_HASH_CACHE"] = "y"
     expected_cfg["CONFIG_XNU_NATIVE_ADRENO"] = "n"
     profile_cfg = parse_defconfig(PROFILE_DEFCONFIG.read_text(encoding="utf-8"))
     assert profile_cfg == expected_cfg

@@ -130,12 +130,12 @@ text_fixups = [
 ]
 # DarwinBoot copies the kernel command line into a 1024-byte buffer and
 # rejects more than 1000 bytes. The nine Y700 GPU arguments take this profile
-# over that limit, so the full-image profile omits no-lc=1 (unused by the
-# current bootloader/kernel), msgbuf=1048576, debug=0x14e and
-# opd2513-panic-reboot=1. The kernel defaults opd2513-panic-reboot to 1 when
-# the argument is absent, so only an explicit =0 disables the PSCI reset. Keep
-# the Y700 GPU, use_contiguous_hint and machine-timeout debug-mode arguments
-# below.
+# over that limit, so the full-image profile omits msgbuf=1048576, debug=0x14e
+# and opd2513-panic-reboot=1. no-lc=1 is retained for
+# zzyc-owner-skip-launch-constraints.patch (63 args, 999/1000 bytes). The
+# kernel defaults opd2513-panic-reboot to 1 when the argument is absent, so
+# only an explicit =0 disables the PSCI reset. Keep the Y700 GPU,
+# use_contiguous_hint and machine-timeout debug-mode arguments below.
 kernel_args = [
   "-v",
   "serial=3",
@@ -159,6 +159,7 @@ kernel_args = [
   "ethernet=1",
   "fb-half=2",
   "fb-bgra=1",
+  "no-lc=1",
   "ca-triple-buffer=1",
   "ca-free-wakeup=1",
   "ci-mps=0",

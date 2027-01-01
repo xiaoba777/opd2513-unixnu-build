@@ -41,6 +41,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 UNSAFE_PATH_CHARS = set(" \t\r\n'\"\\$;&|()<>`*?[]{}")
 Y700_REQUIRED_ARGS = (
+    "no-lc=1",
     "gpu-metal=2",
     "gpu-addon=1",
     "gpu-bundle-system=1",
@@ -317,6 +318,9 @@ def load_board(board_dir: Path) -> BoardInfo:
     if "CONFIG_XNU_ARM64_16K_PAGES=n" not in defconfig_lines:
         fail("board defconfig is not the 4 KiB XNU route "
              "(missing CONFIG_XNU_ARM64_16K_PAGES=n)")
+    if "CONFIG_XNU_NATIVE_CS_HASH_CACHE=y" not in defconfig_lines:
+        fail("board defconfig must enable CONFIG_XNU_NATIVE_CS_HASH_CACHE=y "
+             "for 4 KiB XNU code signing")
     if "CONFIG_XNU_NATIVE_ADRENO=n" not in defconfig_lines:
         fail("board defconfig still enables the old NativeMetal KMD "
              "(missing CONFIG_XNU_NATIVE_ADRENO=n)")
