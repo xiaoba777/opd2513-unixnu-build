@@ -14,6 +14,7 @@ bool NativeAdrenoGpuContext::hasBuffer(unsigned buffer) const
 {
     if(buffer==GpuBufferSmmuInfo || buffer==GpuBufferPostamble)return ring_count_>1;
     if(buffer<GpuBufferRing)return true;
+    if(buffer>=GpuBufferRecord && (!record_bytes_ || ring_count_<=1))return false;
     const unsigned ring=(buffer-GpuBufferRing)%GpuRings::Count;
     return ring<ring_count_;
 }
