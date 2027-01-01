@@ -36,6 +36,9 @@ Related host-side references:
   observation checklist.
 - [EVIDENCE.md](EVIDENCE.md): host artifact locations, manifests, host-suite
   logs and preserved fallback hashes.
+- [y700-4k-debug-workflow.md](../../docs/y700-4k-debug-workflow.md): Mac build /
+  Windows debugging split workflow, safety guardrails, `rawdump` capture, SSH
+  checks, and R50–R56 triage steps.
 
 ## Prerequisites
 
