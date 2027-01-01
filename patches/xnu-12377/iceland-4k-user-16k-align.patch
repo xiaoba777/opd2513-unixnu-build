@@ -1,0 +1,36 @@
+Align all non-FIXED user VM allocations and PIE/dyld ASLR slides to 16 KiB on
+4K macOS arm64 so V8/Electron/CEF 16 KiB alignment checks do not SIGTRAP.
+
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -3473,6 +3473,11 @@
+ #endif /* HAS_MTE */
+ 
+ 	if (anywhere) {
++#if defined(__arm64__) && !__ARM_16K_PG__ && XNU_TARGET_OS_OSX && !defined(ICELAND_VM16K)
++		if (map->pmap != NULL && map->pmap != kernel_pmap) {
++			mask |= (vm_map_offset_t)0x3fff;
++		}
++#endif
+ 		result = vm_map_locate_space_anywhere(map, vmsr_start(rsv),
+ 		    size, mask, vmk_flags, &rsv);
+ 	} else {
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -856,6 +856,16 @@
+ 		dyld_aslr_page_offset = (dyld_aslr_page_offset %
+ 		    (vm_map_get_max_loader_aslr_slide_pages(map) - 1)) + 1;
+ 		dyld_aslr_page_offset <<= vm_map_page_shift(map);
++#if defined(__arm64__) && !__ARM_16K_PG__ && XNU_TARGET_OS_OSX && !defined(ICELAND_VM16K)
++		aslr_page_offset &= ~(int64_t)0x3fff;
++		if (aslr_page_offset == 0) {
++			aslr_page_offset = 0x4000;
++		}
++		dyld_aslr_page_offset &= ~(int64_t)0x3fff;
++		if (dyld_aslr_page_offset == 0) {
++			dyld_aslr_page_offset = 0x4000;
++		}
++#endif
+ 
+ 		aslr_page_offset += aslr_section_offset;
+ 	}

@@ -22,3 +22,5 @@ iceland-work-interval-tg-release.patch
 iceland-psci-cpuidle.patch
 iceland-cpuidle-honor-hold-mask.patch
 iceland-turnipmetal-gpu-addon-probe.patch
+iceland-4k-user-16k-align.patch
+iceland-builtin-boot-args.patch

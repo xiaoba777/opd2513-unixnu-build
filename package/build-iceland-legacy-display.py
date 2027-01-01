@@ -594,6 +594,7 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
     aes_late = out / 'NativeAES.late.o'
     make_late(objcopy, aes_obj, aes_late, 'NativeAES.cpp')
     compile_cpp(pkg / 'SoftwareAesProbe.cpp', out / 'SoftwareAesProbe.o')
+    compile_cpp(pkg / 'FairPlayIdentity.cpp', out / 'FairPlayIdentity.o', ('-I', str(pkg)))
 
     # 6b. Compile ShengEthernet (en0 IOEthernetInterface for IOTimeSyncFamily/clocksyncd -> unblocks WindowServer)
     eth_out = out / 'ethernet'
@@ -773,6 +774,7 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
         out / 'IcelandLegacyDisplayProbe.o', out / 'IcelandDpuDirect.o', out / 'LegacyDisplaySupport27.o', gop_late,
         out / 'KeyStoreProbe.o', aks_late,
         aes_late, out / 'aes-bindings.o', out / 'aes-addresses.o', out / 'SoftwareAesProbe.o',
+        out / 'FairPlayIdentity.o',
         eth_late, eth_out / 'eth-bindings.o', eth_out / 'eth-addresses.o',
         soft_gpu_obj, link_stubs_obj,
         *([cb_bridge_obj] if cb_bridge_obj else []),
@@ -796,6 +798,7 @@ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
         gop_dir / 'NativeScanReturn.h', gop_dir / 'NativeSnapshotPin.h', gop_dir / 'NativeTimedPresent.h',
         probe_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,
         aes_src, aes_dir / 'OriginalAESABI.h', pkg / 'SoftwareAesProbe.cpp', aes_abi_path,
+        pkg / 'FairPlayIdentity.cpp', pkg / 'FairPlayIdentity.h',
         eth_src, eth_abi_path, soft_gpu_src, link_stubs_src,
     ]
 

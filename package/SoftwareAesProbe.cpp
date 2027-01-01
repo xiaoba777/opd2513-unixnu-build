@@ -19,6 +19,11 @@
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_aes_static_init(void) __asm__("__GLOBAL__sub_I_NativeAES.cpp");
+extern "C" void sheng_fp_publish_platform_properties(void);
+extern "C" char PE_builtin_boot_args[] =
+    "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,"
+    "identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,"
+    "ControlCenter,wifip2pd,Weather,WeatherWidget";
 // 0 not run, 1 started (NativeAES registered itself), negative: the step that failed.
 extern "C" volatile int sheng_software_aes_state = 0;
 
@@ -33,6 +38,7 @@ void fail(int step)
 
 void worker(void *, wait_result_t)
 {
+    sheng_fp_publish_platform_properties();
     // The family has no personality on this board; loading it makes the parent class before NativeAES registers.
     const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOCryptoAcceleratorFamily");
     if (loaded != kOSReturnSuccess && loaded != kOSKextReturnStartStopError) fail(1);
