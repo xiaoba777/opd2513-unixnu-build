@@ -51,9 +51,9 @@ constexpr uint64_t kDtbBase  = 0xa1380000ULL, kDtbSize  = 0x0080000ULL;
 constexpr uint32_t kPasAdsp = 1u, kPasDtb = 36u, kRemotePid = 2u;
 constexpr uint32_t kItemIn = 443u, kItemOut = 429u, kItemCrash = 423u;
 constexpr uint32_t kItemGlinkDesc = 478u, kItemGlinkTx = 479u, kItemGlinkRx = 480u, kGlinkFifo = 0x4000u;
-constexpr uint32_t kSpiIpcc = 0xf6u, kSpiRsc = 5u;
+constexpr uint32_t kSpiIpcc = 0xf6u;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2;
-constexpr uint32_t kEvSmp2p = 1u, kEvGlink = 2u, kEvAop = 4u, kEvRsc = 8u, kEvSend = 16u;
+constexpr uint32_t kEvSmp2p = 1u, kEvGlink = 2u, kEvAop = 4u, kEvSend = 16u;
 constexpr unsigned kClients = 4u, kQueue = 32u;
 
 struct Window { IOMemoryMap *map = nullptr; volatile uint8_t *va = nullptr; };
@@ -89,7 +89,7 @@ QcomGlink gGlink;
 bool gGlinkStarted = false;
 QcomRscLayout gLayout;
 uint32_t gRscIrqBits = 0;
-volatile uint32_t gPending = 0, gRscDone = 0;
+volatile uint32_t gPending = 0;
 
 struct Message { uint32_t length; uint8_t data[SHENG_ADSP_MAX_MESSAGE]; };
 }  // namespace
@@ -141,15 +141,6 @@ void ipccIrq(void *) {
     }
     native_adsp_stats[2] = native_adsp_stats[2] + 1;
     if (bits) wake(bits);
-}
-
-void rscIrq(void *) {
-    const uint32_t status = rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits;
-    if (!status) return;
-    wr(gRsc, kRscTcs + gLayout.irq_clear, status);
-    __atomic_fetch_or(&gRscDone, status, __ATOMIC_RELEASE);
-    native_adsp_stats[15] = native_adsp_stats[15] + (1 << 16);
-    wake(kEvRsc);
 }
 
 uint32_t waitEvents(uint32_t ms) {
@@ -303,14 +294,12 @@ bool rpmhSendOneLocked(uint32_t addr, uint32_t val) {
     RpmhOwnerGuard owner;
     if (!owner) return false;
     wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
-    __atomic_store_n(&gRscDone, 0u, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     uint64_t deadline;
     clock_interval_to_deadline(100, kMillisecondScale, &deadline);
     bool done = false;
     while (mach_absolute_time() < deadline) {
-        if ((__atomic_load_n(&gRscDone, __ATOMIC_ACQUIRE) & gRscIrqBits) ||
-            (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits)) {
+        if (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits) {
             done = true;
             break;
         }
@@ -343,13 +332,17 @@ int vote(uint32_t lcx, uint32_t lmx, uint32_t xo = 0) {
     RpmhOwnerGuard owner;
     if (!owner) { if (gRpmhLock) IOLockUnlock(gRpmhLock); return -22; }
     wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);
-    __atomic_store_n(&gRscDone, 0u, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     uint64_t deadline;
     clock_interval_to_deadline(100, kMillisecondScale, &deadline);
-    while (!(__atomic_load_n(&gRscDone, __ATOMIC_ACQUIRE) & gRscIrqBits) && mach_absolute_time() < deadline) service(waitEvents(20));
-    bool done = (__atomic_load_n(&gRscDone, __ATOMIC_ACQUIRE) & gRscIrqBits) != 0;
-    if (!done && (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits)) done = true;
+    bool done = false;
+    while (mach_absolute_time() < deadline) {
+        if (rd(gRsc, kRscTcs + gLayout.irq_status) & gRscIrqBits) {
+            done = true;
+            break;
+        }
+        IODelay(50);
+    }
     const unsigned m = qcom_rpmh_finish(&gLayout, (unsigned)gTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     wr(gRsc, kRscTcs + gLayout.wait_for_cmpl + gLayout.tcs_stride * (uint32_t)gTcs, 0u);
@@ -623,8 +616,9 @@ bool attachIrqs() {
         IOSleep(100);
     }
     if (rc) { fail(StDoorbells, rc); return false; }
-    if (armcpu_spi_attach(32u + kSpiRsc, false, rscIrq, nullptr, nullptr, nullptr))
-        native_adsp_stats[15] |= (0x80 << 16);
+    // Do not exclusively claim APPS RSC DRV-2 INTID 37 (SPI 5): BaldurGpuPlatform
+    // owns that attachment in the 4K TurnipMetal route; ADSP polls irq_status under
+    // RpmhOwnerGuard (matching rpmhSendOneLocked and IcelandWcnPower).
     wr(gIpcc, 0x08u, rd(gIpcc, 0x08u) | 1u); // IPCC_REG_CLIENT_CONFIG: enable client IRQ output
     const uint32_t enable[3] = {
         qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),

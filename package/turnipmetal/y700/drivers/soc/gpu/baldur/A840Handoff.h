@@ -87,7 +87,7 @@ inline uint32_t judge(const Evidence &e) {
     if (read && at(Sm8750AossQmpDescMagic) == Sm8750AossQmpMagic &&
         at(Sm8750AossQmpDescVersion) == Sm8750AossQmpVersion &&
         settled(at(Sm8750AossQmpMcoreLinkState), at(Sm8750AossQmpMcoreLinkStateAck)) &&
-        down(at(Sm8750AossQmpMcoreChState)) && down(at(Sm8750AossQmpMcoreChStateAck)) &&
+        settled(at(Sm8750AossQmpMcoreChState), at(Sm8750AossQmpMcoreChStateAck)) &&
         mailbox(at(Sm8750AossQmpMcoreMboxOffset), at(Sm8750AossQmpMcoreMboxSize)) && !v[qmpWords])
         verdict |= Mailbox;
 

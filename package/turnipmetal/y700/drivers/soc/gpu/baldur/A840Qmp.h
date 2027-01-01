@@ -62,7 +62,7 @@ public:
         const Sm8750AossQmpIo ram{&bridge, Bridge::read, Bridge::write, Bridge::delay};
         const Sm8750AossQmpIo ipcc{&bridge, nullptr, Bridge::kick, nullptr};
         Sm8750AossQmpInit(&q, &ram, msgramBytes, &ipcc);
-        if (Sm8750AossQmpOpen(&q) || !bridge.ok || q.reused) return false;
+        if (Sm8750AossQmpOpen(&q) || !bridge.ok) return false;
         // The C transport waits for length == 0 *after* the kick and returns
         // Timeout before clearing its own length. A final zero alone is ambiguous.
         const int result = Sm8750AossQmpSendAcdState(&q, 1);
