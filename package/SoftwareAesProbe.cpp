@@ -21,6 +21,7 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_aes_static_init(void) __asm__("__GLOBAL__sub_I_NativeAES.cpp");
 extern "C" void sheng_fp_publish_platform_properties(void);
 extern "C" char PE_builtin_boot_args[] =
+    "validation_disables=0x11040 baldur-gpu-need=1 "
     "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,"
     "identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,"
     "ControlCenter,wifip2pd,Weather,WeatherWidget";
