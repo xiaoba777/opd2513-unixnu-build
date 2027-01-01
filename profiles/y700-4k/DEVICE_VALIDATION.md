@@ -15,6 +15,8 @@ metadata still records `hardware_tested=false`.
   but panicked while initproc/launchd was being exec'd, then reset to Android.
   No GPU/Metal, firmware/launchd delivery, network, or Maps/thermal result was
   obtained.
+- A host-only R48 AMFI diagnostic image has been built from the R44 kernel; it
+  has not been booted or used on the tablet.
 - The R47 attempt did not clean `/Library/GPUBundles`; that cleanup remains a
   separate, unapproved device write. The failure happened before GPU addon
   loading.
@@ -116,20 +118,52 @@ Android, as expected from that default. The statement that removing
   freed first. Any trim can change behavior and must be validated.
 - Holding a panic on screen would need `opd2513-panic-reboot=0` and a manual
   power cycle. That is a recovery-policy change and needs explicit approval.
-- The next runtime diagnosis will need either a diagnostic boot variant or
-  additional kernel logging. The direct AMFI test would replace a nonessential
-  command-line argument with `amfi_get_out_of_my_way=1`; this is diagnostic
-  only and must not become the final configuration. A safer alternative is to
-  extend the rawdump checkpoints with the attempted init path,
-  `imgp->ip_mac_return`, `imgp->ip_csflags`, and the AMFI trust-cache load
-  result. No diagnostic image has been built.
+- The direct AMFI test is now built as the host-only R48 diagnostic image
+  described below; it replaces `kt_fixed_zones=120` with
+  `amfi_get_out_of_my_way=1` and has a 997-byte command line. It has not been
+  booted. The safer alternative, rawdump instrumentation for the attempted init
+  path, `imgp->ip_mac_return`, `imgp->ip_csflags`, and the AMFI trust-cache load
+  result, has not been built.
 - The serial command line options are present, but no host serial path for the
   tablet has been confirmed. The rawdump capture path is the one that worked.
 
+## R48 host-only AMFI diagnostic image
+
+R48 is a host-only probe for the R47 launchd refusal. It was built on the Mac
+mini from 2026-12-31 23:58:14 to 23:59:22 PST from commit `a113d6d` with
+wrapper `49016613...`; it reused the R44 kernel `1c57eeca...` and the same
+26C5035r runtime base. The build made no device access and the image has not
+been booted. `hardware_tested=false`.
+
+- The temporary, materialized board profile removes `kt_fixed_zones=120` and
+  adds `amfi_get_out_of_my_way=1`; the command line is 62 arguments / 997 bytes
+  and retains all wrapper-required Y700 GPU/base arguments. The tracked
+  `profiles/y700-4k` source is not changed.
+- `boot-opd2513-embedded.img`: 66,748,416 B, SHA-256
+  `505a10729b30448ccc25968801a01b1bdd06a778bf85a14ed3b02e0ce4662111`;
+  96 MiB AVB image: 100,663,296 B, SHA-256
+  `5638e205b5751779f6aed27a1f65f8941954786db9879527a471c598dda08cee`;
+  payload SHA-256 `2d1d7e7a...`; boot.img SHA-256 `45054059...`; the rebuilt
+  UEFI FD is `408b83d3...`.
+- Evidence: local `turnipmetal-opd/artifacts/y700-4k-amfi-diag-r48/` and Mac
+  mini `.../backups/y700-4k-amfi-diag-r48/`; manifest SHA-256
+  `7f09c33178bf1f2650bc90c8bf8b8a4807185b7aba26e016b1de98b232cb4163`. The
+  full output remains on the Mac mini at `.../dist-y700-r48-amfi/`. See
+  [EVIDENCE.md](EVIDENCE.md).
+- This image disables AMFI enforcement for the probe only; it is not a final
+  configuration. If it reaches userland, the next step is to fix the actual
+  AMFI/trust-cache loading or selection issue.
+- Boot still requires explicit user approval. The planned path is `adb -s
+  409f5e4d reboot bootloader` then RAM-only `fastboot -s 409f5e4d boot
+  .../boot-opd2513-embedded.img`; no `fastboot flash`, no `boot_a` or
+  `/data/adb/macos` writes. As in R47, the command line omits
+  `opd2513-panic-reboot` and a panic will auto-reset.
+
 ## Device-side steps requiring approval
 
-1. The next diagnostic image build and any `fastboot boot`/reboot need explicit
-   user approval. No diagnostic image has been built.
+1. An R48 host-only diagnostic image is built; any `fastboot boot`/reboot using
+   it (or any other image) needs explicit user approval. The safer
+   rawdump-instrumentation variant has not been built.
 2. `/Library/GPUBundles` cleanup was not performed in R47 and still needs a
    separate decision before a later addon/GPU test. It is not part of the file
    protection boundary, but it is a device-side write.

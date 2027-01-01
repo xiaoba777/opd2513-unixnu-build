@@ -62,6 +62,30 @@ Maps/thermal validation exists.
   rawdump header/body, boot and read-only logs, the target launchd/CDHash
   checks, and the read-only `boot_a` and `/data/adb/macos` integrity evidence.
 
+## R48 host-only AMFI diagnostic image
+
+R48 is a host-only probe for the R47 launchd refusal. It was built from the
+unchanged R44 kernel with `amfi_get_out_of_my_way=1` and without
+`kt_fixed_zones=120` (62 arguments, 997-byte command line). No tablet operation
+was part of the build, it has not been booted, and `hardware_tested=false`. R44
+remains the current host candidate. See
+[DEVICE_VALIDATION.md](DEVICE_VALIDATION.md).
+
+| Bundle | Local evidence | Mac mini backup | Manifest SHA-256 |
+| --- | --- | --- | --- |
+| R48 AMFI diagnostic | `turnipmetal-opd/artifacts/y700-4k-amfi-diag-r48/` | `.../backups/y700-4k-amfi-diag-r48/` | `7f09c33178bf1f2650bc90c8bf8b8a4807185b7aba26e016b1de98b232cb4163` |
+
+- `boot-opd2513-embedded.img`: SHA-256
+  `505a10729b30448ccc25968801a01b1bdd06a778bf85a14ed3b02e0ce4662111`;
+- 96 MiB AVB image: SHA-256
+  `5638e205b5751779f6aed27a1f65f8941954786db9879527a471c598dda08cee`;
+- payload `2d1d7e7a...`, boot.img `45054059...`, UEFI FD `408b83d3...`;
+- the full 713 MB output directory remains on the Mac mini at
+  `.../dist-y700-r48-amfi/`. The local and Mac mini evidence bundles contain
+  the command, wrapper, profile before/after, reports, build logs and both boot
+  images.
+- This is a diagnostic-only AMFI bypass; it is not a final configuration.
+
 R45 details:
 
 - native-build environment check, prototype test suite and real dry-run passed;

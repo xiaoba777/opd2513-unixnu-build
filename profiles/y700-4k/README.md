@@ -457,6 +457,12 @@ Full details, the rawdump evidence and the next diagnostic options are in
 [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md) and
 [EVIDENCE.md](EVIDENCE.md).
 
+A host-only R48 follow-up diagnostic image has been built from the same R44
+kernel. It removes `kt_fixed_zones=120` and adds `amfi_get_out_of_my_way=1`,
+giving a 997-byte command line. It has not been booted and is diagnostic-only.
+See [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md) and
+[EVIDENCE.md](EVIDENCE.md).
+
 ## R45 from-source runtime-base ABI finding
 
 R45 tested a prototype wrapper option that would let UniXNU build the runtime
