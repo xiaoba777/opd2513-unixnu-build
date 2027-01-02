@@ -143,6 +143,145 @@ static void policyTests() {
 }
 
 
+// A die over a slowly warming board. Not this tablet's measured response: the
+// sweep below varies it widely, so that the controller does not lean on one.
+struct HeatPlant {
+    double tau, peakRise, die = 45.0, board = 35.0;
+    void run(double ghz, double maxGhz, double load, double seconds) {
+        const double f = ghz / maxGhz, v = 0.6 + 0.4 * f;
+        const double rise = peakRise * load * f * v * v;
+        die += (board + rise - die) * (seconds / tau < 1.0 ? seconds / tau : 1.0);
+    }
+    int32_t deci() const { return int32_t(die * 10.0); }
+};
+
+static void heatBudgetTests() {
+    using B = CpuHeatBudget;
+    constexpr uint32_t kMax[2] = {3033000u, 3648000u};
+    unsigned runs = 0;
+    for (unsigned d = 0; d < 2; ++d) {
+        // Two seconds flat out from a cool tablet are never slowed.
+        {
+            B b;
+            HeatPlant p{0.8, 60.0};
+            for (int i = 0; i < 10; ++i) {
+                p.run(b.capKhz ? b.capKhz / 1e6 : kMax[d] / 1e6, kMax[d] / 1e6, 1.0, 0.2);
+                assert(b.update(d, {p.deci(), 320, true, kMax[d], 200u}) == kMax[d]);
+            }
+            assert(p.die > 80.0);
+        }
+        // Lasting load settles at the aim or a floor, without hunting, whatever the plant.
+        for (double tau : {0.4, 0.8, 1.5, 3.0, 8.0}) {
+            for (double rise : {20.0, 35.0, 45.0, 60.0, 80.0}) {
+                for (int32_t batt : {300, 350, 375, 400, 430}) {
+                    for (bool touch : {false, true}) {
+                        B b;
+                        HeatPlant p{tau, rise};
+                        p.board = batt / 10.0;
+                        double low = 999.0, high = 0.0;
+                        uint32_t slow = kMax[d], fast = 0u;
+                        uint32_t cap = kMax[d];
+                        for (int i = 0; i < 600; ++i) {
+                            p.run(cap / 1e6, kMax[d] / 1e6, 1.0, 0.2);
+                            cap = b.update(d, {p.deci(), batt, touch, kMax[d], 200u});
+                            assert(cap <= kMax[d] && cap >= B::floorKhz(d, touch));
+                            if (i < 450) continue;
+                            if (p.die < low) low = p.die;
+                            if (p.die > high) high = p.die;
+                            if (cap < slow) slow = cap;
+                            if (cap > fast) fast = cap;
+                        }
+                        const double aim = B::aimFor(batt, touch) / 10.0;
+                        assert(high <= aim + 2.5 || slow == B::floorKhz(d, touch));
+                        assert(low >= aim - 2.5 || fast == kMax[d]);
+                        assert(high - low <= 4.0 && fast - slow <= 300000u);
+                        ++runs;
+                    }
+                }
+            }
+        }
+        // Warmer shell or nobody there: never a higher aim, nor more credit.
+        for (int32_t batt = 250; batt < 450; ++batt) {
+            assert(B::aimFor(batt + 1, true) <= B::aimFor(batt, true));
+            assert(B::aimFor(batt, false) < B::aimFor(batt, true));
+            assert(B::creditFor(batt + 1) <= B::creditFor(batt));
+        }
+        // Worn down by work alone, then a touch: its floor at once, everything once the die is cool.
+        {
+            B b;
+            for (int i = 0; i < 100; ++i) b.update(d, {820, 360, false, kMax[d], 200u});
+            assert(b.capKhz == B::floorKhz(d, false) && b.creditMs == 0u && b.limits(kMax[d]));
+            assert(b.update(d, {820, 360, true, kMax[d], 1u}) >= boostTargetKhz(d, 1));
+            // Right at the aim nothing is cut or given, and the touch still gets its floor.
+            b.touchedMs = 0u;
+            b.capKhz = B::floorKhz(d, false);
+            b.filtered = B::kAimInteractive;
+            assert(b.update(d, {B::kAimInteractive, 340, true, kMax[d], 200u}) == B::floorKhz(d, true));
+            b.touchedMs = 0u;
+            b.creditMs = B::kCreditCoolMs;
+            b.capKhz = B::floorKhz(d, false);
+            b.filtered = 500;
+            assert(b.update(d, {500, 340, true, kMax[d], 200u}) == kMax[d]);
+        }
+        // No reading: nothing is given back, background work stays slow, and the next one starts afresh.
+        {
+            B b;
+            for (int i = 0; i < 100; ++i) b.update(d, {820, 360, false, kMax[d], 200u});
+            const uint32_t held = b.capKhz;
+            for (int i = 0; i < 100; ++i) assert(b.update(d, {B::kNoReading, B::kNoReading, false, kMax[d], 200u}) == held);
+            assert(b.backgroundKhz(d) < 2000000u);
+            // Touching the display must not lift a throttled cluster while TSENS is down.
+            assert(b.update(d, {B::kNoReading, 340, true, kMax[d], 200u}) == held);
+            B coldStart;
+            assert(coldStart.update(d, {B::kNoReading, 340, true, kMax[d], 200u}) == B::floorKhz(d, false));
+            assert(coldStart.creditMs == 0u);
+            assert(coldStart.update(d, {450, 340, true, kMax[d], 200u}) > B::floorKhz(d, false));
+            b.update(d, {450, 340, false, kMax[d], 200u});
+            assert(b.predicted == 450);
+            uint32_t prev = 0u;
+            for (int32_t at = 900; at >= 200; --at) {
+                b.predicted = at;
+                assert(b.backgroundKhz(d) >= prev);
+                prev = b.backgroundKhz(d);
+            }
+            assert(prev <= (d ? 2700000u : 2400000u));
+            b.reset();
+            assert(!b.limits(kMax[d]) && b.creditMs == B::kCreditCoolMs);
+        }
+        // A ceiling under the floors (a small cpufreq-cap) is kept, odd steps and readings do not leave the range.
+        {
+            B b;
+            uint32_t seed = 12345u;
+            for (int i = 0; i < 200000; ++i) {
+                seed = seed * 1664525u + 1013904223u;
+                const int32_t die = (seed >> 8) % 97u == 0u ? B::kNoReading : int32_t((seed >> 8) % 1300u) - 50;
+                const uint32_t max = (i / 1000) & 1 ? 1200000u : kMax[d];
+                const uint32_t dts[] = {0u, 1u, 200u, 1000u, 10000u};
+                const uint32_t cap = b.update(d, {die, int32_t((seed >> 4) % 500u), ((seed >> 20) & 1u) != 0u, max,
+                                                  dts[(seed >> 12) % 5u]});
+                assert(cap && cap <= max && b.creditMs <= B::kCreditCoolMs);
+            }
+        }
+    }
+
+    // Background work alone is limited, through its idle as well; any other thread is not.
+    {
+        Tracker tr = {};
+        tr.halfLife = 32;
+        tr.base = 1;
+        ThreadLoad work = {}, user = {};
+        tr.contextSwitch(0, 100, nullptr, &work, 1700000, 3628000, false, 0);
+        assert(tr.domainDemandKhz(1ull, 400, 1700000, 3628000) == 3628000u);
+        assert(tr.domainDemandKhz(1ull, 400, 1700000, 3628000, 0, 0, 1, 0, 1700000u) == 1700000u);
+        assert(tr.domainDemandKhz(1ull, 400, 1700000, 3628000, 0, 0, 1, 2500000u, 1700000u) == 2500000u);
+        tr.contextSwitch(0, 400, &work, nullptr, 1700000, 3628000, false, 0);
+        assert(tr.domainDemandKhz(1ull, 401, 1700000, 3628000, 0, 0, 1, 0, 1700000u) <= 1700000u);
+        tr.contextSwitch(1, 401, nullptr, &user, 1700000, 3628000, true, 0);
+        assert(tr.domainDemandKhz(3ull, 700, 1700000, 3628000, 0, 0, 1, 0, 1700000u) == 3628000u);
+    }
+    std::printf("CPU heat budget: %u lasting loads settled, burst, touch, sensor loss and background limits passed\n", runs);
+}
+
 static void idleBackoffTests() {
     using namespace iceland_cpu_gov;
     CpuMonitorIdleBackoff b;
@@ -242,6 +381,7 @@ static void bandwidthPolicyTests() {
 int main() {
     firmwareTests();
     policyTests();
+    heatBudgetTests();
     idleBackoffTests();
     bandwidthPolicyTests();
 }

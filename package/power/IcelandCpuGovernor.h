@@ -150,6 +150,9 @@ struct CoreLoad {
   uint32_t rqUtil;
   uint32_t rqFiUtil;
   uint32_t peak;
+  // 1 while the last thread this core ran was Utility or Background. Kept
+  // through idle, where that thread's load is still fading.
+  uint32_t background;
   bool rqRunning;
 };
 
@@ -204,6 +207,7 @@ class Tracker {
     }
     core.rqStamp = now;
     core.rqRunning = (on != nullptr);
+    if (on) __atomic_store_n(&core.background, floorEligible ? 0u : 1u, __ATOMIC_RELAXED);
     const uint32_t rqWallSlot = core.rqUtil >> 10;
     const uint32_t rqFiSlot = core.rqFiUtil >> 10;
 
@@ -350,11 +354,15 @@ class Tracker {
 
   uint32_t domainDemandKhz(uint64_t coreMask, uint64_t now, uint32_t curKhz, uint32_t maxKhz,
                            uint32_t thermalCapKhz = 0, unsigned domain = 0, uint32_t perfMode = 1u,
-                           uint32_t extraFloorKhz = 0u) const {
+                           uint32_t extraFloorKhz = 0u, uint32_t backgroundKhz = 0u) const {
+    // backgroundKhz (0: none) limits what Utility and Background work alone may
+    // ask for. Any other thread in the domain still raises it at once.
     uint32_t peak = 0u;
     for (uint64_t m = coreMask; m; m &= m - 1) {
       const unsigned cpu = unsigned(__builtin_ctzll(m));
-      const uint32_t req = liveKhz(cpu, now, curKhz, maxKhz);
+      uint32_t req = liveKhz(cpu, now, curKhz, maxKhz);
+      if (backgroundKhz && req > backgroundKhz && cpu < kCores &&
+          __atomic_load_n(&cores[cpu].background, __ATOMIC_RELAXED)) req = backgroundKhz;
       if (req > peak) peak = req;
     }
     const uint32_t burstFloor = domainInteractiveFloorKhz(coreMask, now);

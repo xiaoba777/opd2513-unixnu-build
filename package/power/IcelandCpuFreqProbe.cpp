@@ -23,6 +23,8 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "IcelandCpuPolicy.h"
 
 extern "C" {
@@ -71,6 +73,43 @@ volatile uint32_t gCpuLiveMaxMHz[2]  = { 0u, 0u };
 volatile uint32_t gCpuLiveUtilPct[2] = { 0u, 0u };
 volatile int32_t  gCpuLiveTempDeci[2]= { -1000, -1000 };
 volatile uint32_t gCpuTempChecks     = 0u;
+
+// kern.iceland_cpu_adaptive: 1 steers Balanced by heat (CpuHeatBudget), 0 leaves
+// it to the fixed trips as before. Root can switch it, so that both sides of a
+// comparison are one boot. kern.iceland_cpu_heat says what it does now.
+int gAdaptive = 1;
+volatile uint32_t gBelowTouchFloor = 0u; // a ceiling for work alone is under what a touch gets
+struct HeatReport { int32_t predicted, aim; uint32_t capMHz, creditMs, backgroundMHz; };
+volatile HeatReport gHeatReport[2] = {};
+
+int adaptiveSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    int value = __atomic_load_n(&gAdaptive, __ATOMIC_RELAXED);
+    int error = SYSCTL_OUT(req, &value, sizeof value);
+    if (error || !req->newptr) return error;
+    if (req->newlen != sizeof value) return EINVAL;
+    if ((error = SYSCTL_IN(req, &value, sizeof value))) return error;
+    if (value != 0 && value != 1) return EINVAL;
+    __atomic_store_n(&gAdaptive, value, __ATOMIC_RELAXED);
+    return 0; // the worker's next look
+}
+
+int readHeat(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    char text[224];
+    int length = 0;
+    for (unsigned d = 0; d < 2u; ++d) {
+        const volatile HeatReport &r = gHeatReport[d];
+        length += snprintf(text + length, sizeof text - size_t(length),
+                           "%sd%u predicted=%d aim=%d cap=%u credit=%u background=%u",
+                           d ? " | " : "", d, r.predicted, r.aim, r.capMHz, r.creditMs, r.backgroundMHz);
+        if (length < 0 || size_t(length) >= sizeof text) return ENOMEM;
+    }
+    return SYSCTL_OUT(req, text, size_t(length) + 1u);
+}
+
+SYSCTL_OID_MANUAL(_kern, OID_AUTO, iceland_cpu_adaptive, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+                  adaptiveSwitch, "I", "1: Balanced CPU ceilings follow heat and load, 0: fixed trips alone");
+SYSCTL_OID_MANUAL(_kern, OID_AUTO, iceland_cpu_heat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
+                  readHeat, "A", "Each CPU domain's heat budget: tenths of a degree C, MHz, ms");
 
 uint64_t absFromMs(uint64_t ms) {
     uint64_t ticks = 0;
@@ -202,6 +241,7 @@ struct SchedState {
     uint64_t domainMask[2]{};
     uint32_t maxKhz[2]{};
     uint32_t curKhz[2]{};
+    uint32_t backgroundKhz[2]{}; // what Utility/Background work alone may ask for, 0: anything
     SchedutilDomain sched[2]{};
     IOSimpleLock *fcLock[2]{};
     uint64_t levelChanges[2]{};
@@ -338,7 +378,8 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     const uint32_t capKhz = capIdx < dom.count ? dom.levels[capIdx].khz : maxKhz;
     const uint32_t extraFloor = computeExtraFloorKhz(domIdx, nowAbs, perfMode, capKhz);
     const uint32_t reqKhz = gTracker.domainDemandKhz(gSched.domainMask[domIdx], timestamp,
-                                                     curKhz, maxKhz, capKhz, domIdx, perfMode, extraFloor);
+                                                     curKhz, maxKhz, capKhz, domIdx, perfMode, extraFloor,
+                                                     __atomic_load_n(&gSched.backgroundKhz[domIdx], __ATOMIC_RELAXED));
     const uint32_t target = ds.clampLevel(iceland_cpu_gov::slowestAtLeast(dom, reqKhz));
     const uint32_t curTarget = __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED);
     if (target == curTarget || (quantum && target < curTarget)) return;
@@ -700,6 +741,10 @@ void cpufreqWorker(void *arg, wait_result_t) {
                           cpuDarkEnabled ? 1u : 0u);
 
         bool throttled[2] = {};
+        iceland_cpu_gov::CpuHeatBudget budget[2] = {};
+        bool budgetLimits[2] = {};
+        sysctl_register_oid(&sysctl__kern_iceland_cpu_adaptive);
+        sysctl_register_oid(&sysctl__kern_iceland_cpu_heat);
         iceland_cpu_gov::CpuBandwidthPolicy bwPolicy{};
         bool lastBwBusy = false;
         bool lastBwFlat = false;
@@ -799,6 +844,9 @@ void cpufreqWorker(void *arg, wait_result_t) {
             }
             const bool darkCapHeld = cpuDarkEnabled && !inputActive && darkCap.hold(isDark, peakUtilPct, dtMs);
             const auto limits = iceland_cpu_gov::cpuLimits(pMode, thUnlock);
+            const bool adaptive = pMode == 1u && !thUnlock && __atomic_load_n(&gAdaptive, __ATOMIC_RELAXED) != 0;
+            // Somebody waits for the boot as for a touch.
+            const bool interactive = inputActive || gpuHeavy || gpuLight || bootCap;
 
             for (unsigned d = 0; d < scanDomains; ++d) {
                 const auto &dom = gSched.domains[d];
@@ -818,6 +866,23 @@ void cpufreqWorker(void *arg, wait_result_t) {
 
                 uint32_t effCap = caps[d].effective(cap, pMode, bootCap,
                                                     wakeQuiet && !bootBoost && !gpuHeavy);
+                budgetLimits[d] = false;
+                if (adaptive) {
+                    const uint32_t modeKhz = dom.levels[caps[d].balanced].khz;
+                    const uint32_t heatKhz = budget[d].update(d, {temp[d], battT, interactive, modeKhz, dtMs});
+                    const uint32_t heatIdx = iceland_cpu_gov::fastestAtMost(dom, heatKhz);
+                    budgetLimits[d] = budget[d].limits(modeKhz);
+                    if (heatIdx < effCap) effCap = heatIdx;
+                } else {
+                    budget[d].reset();
+                }
+                const uint32_t backgroundKhz = adaptive ? budget[d].backgroundKhz(d) : 0u;
+                __atomic_store_n(&gSched.backgroundKhz[d], backgroundKhz, __ATOMIC_RELAXED);
+                gHeatReport[d].predicted = budget[d].predicted;
+                gHeatReport[d].aim = budget[d].aim;
+                gHeatReport[d].capMHz = budget[d].capKhz / 1000u;
+                gHeatReport[d].creditMs = budget[d].creditMs;
+                gHeatReport[d].backgroundMHz = backgroundKhz / 1000u;
                 if (darkCapHeld && darkCapIdx[d] < effCap) effCap = darkCapIdx[d];
                 __atomic_store_n(&gSched.sched[d].maxLevel, effCap, __ATOMIC_RELEASE);
                 if (gSched.fcLock[d] && __atomic_load_n(&gSched.sched[d].nextLevel, __ATOMIC_RELAXED) > effCap) {
@@ -844,12 +909,17 @@ void cpufreqWorker(void *arg, wait_result_t) {
                 iceland_thermal_update_iopm(warn, minPct);
             }
 
+            bool belowTouch = false;
+            for (unsigned d = 0; d < scanDomains; ++d)
+                belowTouch |= budgetLimits[d] && budget[d].capKhz < iceland_cpu_gov::CpuHeatBudget::floorKhz(d, true);
+            __atomic_store_n(&gBelowTouchFloor, belowTouch ? 1u : 0u, __ATOMIC_RELEASE);
+
             bool allAtFloor = true;
             bool anyThrottled = false;
             for (unsigned d = 0; d < scanDomains; ++d) {
                 if (!gSched.domains[d].count) continue;
                 if (__atomic_load_n(&gSched.sched[d].nextLevel, __ATOMIC_RELAXED) != 0u) allAtFloor = false;
-                if (throttled[d]) anyThrottled = true;
+                if (throttled[d] || budgetLimits[d]) anyThrottled = true;
             }
             const bool boostActive = bootBoost || gpuHeavy || gpuLight || inputActive;
             pollMs = idleBackoff.next(allAtFloor, peakUtilPct, anyThrottled, boostActive, maxT, battT, dtMs);
@@ -943,8 +1013,9 @@ extern "C" void iceland_input_boost(uint32_t ms) {
             gTracker.boostInput(nowAbs, absFromMs(clampedMs));
             __atomic_fetch_add(&gSched.inputBoosts, 1u, __ATOMIC_RELAXED);
             raiseToBoost(nowAbs);
-            if (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
-                &iceland_backlight_is_dark && iceland_backlight_is_dark()) {
+            if (__atomic_load_n(&gBelowTouchFloor, __ATOMIC_ACQUIRE) != 0u ||
+                (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
+                 &iceland_backlight_is_dark && iceland_backlight_is_dark())) {
                 thread_wakeup(event_t(&gBoostWait));
             }
         }

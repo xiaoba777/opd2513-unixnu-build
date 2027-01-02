@@ -143,6 +143,130 @@ private:
 };
 
 
+// Balanced mode's ceiling between full speed and the CpuThermal guard above,
+// which keeps its own trips and always wins. Instead of a fixed trip it steers
+// toward a die temperature, looking ahead along the trend, so that
+//   - a short burst runs at full speed on credit, and only lasting heat costs clock;
+//   - the clock settles where the tablet can hold it, not between two levels;
+//   - a warm shell (the battery stands for it) lowers the aim and the credit;
+//   - someone at the screen gets a higher aim and a higher floor than work alone.
+// Credit that is spent and comes back follows BaldurTop in
+// bobsixsixsix-boop/legion-y700-macos. Integer arithmetic only: kernel code.
+struct CpuHeatBudget {
+    static constexpr int32_t kNoReading = -1000;
+    // Tenths of a degree C. Measured on the tablet with eight busy cores for 90 s:
+    // aimed at 70 C the die stayed at 70.6 C and did 24 % less work than with the
+    // fixed trips alone, which let it stand at 87 C. These are between the two.
+    static constexpr int32_t kAimInteractive = 790, kAimAlone = 770;
+    static constexpr int32_t kCoolShell = 365, kWarmShell = 415;
+    static constexpr int32_t kWarmShellDrop = 100;  // off the aim at kWarmShell
+    static constexpr int32_t kDeadband = 15;
+    static constexpr int32_t kFreshBelow = 60;      // this far under the aim a touch gets everything back
+    static constexpr int32_t kLookAheadMs = 500, kMostRise = 80, kMostFall = 30;
+    static constexpr uint32_t kFilterMs = 300u;
+    static constexpr uint32_t kCreditCoolMs = 3000u, kCreditWarmMs = 500u;
+    static constexpr uint32_t kInteractiveHoldMs = 2000u;
+    static constexpr uint32_t kDownKhzPerDeciMs = 8u, kUpKhzPerDeciMs = 4u;
+    static constexpr uint32_t kMostStepMs = 400u, kGapMs = 1500u;
+
+    struct Input {
+        int32_t dieDeci = kNoReading, battDeci = kNoReading;
+        bool interactive = false;
+        uint32_t maxKhz = 0;   // the mode's own ceiling
+        uint32_t dtMs = 0;
+    };
+
+    uint32_t capKhz = 0;       // 0: not started, everything allowed
+    uint32_t creditMs = kCreditCoolMs;
+    uint32_t touchedMs = 0;    // left of the interactive hold
+    int32_t filtered = kNoReading, predicted = kNoReading, aim = kAimInteractive;
+
+    void reset() { *this = {}; }
+    bool limits(uint32_t maxKhz) const { return capKhz && capKhz < maxKhz; }
+
+    static constexpr int32_t shellWarmth(int32_t battDeci) { // 0 cool .. 50 warm
+        return battDeci <= kCoolShell ? 0 : battDeci >= kWarmShell ? kWarmShell - kCoolShell : battDeci - kCoolShell;
+    }
+    static constexpr int32_t aimFor(int32_t battDeci, bool interactive) {
+        return (interactive ? kAimInteractive : kAimAlone) -
+               shellWarmth(battDeci) * kWarmShellDrop / (kWarmShell - kCoolShell);
+    }
+    static constexpr uint32_t creditFor(int32_t battDeci) {
+        return kCreditCoolMs - uint32_t(shellWarmth(battDeci)) * (kCreditCoolMs - kCreditWarmMs) /
+                                   uint32_t(kWarmShell - kCoolShell);
+    }
+    // The touch boost's own target while somebody is there, so that it is never cut.
+    static constexpr uint32_t floorKhz(unsigned domain, bool interactive) {
+        return interactive ? (domain ? kInputBoostFloorBalDom1Khz : kInputBoostFloorBalDom0Khz)
+                           : (domain ? 1700000u : 1550000u);
+    }
+
+    uint32_t update(unsigned domain, const Input &in) {
+        if (!capKhz || capKhz > in.maxKhz) capKhz = in.maxKhz;
+        const bool wasInteractive = touchedMs != 0u;
+        if (in.interactive) touchedMs = kInteractiveHoldMs;
+        else touchedMs -= in.dtMs < touchedMs ? in.dtMs : touchedMs;
+        const bool interactive = touchedMs != 0u;
+        const uint32_t floor = floorKhz(domain, interactive) < in.maxKhz ? floorKhz(domain, interactive) : in.maxKhz;
+        aim = aimFor(in.battDeci, interactive);
+        const uint32_t most = creditFor(in.battDeci);
+        if (creditMs > most) creditMs = most;
+
+        // A missing TSENS reading isn't evidence of cooling. Even a fresh touch
+        // must respect the fallback ceiling until this domain reports again.
+        if (in.dieDeci <= kNoReading) {
+            filtered = predicted = kNoReading;
+            creditMs = 0;
+            const uint32_t fallback = floorKhz(domain, false);
+            if (capKhz > fallback) capKhz = fallback;
+            return capKhz;
+        }
+        int32_t ahead = 0;
+        if (filtered <= kNoReading || !in.dtMs || in.dtMs > kGapMs) {
+            filtered = in.dieDeci;
+        } else {
+            const int32_t before = filtered, dt = int32_t(in.dtMs);
+            filtered += (in.dieDeci - filtered) * dt / (int32_t(kFilterMs) + dt);
+            ahead = (filtered - before) * kLookAheadMs / dt;
+            if (ahead > kMostRise) ahead = kMostRise;
+            if (ahead < -kMostFall) ahead = -kMostFall;
+        }
+        predicted = filtered + ahead;
+
+        const uint32_t step = in.dtMs < kMostStepMs ? in.dtMs : kMostStepMs;
+        const int32_t room = aim - predicted;
+        if (interactive && !wasInteractive && room >= kFreshBelow && creditMs >= most / 2u) {
+            capKhz = in.maxKhz;
+        } else if (room < -kDeadband) {
+            const uint32_t spend = interactive ? step : step * 2u;
+            if (creditMs > spend) {
+                creditMs -= spend;
+            } else {
+                creditMs = 0u;
+                const uint32_t cut = uint32_t(-room) * kDownKhzPerDeciMs * step;
+                capKhz = capKhz > floor + cut ? capKhz - cut : floor;
+            }
+        } else if (room > kDeadband) {
+            const uint32_t give = uint32_t(room) * kUpKhzPerDeciMs * step;
+            capKhz = in.maxKhz - capKhz > give ? capKhz + give : in.maxKhz;
+            if (room > 2 * kDeadband) creditMs = most - creditMs > step / 2u ? creditMs + step / 2u : most;
+        }
+        if (capKhz < floor) capKhz = floor;
+        return capKhz;
+    }
+
+    // What Utility and Background work alone may ask for: from the clock where a
+    // cycle is cheap up to more of it while the die is far under the aim.
+    uint32_t backgroundKhz(unsigned domain) const {
+        const uint32_t low = domain ? 1900000u : 1700000u, high = domain ? 2700000u : 2400000u;
+        if (predicted <= kNoReading) return low;
+        const int32_t room = aim - predicted;
+        constexpr int32_t kFullRoom = 250;
+        return room <= 0 ? low : room >= kFullRoom ? high
+                                 : low + (high - low) / uint32_t(kFullRoom) * uint32_t(room);
+    }
+};
+
 // Monitor polling backoff when both domains sit quietly at their floor OPP and stay cool.
 // Adapted conceptually from bobsixsixsix-boop/legion-y700-macos (BaldurCpuIdle.h).
 struct CpuMonitorIdleBackoff {
