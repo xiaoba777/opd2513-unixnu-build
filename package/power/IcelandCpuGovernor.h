@@ -49,9 +49,8 @@ inline uint32_t fastestAtMost(const OppTable &dom, uint32_t khz) {
   return best;
 }
 
-// Interactive burst activity floor (1.75 GHz), decaying with halfLife/4 back to idle minimum
-// and strictly subordinate to thermalCapKhz.
-constexpr uint32_t kInteractiveFloorKhz = 1480000u;
+// Interactive burst activity floor disabled (0 u): matches Y700 BaldurCpu.cpp so idle dom0 drops cleanly to floor.
+constexpr uint32_t kInteractiveFloorKhz = 0u;
 constexpr uint32_t kInteractiveThreshold = 512u;
 constexpr uint32_t kInteractiveMax = 1024u;
 constexpr uint32_t kHandoffBoost = 256u;

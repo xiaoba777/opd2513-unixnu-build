@@ -207,16 +207,19 @@ struct CpuDarkCapPolicy {
 };
 
 struct CpuBandwidthPolicy {
-    static constexpr uint32_t kBusyEnterTotalPct = 140u;
-    static constexpr uint32_t kBusyLeaveTotalPct = 80u;
-    static constexpr uint32_t kFlatEnterTotalPct = 220u;
-    static constexpr uint32_t kFlatLeaveTotalPct = 130u;
+    static constexpr uint32_t kBusyEnterTotalPct = 200u;
+    static constexpr uint32_t kBusyLeaveTotalPct = 100u;
+    static constexpr uint32_t kFlatEnterTotalPct = 320u;
+    static constexpr uint32_t kFlatLeaveTotalPct = 180u;
     static constexpr uint32_t kSingleCoreSaturatedPct = 95u;
     static constexpr uint32_t kSaturatedMs = 600u;
-    static constexpr uint32_t kHoldMs = 400u;
+    static constexpr uint32_t kUpLooks = 2u;
+    static constexpr uint32_t kHoldMs = 1000u;
 
     bool busy = false;
     bool flat = false;
+    uint32_t busyOver = 0u;
+    uint32_t flatOver = 0u;
     uint32_t busyQuietMs = 0u;
     uint32_t flatQuietMs = 0u;
     uint32_t satMs = 0u;
@@ -224,6 +227,8 @@ struct CpuBandwidthPolicy {
     void reset() {
         busy = false;
         flat = false;
+        busyOver = 0u;
+        flatOver = 0u;
         busyQuietMs = 0u;
         flatQuietMs = 0u;
         satMs = 0u;
@@ -238,43 +243,57 @@ struct CpuBandwidthPolicy {
         }
         const bool singleSat = (satMs >= kSaturatedMs);
         if (dark) {
-            busy = (totalUtilPct >= 160u);
-            flat = (totalUtilPct >= 260u);
+            busy = (totalUtilPct >= 200u);
+            flat = (totalUtilPct >= 320u);
+            busyOver = 0u;
+            flatOver = 0u;
             busyQuietMs = 0u;
             flatQuietMs = 0u;
         } else {
             const bool enterBusy = (totalUtilPct >= kBusyEnterTotalPct) || singleSat;
-            const bool stayBusy = (totalUtilPct >= kBusyLeaveTotalPct) || (peakUtilPct >= 85u && busy);
+            const bool stayBusy = (totalUtilPct >= kBusyLeaveTotalPct) || (peakUtilPct >= 90u && busy);
             if (enterBusy) {
-                busy = true;
                 busyQuietMs = 0u;
-            } else if (busy) {
-                if (stayBusy) {
-                    busyQuietMs = 0u;
-                } else {
-                    const uint32_t remain = kHoldMs - busyQuietMs;
-                    busyQuietMs += dtMs < remain ? dtMs : remain;
-                    if (busyQuietMs >= kHoldMs) {
-                        busy = false;
+                if (!busy && ++busyOver >= kUpLooks) {
+                    busy = true;
+                    busyOver = 0u;
+                }
+            } else {
+                busyOver = 0u;
+                if (busy) {
+                    if (stayBusy) {
                         busyQuietMs = 0u;
+                    } else {
+                        const uint32_t remain = kHoldMs - busyQuietMs;
+                        busyQuietMs += dtMs < remain ? dtMs : remain;
+                        if (busyQuietMs >= kHoldMs) {
+                            busy = false;
+                            busyQuietMs = 0u;
+                        }
                     }
                 }
             }
 
-            const bool enterFlat = (totalUtilPct >= kFlatEnterTotalPct) || singleSat;
-            const bool stayFlat = (totalUtilPct >= kFlatLeaveTotalPct) || (peakUtilPct >= 90u && flat);
+            const bool enterFlat = (totalUtilPct >= kFlatEnterTotalPct);
+            const bool stayFlat = (totalUtilPct >= kFlatLeaveTotalPct);
             if (enterFlat) {
-                flat = true;
                 flatQuietMs = 0u;
-            } else if (flat) {
-                if (stayFlat) {
-                    flatQuietMs = 0u;
-                } else {
-                    const uint32_t remain = kHoldMs - flatQuietMs;
-                    flatQuietMs += dtMs < remain ? dtMs : remain;
-                    if (flatQuietMs >= kHoldMs) {
-                        flat = false;
+                if (!flat && ++flatOver >= kUpLooks) {
+                    flat = true;
+                    flatOver = 0u;
+                }
+            } else {
+                flatOver = 0u;
+                if (flat) {
+                    if (stayFlat) {
                         flatQuietMs = 0u;
+                    } else {
+                        const uint32_t remain = kHoldMs - flatQuietMs;
+                        flatQuietMs += dtMs < remain ? dtMs : remain;
+                        if (flatQuietMs >= kHoldMs) {
+                            flat = false;
+                            flatQuietMs = 0u;
+                        }
                     }
                 }
             }

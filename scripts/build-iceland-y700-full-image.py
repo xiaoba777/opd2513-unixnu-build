@@ -50,7 +50,6 @@ Y700_REQUIRED_ARGS = (
     "baldur-gpu-idle=300",
     "baldur-gpu-idle-host=1",
     "baldur-gpu-irq=1",
-    "baldur-gpu-active=1",
 )
 FORBIDDEN_C2_ARGS = {"gpu-metal=1", "fb-gpu=1"}
 TURNIPMETAL_PREFIX = "GPUBundles/TurnipMetal.bundle/"

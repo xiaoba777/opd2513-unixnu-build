@@ -35,6 +35,7 @@ void iceland_input_boost(uint32_t ms);
 void iceland_gpu_input_boost(uint32_t ms) __attribute__((weak_import));
 void baldur_gpu_cpu_busy(bool busy) __attribute__((weak_import));
 void baldur_gpu_cpu_flat(bool flat) __attribute__((weak_import));
+void baldur_gpu_heat(int32_t milliC, uint64_t ms, bool warm) __attribute__((weak_import));
 void iceland_gpu_activity_notify(uint32_t busyPct);
 int32_t iceland_soc_max_temp_deci(void);
 int32_t iceland_cpu_temp_deci(unsigned domain);
@@ -777,6 +778,10 @@ void cpufreqWorker(void *arg, wait_result_t) {
             if (temp[1] > -1000) __atomic_store_n(&gCpuLiveTempDeci[1], temp[1], __ATOMIC_RELEASE);
             const int32_t maxT = (temp[0] > temp[1]) ? temp[0] : temp[1];
             if (maxT > -1000) __atomic_store_n(&gSocMaxTempDeci, maxT, __ATOMIC_RELEASE);
+            if (maxT > -1000 && &baldur_gpu_heat) {
+                const bool battWarm = (battT >= iceland_cpu_gov::kBatterySevere);
+                baldur_gpu_heat(maxT * 100, tNs / 1000000ULL, battWarm);
+            }
             __atomic_fetch_add(&gCpuTempChecks, 1u, __ATOMIC_RELEASE);
 
             const bool thUnlock = (__atomic_load_n(&iceland_thermal_unlock, __ATOMIC_RELAXED) != 0u);

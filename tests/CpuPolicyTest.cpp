@@ -183,47 +183,57 @@ static void idleBackoffTests() {
 static void bandwidthPolicyTests() {
     using namespace iceland_cpu_gov;
     CpuBandwidthPolicy bw;
-    // Single-core moderate load (R58 regression: 52% peak, 60% total) stays low.
+    // Single-core moderate load stays low.
     bw.update(false, 52u, 60u, 200u);
     assert(!bw.busy && !bw.flat);
-    bw.update(false, 80u, 90u, 2000u);
+    bw.update(false, 80u, 190u, 2000u);
     assert(!bw.busy && !bw.flat);
 
-    // Single-core saturated (>= 95%) stays low before 600 ms, escalates at >= 600 ms.
+    // Single-core saturated (>= 95%) stays low before 600 ms and requires 2 consecutive polls,
+    // escalating to busy only (not flat 5333 MHz DDR).
     bw.update(false, 95u, 95u, 400u);
     assert(!bw.busy && !bw.flat);
     bw.update(false, 96u, 96u, 200u);
-    assert(bw.busy && bw.flat);
-    // Releases after 400 ms quiet below leave thresholds.
-    bw.update(false, 10u, 20u, 300u);
-    assert(bw.busy && bw.flat);
-    bw.update(false, 10u, 20u, 100u);
+    assert(!bw.busy && !bw.flat);
+    bw.update(false, 96u, 96u, 200u);
+    assert(bw.busy && !bw.flat);
+    // Releases after 1000 ms quiet below leave thresholds.
+    bw.update(false, 10u, 20u, 800u);
+    assert(bw.busy && !bw.flat);
+    bw.update(false, 10u, 20u, 200u);
     assert(!bw.busy && !bw.flat);
 
-    // Multi-core busy (150%) asserts busy only; stays busy at 80%.
-    bw.update(false, 40u, 150u, 200u);
+    // Multi-core busy (210%) requires 2 consecutive polls; stays busy at 100%.
+    bw.update(false, 40u, 210u, 200u);
+    assert(!bw.busy && !bw.flat);
+    bw.update(false, 40u, 210u, 200u);
     assert(bw.busy && !bw.flat);
-    bw.update(false, 30u, 80u, 1000u);
+    bw.update(false, 30u, 100u, 2000u);
     assert(bw.busy && !bw.flat);
-    // Multi-core flat (230%) asserts both; holds at 130%.
-    bw.update(false, 50u, 230u, 200u);
+    // Multi-core flat (330%) requires 2 consecutive polls; holds at 180%.
+    bw.update(false, 60u, 330u, 200u);
+    assert(bw.busy && !bw.flat);
+    bw.update(false, 60u, 330u, 200u);
     assert(bw.busy && bw.flat);
-    bw.update(false, 40u, 130u, 1000u);
+    bw.update(false, 40u, 180u, 2000u);
     assert(bw.busy && bw.flat);
-    // Drops back after 400 ms below leave thresholds.
-    bw.update(false, 10u, 50u, 400u);
+    // Drops back after 1000 ms below leave thresholds.
+    bw.update(false, 10u, 50u, 999u);
+    assert(bw.busy && bw.flat);
+    bw.update(false, 10u, 50u, 1u);
     assert(!bw.busy && !bw.flat);
 
-    // Dark display drops immediately below dark thresholds (160% / 260%).
-    bw.update(false, 90u, 260u, 200u);
+    // Dark display drops immediately below dark thresholds (200% / 320%).
+    bw.update(false, 90u, 330u, 200u);
+    bw.update(false, 90u, 330u, 200u);
     assert(bw.busy && bw.flat);
-    bw.update(true, 90u, 150u, 10u);
+    bw.update(true, 90u, 190u, 10u);
     assert(!bw.busy && !bw.flat);
-    bw.update(true, 60u, 160u, 10u);
+    bw.update(true, 60u, 200u, 10u);
     assert(bw.busy && !bw.flat);
-    bw.update(true, 80u, 260u, 10u);
+    bw.update(true, 80u, 320u, 10u);
     assert(bw.busy && bw.flat);
-    bw.update(true, 50u, 159u, 10u);
+    bw.update(true, 50u, 199u, 10u);
     assert(!bw.busy && !bw.flat);
 
     std::puts("CPU bandwidth policy tests passed");
