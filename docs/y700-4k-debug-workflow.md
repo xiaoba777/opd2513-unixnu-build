@@ -24,6 +24,26 @@
 
 ---
 
+### R73：区分应用恢复和显示故障
+
+先查 `loginwindow` 的 `PersistentAppsSupport` 日志。此机曾在 `TALLogoutSavesState=0` 时仍读到 `previouslyRunningApps count:20`，并在两秒内启动多款应用。不要通过修改自动登录、锁屏保护或提高 GPU 频率来解决这个问题。
+
+可用 `python3 scripts/sample-iceland-display.py user@tablet --seconds 30` 对照**相同的滚动区域**，采集端不产生动画。在 1696×1200 桌面上以 1100×830 窗口滚动，测试窗口后临时加不透明背景 / 移除 / 再加背景，稳态确认翻页分别为 118.71 / 59.97 / 119.98 帧/秒。三轮均为 120 Hz、GPU 826 MHz；提交和完成速率跟随翻页。不能把扫描频率或应用回调当作实际显示帧率；本对照也不能证明多窗口合成本身已修复。
+
+仅在确认登录时恢复了不需要的测试窗口后，用平板桌面用户（非 root）从 Mac 执行：
+
+```sh
+ssh user@tablet '/bin/sh -s -- --preview' < scripts/trim-iceland-relaunch.sh
+# 确认 omit 清单、保存工作；仅需下次启动减少恢复时才执行：
+ssh user@tablet '/bin/sh -s -- --apply' < scripts/trim-iceland-relaunch.sh
+# 撤回：用上一步 backup= 输出的实际文件名替换示例。
+ssh user@tablet '/bin/sh -s -- --restore iceland-backup.XXXXXXXX' < scripts/trim-iceland-relaunch.sh
+```
+
+这是针对该系统版本的**一次性**清单调整，不会退出运行中的应用、删除文档或改动登录项。保留 UU、访达、终端及未知条目。写入前在同一用户容器中保留仅本人可读写的备份，恢复前也备份当前版本。系统随时可能重新生成清单，因此不要安装为登录钩子，不要在用户操作过程中运行。下次启动核对实际恢复数量，不只看脚本输出。
+
+R73 对照：同一镜像、测试程序、默认回调和无遮罩的大窗口，调整前 2 轮为 59.87、68.52 帧/秒，调整后 3 轮为 119.42、120.07、119.98 帧/秒（按驱动毫秒时间戳计算，短窗口可能略高于 120）。登录日志确认本次实际恢复 3 项；两次到 SSH 都约 64 秒，精简后的开机采样峰值仍为 82.6°C。应用也可能由其他机制启动；不要把此结果外推到同时重开大量窗口时的性能。
+
 ## 3. Windows 端环境准备
 
 1. 安装 **Google Platform Tools**（将 `adb` / `fastboot` 加入 `PATH`）。
