@@ -52,6 +52,14 @@ static inline void GpuSleepUs(uint32_t microseconds)
     if(microseconds%1000)IODelay(microseconds%1000);
 }
 static inline void GpuDelayUs(uint32_t microseconds) {IODelay(microseconds);}
+/* Whether the system is short of memory: at any level above kVMPressureNormal, 0, at which it asks programs, too, to give some back
+ * (osfmk/vm/vm_pageout.c, exported by Mach.exports; the SDK has no header for it). */
+extern "C" kern_return_t mach_vm_pressure_level_monitor(boolean_t wait_for_pressure,unsigned int *pressure_level);
+static inline bool GpuMemoryShort(void)
+{
+    unsigned int level=0;
+    return mach_vm_pressure_level_monitor(false,&level)==KERN_SUCCESS && level;
+}
 
 /* GpuMutex may be held across a sleep; GpuSpin is what an interrupt takes. init() allocates them: the driver's objects are static and the
  * kernel has no allocator when their constructors run. */
@@ -72,7 +80,10 @@ public:
     void unlock() {IOSimpleLockUnlockEnableInterrupt(lock_,interrupts_);}
 };
 #else
+#include <atomic>
+#include <functional>
 #include <mutex>
+#include <thread>
 struct GpuCall;
 uint64_t GpuNow(void);
 uint64_t GpuNsToAbs(uint64_t ns);
@@ -87,13 +98,25 @@ bool GpuCallEnterDelayed(GpuCall *call,uint64_t deadline);
 bool GpuCallCancel(GpuCall *call);
 void GpuSleepUs(uint32_t microseconds);
 void GpuDelayUs(uint32_t microseconds);
+bool GpuMemoryShort(void);
+/* A test's, called whenever a mutex was let go of. Set while no other thread runs. */
+inline std::function<void(const void *mutex)> HostUnlocked;
+/* As with XNU's (lck_mtx_lock_fastpath in osfmk/kern/lock_mtx.c), an owner that takes it again is behind those who wait for it. */
 class GpuMutex {
-    std::mutex m_;
+    std::mutex next_,m_;
+    std::atomic<std::thread::id> owner_{};
 public:
     bool init() {return true;}
-    void lock() {m_.lock();}
-    void unlock() {m_.unlock();}
-    bool tryLock() {return m_.try_lock();}
+    void lock() {const std::lock_guard<std::mutex> turn(next_);m_.lock();owner_.store(std::this_thread::get_id(),std::memory_order_relaxed);}
+    void unlock() {owner_.store(std::thread::id(),std::memory_order_relaxed);m_.unlock();if(HostUnlocked)HostUnlocked(this);}
+    bool tryLock() {
+        if(!next_.try_lock())return false;
+        const bool got=m_.try_lock();
+        if(got)owner_.store(std::this_thread::get_id(),std::memory_order_relaxed);
+        next_.unlock();
+        return got;
+    }
+    bool held() const {return owner_.load(std::memory_order_relaxed)==std::this_thread::get_id();}
 };
 using GpuSpin=GpuMutex;
 #endif

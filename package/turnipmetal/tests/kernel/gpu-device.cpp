@@ -2,6 +2,7 @@
 /* What a program may rely on (gpu_abi.h), against a modelled GPU: the one in the GpuMachine.h of the include path. */
 #include "GpuRig.h"
 #include <atomic>
+#include <chrono>
 #include <list>
 #include <thread>
 
@@ -104,6 +105,36 @@ static void budget()
     CHECK(!app.create(&more,{0,UINT64_C(2)<<20,GpuBoNew,0}));
 }
 
+/* Closing a purgeable buffer later must not hold up one closed after the first job. */
+static void idleOrder()
+{
+    Rig rig;
+    Client a(rig);
+    const auto q=a.queue();
+    const auto later=a.bo(),earlier=a.bo(),last=a.bo();
+    uint32_t before;
+    a.submit(q.handle,{{}});
+    CHECK(!rig.device.setBoState(a.c,{later.handle,GpuBoVolatile,0},&before));
+    CHECK(!rig.device.setBoState(a.c,{last.handle,GpuBoVolatile,0},&before));
+    CHECK(!rig.device.closeHandle(a.c,earlier.handle));
+    a.submit(q.handle,{{}});
+    CHECK(!rig.device.setBoState(a.c,{last.handle,GpuBoVolatile,0},&before));
+    CHECK(!rig.device.closeHandle(a.c,later.handle));
+    rig.settle();
+    CHECK(rig.reach(earlier.iova) && rig.reach(later.iova) && rig.reach(last.iova));
+    CHECK(rig.step());
+    rig.interrupt();
+    CHECK(!rig.reach(earlier.iova) && rig.reach(later.iova) && rig.reach(last.iova) && rig.device.wiredBytes()==2*Page);
+    /* Closing the connection moves the new head after its predecessor was freed. */
+    a.submit(q.handle,{{}});
+    a.quit();
+    CHECK(rig.step());
+    rig.interrupt();
+    CHECK(!rig.reach(later.iova) && rig.reach(last.iova) && rig.device.wiredBytes()==Page);
+    rig.run();
+    CHECK(!rig.device.wiredBytes() && rig.pages_done==1);
+}
+
 static void purgeable()
 {
     Rig rig;
@@ -127,6 +158,40 @@ static void purgeable()
     uint32_t before;
     const GpuBoCreated pages=(a.task.place(0x100000,Page),[&] {GpuBoCreated p{};CHECK(!a.create(&p,{0x100000,Page,GpuBoPages,0}));return p;}());
     CHECK(rig.device.setBoState(a.c,{pages.handle,GpuBoEmpty,0},&before)==kIOReturnBadArgument);
+}
+
+/* A queue may wait for an event for ever. What was made after its jobs were submitted goes once the jobs since then are done, whatever order
+ * they end in; what they might use stays. */
+static void youngerThanAWait()
+{
+    Rig rig;
+    Client a(rig);
+    const auto stuck=a.queue(),q=a.queue(),third=a.queue();
+    const auto never=a.event(),late=a.event();
+    const auto older=a.bo();
+    a.submit(stuck.handle,{{a.ib(1)},{},{{never.handle,1}}});
+    const auto unused=a.bo(),used=a.bo(),purged=a.bo();
+    a.submit(third.handle,{{a.ib(2)},{},{{late.handle,1}}});
+    a.submit(q.handle,{{a.ib(3)}});
+    const uint64_t held=rig.device.wiredBytes();
+    uint32_t before;
+    for(const auto &b:{older,used})CHECK(!rig.device.closeHandle(a.c,b.handle));
+    CHECK(!rig.device.setBoState(a.c,{purged.handle,GpuBoEmpty,0},&before));
+    const auto young=a.bo();
+    CHECK(!rig.device.closeHandle(a.c,young.handle));
+    rig.settle();
+    CHECK(!rig.reach(young.iova) && rig.device.wiredBytes()==held);   /* no job since */
+    rig.run();
+    CHECK(rig.ran==Tags{3} && rig.reach(used.iova) && rig.reach(purged.iova));   /* the newer job is done, the one before it is not */
+    CHECK(!rig.device.signal(a.c,{late.handle,1}));
+    rig.run();
+    CHECK((rig.ran==Tags{3,2}) && !rig.reach(used.iova) && !rig.reach(purged.iova) && rig.reach(older.iova) && rig.device.wiredBytes()==held-2*Page);
+    CHECK(!rig.device.closeHandle(a.c,unused.handle));
+    rig.settle();
+    CHECK(!rig.reach(unused.iova) && rig.reach(older.iova));
+    CHECK(!rig.device.signal(a.c,{never.handle,1}));
+    rig.run();
+    CHECK(rig.ran.back()==1 && !rig.reach(older.iova));
 }
 
 /* A program wants its pages back while the sweeper takes them away: they are paid for again. */
@@ -153,6 +218,28 @@ static void purgeRace()
     CHECK(!rig.device.wiredBytes());
 }
 
+/* A program lets go of a buffer whose pages are being taken away: at every moment at which the device's lock is free. */
+static void closedInTheSweep()
+{
+    bool all=false;
+    for(unsigned moment=1;!all;++moment) {
+        Rig rig;
+        Client a(rig);
+        const GpuBoCreated b=a.bo();
+        const void *lock=nullptr;
+        HostUnlocked=[&](const void *mutex) {lock=mutex;};
+        CHECK(rig.device.closeHandle(a.c,0));          /* takes no other */
+        unsigned left=moment;
+        HostUnlocked=[&](const void *mutex) {if(mutex==lock && left && !--left)CHECK(!rig.device.closeHandle(a.c,b.handle));};
+        uint32_t before;
+        CHECK(!rig.device.setBoState(a.c,{b.handle,GpuBoVolatile,0},&before));
+        rig.settle();
+        HostUnlocked=nullptr;
+        all=left;                                      /* the sweep was over before */
+        CHECK(!rig.device.wiredBytes() && rig.device.closeHandle(a.c,b.handle)==(all?kIOReturnSuccess:kIOReturnBadArgument));
+    }
+}
+
 static void surfaces()
 {
     Rig rig;
@@ -168,10 +255,10 @@ static void surfaces()
     rig.settle();
     CHECK(pages.wired==1 && ram.at(rig.reach(in_a.iova,true))==pages.bytes+Page+0x100);
     CHECK(!rig.reach(in_a.iova+4*Page));
-    for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(pages.wired==1);
     rig.run();
-    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(!pages.wired && !rig.reach(in_a.iova) && rig.device.wiredBytes()==Page);
     b.submit(b.queue().handle,{{b.ib(2)},{{in_b.handle,GpuSurfaceRead,0}}});
     rig.settle();
@@ -181,12 +268,15 @@ static void surfaces()
     s->memory->setPurgeable(kIOMemoryPurgeableEmpty,&before);
     rig.run();
     CHECK(pages.physical[1]);
-    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(!pages.physical[1]);
     CHECK(!rig.device.closeHandle(a.c,in_a.handle));
     rig.settle();
     CHECK(s->references==2);
     b.quit();
+    /* OPD R59: 2-tick closed-handle grace */
+    rig.ticks(2);
+    rig.settle();
     CHECK(s->references==0);
 }
 
@@ -210,17 +300,17 @@ static void surfacePages()
     CHECK(!rig.reach(s.iova+3*Page));
     /* A job that comes while the sweeper gives the pages back gets them again. */
     pages.unwired=[&] {a.submit(q.handle,{{a.ib(3)},uses});CHECK(!rig.onRing());};
-    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(!pages.unwired && pages.wired==1 && rig.onRing()==1);
     rig.run();
     CHECK((rig.ran==Tags{2,1,3}) && !a.slot(q.fault_slot));
-    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(!pages.wired);
     /* Pages that cannot be had fail the jobs that need them and nothing else. */
     Pages &others=*Rig::surface(8,Page,{&a.task})->memory->pages;
     const auto other=a.import(8);
     rig.settle();
-    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     pages.refused=true;
     a.submit(q.handle,{{a.ib(4)},{uses[0],{other.handle,GpuSurfaceRead,0}}});
     CHECK(!pages.wired && !others.wired);
@@ -232,11 +322,131 @@ static void surfacePages()
     rig.run();
     CHECK(rig.ran.back()==6 && a.slot(q.fault_slot)==3);
     /* The program goes before they came. */
-    for(int i=0;i<3;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     a.submit(q.handle,{{a.ib(7)},uses});
     a.quit();
     rig.run();
+    /* OPD R59: 2-tick closed-handle grace */
+    rig.ticks(2);
+    rig.settle();
     CHECK(rig.ran.back()==6 && !pages.wired && !Rig::surfaces()[7]->references);
+}
+
+/* A submission waits for one table that another thread fills or clears, not for all of a large surface. */
+static void besideALargeSurface()
+{
+    constexpr uint64_t Bytes=UINT64_C(200)<<20;
+    Rig rig;
+    Client a(rig,"a"),b(rig,"b");
+    Rig::surface(1,Bytes,{&a.task});
+    const auto s=a.import(1);
+    const auto q=a.queue(),theirs=b.queue();
+    const GpuIb ib=b.ib(1);
+    const auto use=[&] {a.submit(q.handle,{{},{{s.handle,GpuSurfaceRead,0}}});};
+    use();
+    rig.run();
+    const uint64_t *const first=rig.leaf(s.iova),*const last=rig.leaf(s.iova+Bytes-Page);
+    const auto valid=[](const uint64_t *leaf) {return __atomic_load_n(leaf,__ATOMIC_ACQUIRE)!=0;};
+    /* The other program submits once the first page has changed: whether the last one had not when that was done. */
+    const auto beside=[&](auto change) {
+        const bool before=valid(first);
+        bool during=false;
+        std::thread program([&] {
+            while(valid(first)==before)std::this_thread::yield();
+            b.submit(theirs.handle,{{ib}});
+            during=valid(last)==before;
+        });
+        change();
+        program.join();
+        rig.run();
+        return during;
+    };
+    bool unmapped=false,mapped=false;
+    for(int i=0;i<20 && !(unmapped && mapped);++i) {   /* a busy host may keep the other thread from running in time */
+        unmapped|=beside([&] {rig.squeeze();});
+        mapped|=beside([&] {use();rig.settle();});
+    }
+    CHECK(unmapped && mapped);
+}
+
+/* To wire a large surface again takes milliseconds: one that no job names keeps its pages until the memory is needed. */
+static void idleSurfaces()
+{
+    constexpr uint64_t Large=UINT64_C(1)<<20;
+    Rig rig(4*Large+16*Page);
+    Client a(rig,"a");
+    IOSurface *surfaces[3];
+    const Pages *pages[3];
+    GpuBoCreated bo[3];
+    for(unsigned i=0;i<3;++i) {
+        surfaces[i]=Rig::surface(i+1,Large,{&a.task});
+        pages[i]=surfaces[i]->memory->pages.get();
+        bo[i]=a.import(i+1);
+    }
+    const auto q=a.queue();
+    const GpuIb ib=a.ib(1);
+    const auto use=[&](std::initializer_list<unsigned> which) {
+        for(unsigned i:which) {a.submit(q.handle,{{ib},{{bo[i].handle,GpuSurfaceWrite,0}}});rig.run();}
+    };
+    const auto wired=[&](std::initializer_list<unsigned> which) {
+        unsigned want=0,has=0;
+        for(unsigned i:which)want|=1u<<i;
+        for(unsigned i=0;i<3;++i)has|=unsigned(pages[i]->wired)<<i;
+        return has==want && rig.device.wiredBytes()==which.size()*Large+Page;
+    };
+    use({1,2,0});
+    rig.ticks(100);
+    CHECK(wired({0,1,2}));
+    /* What was used last stays longest, and what was used since the last tick stays. */
+    surfaces[1]->memory->pages->unwired=[] {HostMemoryShort(false);};
+    HostMemoryShort(true);
+    rig.settle();
+    rig.ticks(1);
+    CHECK(wired({0,2}));
+    HostMemoryShort(true);
+    for(int i=0;i<4;++i) {use({0});rig.ticks(1);}
+    CHECK(wired({0}));
+    HostMemoryShort(false);
+    /* Memory for something else: no more goes than it takes, and nothing for what cannot be had. */
+    use({2,1,0});
+    GpuBoCreated more{},large{};
+    CHECK(!a.create(&more,{0,2*Large,GpuBoNew,0}));
+    CHECK(pages[0]->wired && pages[1]->wired && !pages[2]->wired);
+    CHECK(a.create(&large,{0,5*Large,GpuBoNew,0})==kIOReturnNoResources && pages[0]->wired && pages[1]->wired);
+    use({2});
+    CHECK(pages[0]->wired && !pages[1]->wired && pages[2]->wired && !a.slot(q.fault_slot));
+    CHECK(!rig.device.closeHandle(a.c,more.handle));
+    rig.settle();
+    /* Its owner can do without what is in it, and then not. */
+    use({1});
+    surfaces[1]->setPurgeable(IOSurface::Volatile);
+    surfaces[2]->setPurgeable(IOSurface::Empty);
+    surfaces[2]->setPurgeable(IOSurface::KeepCurrent);
+    surfaces[2]->setPurgeable(IOSurface::NonVolatile);
+    surfaces[0]->setPurgeable(IOSurface::Volatile);
+    surfaces[0]->setPurgeable(IOSurface::NonVolatile);
+    rig.ticks(3);
+    CHECK(wired({0,2}));
+    for(const auto &b:bo)CHECK(!rig.device.closeHandle(a.c,b.handle));
+    /* OPD R59: 2-tick closed-handle grace */
+    rig.ticks(2);
+    rig.settle();
+    CHECK(wired({}));
+}
+
+/* The render server's surfaces get their pages before those that programs asked for earlier. */
+static void renderServerFirst()
+{
+    Rig rig;
+    Client app(rig,"app"),server(rig,"server",true);
+    const Pages *pages[4];
+    for(unsigned i=0;i<4;++i)pages[i]=Rig::surface(i+1,Page,{&app.task,&server.task})->memory->pages.get();
+    Pages::wirings.clear();
+    for(uint32_t id:{1u,2u,3u})app.import(id);
+    server.import(4);
+    server.import(3);                                  /* the app's, on the screen */
+    rig.settle();
+    CHECK((Pages::wirings==std::vector<const Pages *>{pages[3],pages[2],pages[0],pages[1]}));
 }
 
 static void order()
@@ -328,7 +538,8 @@ static void promises()
     Rig::surface(2,Page,{&app.task,&server.task});
     const auto app1=app.import(1),app2=app.import(2),server1=server.import(1);
     const auto q=app.queue(),other=app.queue(),sq=server.queue();
-    const auto gate=app.event(),next=app.event();
+    IOSurfaceSharedEvent *next_se=Rig::sharedEvent(1,{&app.task,&server.task});
+    const auto gate=app.event(),next=app.importEvent(1);
     const std::vector<GpuSurfaceUse> writes={{app1.handle,GpuSurfaceWrite,0}};
     app.submit(q.handle,{{app.ib(1)},writes,{{gate.handle,1}}});
     server.submit(sq.handle,{{server.ib(2)},{{server1.handle,GpuSurfaceRead,0}}});
@@ -355,15 +566,13 @@ static void promises()
     rig.run();
     CHECK((rig.ran==Tags{2,3,1,7,4,6,8,5}));
     /* A program dies with such jobs, and another one waits for their events. */
-    GpuTimeline *port=rig.device.copyEvent(app.c,next.handle);
-    const auto theirs=server.event(0,port);
-    port->release();
+    const auto theirs=server.importEvent(1);
     app.submit(q.handle,{{app.ib(9)},writes,{{gate.handle,3}},{{next.handle,2}}});
     app.submit(q.handle,{{app.ib(10)},writes,{{gate.handle,4}},{{next.handle,3}}});
     server.submit(sq.handle,{{server.ib(11)},{},{{theirs.handle,3}}});
     app.quit();
     rig.run();
-    CHECK(rig.ran.size()==9 && rig.ran.back()==11 && server.slot(theirs.value_slot)==3);
+    CHECK(rig.ran.size()==9 && rig.ran.back()==11 && server.slot(theirs.value_slot)==3 && next_se->completedValue()==3);
 }
 
 static void zeros()
@@ -423,7 +632,7 @@ static void surfacePurge()
     for(const bool wired:{true,false})for(const auto ask:{IOSurface::KeepCurrent,IOSurface::NonVolatile}) {
         a.submit(q.handle,{{a.ib(1)},writes});
         rig.run();
-        for(int i=0;!wired && i<3;++i) {rig.device.tick();rig.settle();}
+        if(!wired)rig.squeeze();
         CHECK(s->setPurgeable(IOSurface::Volatile)==IOSurface::NonVolatile && s->setPurgeable(IOSurface::KeepCurrent)==IOSurface::Volatile);
         s->setPurgeable(IOSurface::Empty);
         CHECK(s->setPurgeable(ask)==IOSurface::Empty);
@@ -438,6 +647,9 @@ static void surfacePurge()
     }
     CHECK(rig.ran.back()==2 && !rig.device.closeHandle(a.c,again.handle));
     a.quit();
+    /* OPD R59: 2-tick closed-handle grace */
+    rig.ticks(2);
+    rig.settle();
     CHECK(!s->references && s->caches.empty() && !s->current);
 }
 
@@ -594,7 +806,7 @@ static void limits()
     for(GpuRange &range:taken)rig.space.release(&range);
     CHECK(!app.create(&b,{0,Page,GpuBoNew,GpuBoUnbacked}));
     rig.settle();
-    for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(!rig.device.wiredBytes());
     /* Surfaces count like buffers: what goes over the app's part fails its job, and the server's part stays the server's. */
     Client wide(rig,"wide");
@@ -604,8 +816,9 @@ static void limits()
     const auto one=wide.import(1),two=wide.import(2);
     const auto q=wide.queue();
     rig.settle();
-    CHECK(first.wired==1 && !second.wired);
+    CHECK(!first.wired && second.wired==1);            /* no job names the first */
     wide.submit(q.handle,{{wide.ib(1)},{{one.handle,GpuSurfaceRead,0}}});
+    rig.run();
     wide.submit(q.handle,{{wide.ib(2)},{{one.handle,GpuSurfaceRead,0},{two.handle,GpuSurfaceRead,0}}});
     rig.run();
     CHECK(rig.ran==Tags{1} && wide.slot(q.fault_slot)==2 && wide.slot(q.value_slot)==2);
@@ -614,7 +827,7 @@ static void limits()
     server.submit(sq.handle,{{server.ib(3)},{{mine.handle,GpuSurfaceRead,0}}});
     rig.run();
     CHECK((rig.ran==Tags{1,3}) && shown.wired==1);
-    for(int i=0;i<4;++i) {rig.device.tick();rig.settle();}
+    rig.squeeze();
     CHECK(rig.device.wiredBytes()==3*Page);
     /* Jobs that wait for ever: a program gets no more than so many. */
     const auto never=wide.event();
@@ -663,33 +876,220 @@ static void waiting()
     CHECK(status==kIOReturnAborted);
 }
 
+/* The second submission sees the first job's fence only after checking its wait. */
+static void polledFence()
+{
+    Rig rig;
+    Client a(rig),b(rig);
+    Rig::surface(1,Page,{&a.task,&b.task});
+    const auto in_a=a.import(1),in_b=b.import(1);
+    rig.settle();
+    const auto aq=a.queue(),bq=b.queue();
+    a.submit(aq.handle,{{a.ib(1)},{{in_a.handle,GpuSurfaceWrite,0}}});
+    CHECK(rig.step() && !a.slot(aq.value_slot));
+    b.submit(bq.handle,{{b.ib(2)},{{in_b.handle,GpuSurfaceRead,0}}});
+    CHECK(a.slot(aq.value_slot)==1 && !rig.onRing());
+    rig.device.tick();
+    rig.run();
+    CHECK((rig.ran==Tags{1,2}) && b.slot(bq.value_slot)==1);
+    /* And others hear of a shared event that such a job signals. */
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(1,{&a.task,&b.task});
+    const auto mine=a.importEvent(1);
+    a.submit(aq.handle,{{a.ib(3)},{},{},{{mine.handle,1}}});
+    CHECK(rig.step() && !a.slot(mine.value_slot) && !se->completedValue());
+    b.submit(bq.handle,{{b.ib(4)}});
+    CHECK(a.slot(mine.value_slot)==1);
+    rig.settle();
+    CHECK(se->completedValue()==1);
+    rig.run();
+    CHECK((rig.ran==Tags{1,2,3,4}));
+}
+
 static void sharedEvents()
 {
     Rig rig;
-    Client a(rig,"a"),b(rig,"b");
-    const auto mine=a.event(4);
-    GpuTimeline *port=rig.device.copyEvent(a.c,mine.handle);
-    CHECK(port && !rig.device.copyEvent(b.c,mine.handle+(UINT64_C(1)<<32)) && !rig.device.copyEvent(a.c,a.queue().handle));
-    const auto theirs=b.event(0,port);
-    port->release();
-    CHECK(b.slot(theirs.value_slot)==4);
+    Client a(rig,"a"),b(rig,"b"),c(rig,"c");
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(10,{&a.task,&b.task},4);
+    GpuEventCreated bad{};
+    CHECK(a.createEvent(10,1,&bad)==kIOReturnBadArgument);
+    CHECK(a.createEvent(99,0,&bad)==kIOReturnBadArgument);
+    CHECK(c.createEvent(10,0,&bad)==kIOReturnBadArgument);
+    const auto mine=a.importEvent(10);
+    const auto theirs=b.importEvent(10);
+    CHECK(a.slot(mine.value_slot)==4 && b.slot(theirs.value_slot)==4 && se->references==2);
     const auto q=b.queue();
     b.submit(q.handle,{{b.ib(1)},{},{{theirs.handle,5}}});
     CHECK(!rig.step());
     CHECK(!rig.device.signal(a.c,{mine.handle,5}));
+    CHECK(se->completedValue()==5);
     rig.run();
     CHECK(rig.ran==Tags{1} && b.slot(theirs.value_slot)==5);
     /* A program may open it as often as it likes; each handle ends for itself. */
     std::vector<GpuEventCreated> many;
-    port=rig.device.copyEvent(a.c,mine.handle);
-    for(int i=0;i<5000;++i)many.push_back(b.event(0,port));
-    port->release();
+    for(int i=0;i<5000;++i)many.push_back(b.importEvent(10));
+    CHECK(se->references==2);                          /* all handles share one GpuTimeline */
     for(const auto &e:many) {CHECK(b.slot(e.value_slot)==5);CHECK(!rig.device.closeHandle(b.c,e.handle));}
-    CHECK(b.slot(theirs.value_slot)==5 && b.wait({{theirs.handle,6}},now())==kIOReturnTimeout);
+    CHECK(b.slot(theirs.value_slot)==5 && b.wait({{q.handle,1},{theirs.handle,5}},now())==kIOReturnBadArgument);   /* IOSurface does that */
     a.quit();                                          /* the event lives on in b */
+    CHECK(se->references==2);
+    /* The job is done at the interrupt; its thread tells IOSurface. */
     b.submit(q.handle,{{b.ib(2)},{},{},{{theirs.handle,6}}});
+    CHECK(rig.step());
+    rig.device.completed();
+    CHECK(b.slot(q.value_slot)==2 && b.slot(theirs.value_slot)==6 && se->completedValue()==5);
+    rig.device.retired();
+    CHECK(se->completedValue()==6);
+    /* Once another process signalled, whoever looks next sees it, and IOSurface's thread has nothing left to do. */
+    b.submit(q.handle,{{b.ib(3)},{},{{theirs.handle,8}}});
+    CHECK(!rig.step());
+    se->signal(8);
+    b.submit(b.queue().handle,{{b.ib(4)},{},{{theirs.handle,8}}});
     rig.run();
-    CHECK(b.slot(theirs.value_slot)==6);
+    CHECK(rig.ran.size()==4 && b.slot(theirs.value_slot)==8);
+    /* With its last handle goes the reference. */
+    CHECK(!rig.device.closeHandle(b.c,theirs.handle));
+    CHECK(se->references==1);
+}
+
+static void sharedEventWaits()
+{
+    Rig rig;
+    Client a(rig,"a");
+    const auto q1=a.queue(),q2=a.queue();
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(1,{&a.task}),*other=Rig::sharedEvent(2,{&a.task});
+    const auto e=a.importEvent(1),o=a.importEvent(2);
+    /* IOSurface tells of the lowest value, and then of the next. */
+    a.submit(q1.handle,{{a.ib(10)},{},{{e.handle,10}}});
+    a.submit(q2.handle,{{a.ib(5)},{},{{e.handle,5}}});
+    CHECK(!rig.step());
+    se->signal(5);
+    rig.run();
+    CHECK(rig.ran==Tags{5} && a.slot(e.value_slot)==5);
+    se->signal(10);
+    rig.run();
+    CHECK((rig.ran==Tags{5,10}) && a.slot(e.value_slot)==10);
+    /* It is asked once for both of these, and again when the first has come. */
+    const unsigned before=se->notify_calls;
+    a.submit(q1.handle,{{a.ib(15)},{},{{e.handle,15}}});
+    a.submit(q2.handle,{{a.ib(20)},{},{{e.handle,20}}});
+    CHECK(se->notify_calls==before+1);
+    se->signal(15);
+    rig.run();
+    CHECK((rig.ran==Tags{5,10,15}) && se->notify_calls==before+2);
+    se->signal(20);
+    rig.run();
+    CHECK((rig.ran==Tags{5,10,15,20}));
+    /* A job of this connection brings it past a value IOSurface was asked for, so the jobs behind that need to be told of theirs. */
+    a.submit(q1.handle,{{a.ib(21)},{},{{e.handle,22}}});
+    a.submit(q1.handle,{{a.ib(22)},{},{{e.handle,30}}});
+    a.submit(q2.handle,{{a.ib(23)},{},{},{{e.handle,25}}});
+    rig.run();
+    CHECK(rig.ran.size()==6 && rig.ran.back()==21 && se->completedValue()==25);
+    se->signal(30);
+    rig.run();
+    CHECK(rig.ran.back()==22);
+    /* One after the other. */
+    a.submit(q1.handle,{{a.ib(30)},{},{{e.handle,35},{o.handle,3}}});
+    se->signal(35);
+    rig.run();
+    CHECK(rig.ran.back()==22 && other->pendingCount()==1);
+    other->signal(3);
+    rig.run();
+    CHECK(rig.ran.back()==30);
+    /* What was signalled already holds nobody, and the caller does not wait for the GPU to wake. */
+    other->signal(4);
+    rig.asleep=true;
+    a.submit(q1.handle,{{a.ib(31)},{},{{o.handle,4}}});
+    CHECK(rig.asleep && !rig.onRing() && !other->pendingCount());
+    rig.run();
+    CHECK(!rig.asleep && rig.ran.back()==31);
+    /* One call can leave any number of events to ask for. */
+    const auto gate=a.event();
+    std::vector<IOSurfaceSharedEvent *> many;
+    for(uint32_t i=0;i<100;++i) {
+        many.push_back(Rig::sharedEvent(100+i,{&a.task}));
+        a.submit(a.queue().handle,{{a.ib(100+i)},{},{{gate.handle,1},{a.importEvent(100+i).handle,1}}});
+    }
+    CHECK(!many[99]->pendingCount() && !rig.device.signal(a.c,{gate.handle,1}));
+    CHECK(!rig.step());
+    for(IOSurfaceSharedEvent *one:many) {CHECK(one->pendingCount()==1);one->signal(1);}
+    const size_t ran=rig.ran.size();
+    rig.run();
+    CHECK(rig.ran.size()==ran+100);
+}
+
+/* IOSurface has no memory to tell with: the job fails at once and still signals, rather than wait for good. */
+static void sharedEventRefused()
+{
+    Rig rig;
+    Client a(rig,"a");
+    const auto q=a.queue();
+    Rig::sharedEvent(1,{&a.task});
+    const auto e=a.importEvent(1),done=a.event();
+    IOSurfaceSharedEventListener::singleton().fail_notify=true;
+    a.submit(q.handle,{{a.ib(1)},{},{{e.handle,2}},{{done.handle,1}}});
+    a.submit(q.handle,{{a.ib(2)}});
+    rig.run();
+    CHECK(rig.ran==Tags{2} && a.slot(q.fault_slot)==1 && a.slot(q.value_slot)==2 && a.slot(done.value_slot)==1 && !a.slot(e.value_slot));
+    IOSurfaceSharedEventListener::singleton().fail_notify=false;
+    a.submit(q.handle,{{a.ib(3)},{},{{e.handle,2}}});
+    CHECK(!rig.step());
+    CHECK(!rig.device.signal(a.c,{e.handle,2}));
+    rig.run();
+    CHECK(rig.ran.back()==3);
+}
+
+/* Every thread of a race: programs that submit, IOSurface's, and other processes that signal. Nobody is forgotten. */
+static void sharedEventRace()
+{
+    Rig rig;
+    Client a(rig,"a"),b(rig,"b");
+    enum : uint64_t {Rounds=300};
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(1,{&a.task,&b.task});
+    const auto in_a=a.importEvent(1),in_b=b.importEvent(1);
+    const auto aq=a.queue(),bq=b.queue();
+    const GpuIb ia=a.ib(1),ib=b.ib(2);
+    std::thread waits([&] {for(uint64_t i=1;i<=Rounds;++i)a.submit(aq.handle,{{ia},{},{{in_a.handle,3*i}}});});
+    std::thread signals([&] {for(uint64_t i=1;i<=Rounds;++i)b.submit(bq.handle,{{ib},{},{{in_b.handle,3*i-2}},{{in_b.handle,3*i-1}}});});
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+    const auto late=[&] {return std::chrono::steady_clock::now()>end;};
+    std::thread outside([&] {
+        for(uint64_t i=1;i<=Rounds;++i) {
+            se->signal(3*i-2);
+            while(se->completedValue()<3*i-1 && !late())std::this_thread::yield();
+            se->signal(3*i);
+        }
+    });
+    while((a.slot(aq.value_slot)<Rounds || b.slot(bq.value_slot)<Rounds) && !late()) {
+        if(rig.step())rig.interrupt();else rig.settle();
+    }
+    waits.join();signals.join();outside.join();
+    CHECK(rig.ran.size()==2*Rounds);
+}
+
+static void sharedEventAbandoned()
+{
+    Rig rig;
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(77,{});
+    {
+        Client a(rig,"a");
+        se->visible.insert(&a.task);
+        const auto e=a.importEvent(77);
+        const auto q=a.queue();
+        a.submit(q.handle,{{a.ib(1)},{},{{e.handle,100}}});
+        CHECK(se->pendingCount()==1 && se->references==3);   /* the test's, the timeline's and IOSurface's own */
+        a.quit();
+        rig.run();
+    }
+    /* The timeline is gone, and what IOSurface still has to tell of finds nobody. */
+    CHECK(se->references==2 && rig.accelerator.refs==2);
+    se->signal(100);
+    rig.settle();
+    CHECK(se->references==1 && rig.accelerator.refs==1);
+    Client b(rig,"b");
+    se->visible.insert(&b.task);
+    const auto e2=b.importEvent(77);
+    CHECK(b.slot(e2.value_slot)==100);
 }
 
 static void dying()
@@ -697,11 +1097,10 @@ static void dying()
     Rig rig;
     Client a(rig,"a"),b(rig,"b");
     Rig::surface(1,Page,{&a.task,&b.task});
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(2,{&a.task,&b.task});
     const auto in_a=a.import(1),in_b=b.import(1);
-    const auto never=a.event(),shared=a.event();
-    GpuTimeline *port=rig.device.copyEvent(a.c,shared.handle);
-    const auto theirs=b.event(0,port);
-    port->release();
+    const auto never=a.event(),shared=a.importEvent(2);
+    const auto theirs=b.importEvent(2);
     const auto q=a.queue();
     a.submit(q.handle,{{a.ib(1)}});
     a.submit(q.handle,{{a.ib(2)},{{in_a.handle,GpuSurfaceWrite,0}},{{never.handle,1}},{{shared.handle,8}}});
@@ -709,7 +1108,7 @@ static void dying()
     /* a goes, and with it whoever would have signalled: nobody is left waiting for it. */
     a.quit();
     rig.run();
-    CHECK((rig.ran==Tags{1,3}) && b.slot(theirs.value_slot)==8 && rig.faults.empty());
+    CHECK((rig.ran==Tags{1,3}) && b.slot(theirs.value_slot)==8 && se->completedValue()==8 && rig.faults.empty());
 }
 
 /* A writer hangs. Its reader is on the same connection, but in a different queue. */
@@ -809,7 +1208,8 @@ static void recovery()
     Rig::surface(1,Page,{&bad.task,&good.task});
     const auto in_bad=bad.import(1),in_good=good.import(1);
     const auto bq=bad.queue(),gq=good.queue();
-    const auto flag=bad.event();
+    IOSurfaceSharedEvent *flag_se=Rig::sharedEvent(3,{&bad.task});
+    const auto flag=bad.importEvent(3);
     good.submit(gq.handle,{{good.ib(1)}});
     bad.submit(bq.handle,{{bad.ib(2)},{{in_bad.handle,GpuSurfaceWrite,0}},{},{{flag.handle,1}}});
     good.submit(gq.handle,{{good.ib(3)},{{in_good.handle,GpuSurfaceRead,0}}});
@@ -822,7 +1222,7 @@ static void recovery()
     CHECK(rig.ran==Tags{1} && rig.onRing()>1);
     rig.recover(true);
     /* The guilty job says so before it counts as done, and signals. */
-    CHECK(bad.slot(bq.fault_slot)==1 && bad.slot(bq.value_slot)==1 && bad.slot(flag.value_slot)==1);
+    CHECK(bad.slot(bq.fault_slot)==1 && bad.slot(bq.value_slot)==1 && bad.slot(flag.value_slot)==1 && flag_se->completedValue()==1);
     rig.run();
     /* The rest of its queue goes the same way. The other queue still waits. */
     CHECK((rig.ran==Tags{1,3,5}));
@@ -841,7 +1241,7 @@ static void recovery()
         rig.run();
     }
     /* Revocation releases even the other queue's held job, and bars every queue. */
-    CHECK(bad.slot(bad_other.value_slot)==1 && bad.slot(bad_other.fault_slot)==1 && bad.slot(flag.value_slot)==2);
+    CHECK(bad.slot(bad_other.value_slot)==1 && bad.slot(bad_other.fault_slot)==1 && bad.slot(flag.value_slot)==2 && flag_se->completedValue()==2);
     CHECK(bad.submit(bq.handle,{{bad.ib(7)}},&refused)==kIOReturnNotPermitted);
     CHECK(bad.submit(bad_other.handle,{{bad.ib(7)}},&refused)==kIOReturnNotPermitted);
     good.submit(gq.handle,{{}});
@@ -894,23 +1294,22 @@ static void endless()
     Rig rig;
     Client a(rig,"a"),b(rig,"b"),server(rig,"server",true);
     const auto aq=a.queue(),bq=b.queue(),sq=server.queue();
-    const auto ticks=[&](unsigned n) {while(n--) {rig.device.tick();rig.settle();}};
     rig.lasts[1]=20000000;
     a.submit(aq.handle,{{a.ib(1)}});
     CHECK(!rig.step());
-    ticks(1);
+    rig.ticks(1);
     CHECK(rig.onRing()==1);
-    ticks(1);
+    rig.ticks(1);
     CHECK(rig.onRing(GpuRings::Desktop)==1);
     rig.work();
     CHECK(rig.ran==Tags{1} && !rig.ring_failures);
-    ticks(3);
+    rig.ticks(3);
     CHECK(!rig.onRing());
 
     rig.hang_at=2;
     a.submit(aq.handle,{{a.ib(2)}});
     rig.run();
-    ticks(2);
+    rig.ticks(2);
     CHECK(!rig.step());
     rig.recover(true);
     CHECK(a.slot(aq.fault_slot)==2 && !rig.onRing());
@@ -919,7 +1318,7 @@ static void endless()
     rig.hang_at=3;
     server.submit(sq.handle,{{server.ib(3)}});
     rig.run();
-    ticks(2);
+    rig.ticks(2);
     CHECK(!rig.step());
     rig.recover(true);
     CHECK(server.slot(sq.fault_slot)==1);
@@ -935,11 +1334,11 @@ static void endless()
     rig.work(20000000);
     CHECK(rig.onRing()==2);
     b.quit();
-    ticks(3);
+    rig.ticks(3);
     CHECK(!rig.ring_failures && rig.onRing()==2);
     rig.work(400000000);
     CHECK(rig.ran==Tags{5} && rig.onRing()==1);
-    ticks(2);
+    rig.ticks(2);
     CHECK(rig.ring_failures==1);
     a.submit(aq.handle,{{a.ib(6)}});
     CHECK(rig.onRing()==1);
@@ -1085,8 +1484,10 @@ static void clocks()
 int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
-    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+    memory();closing();imports();budget();idleOrder();youngerThanAWait();purgeable();purgeRace();closedInTheSweep();surfaces();surfacePages();
+    besideALargeSurface();idleSurfaces();renderServerFirst();
+    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();
+    waiting();polledFence();sharedEvents();sharedEventWaits();sharedEventRefused();sharedEventRace();sharedEventAbandoned();dying();
     recoveryOfQueues();skippedWriter();recoveryLimits();recovery();recoveryOfBoth();endless();lostWriters();asleep();recovering();refusals();clocks();
     HostShutdown();
     if(!failures)std::puts("gpu device: ok");

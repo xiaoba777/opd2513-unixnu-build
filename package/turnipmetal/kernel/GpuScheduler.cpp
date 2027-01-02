@@ -56,9 +56,9 @@ IOReturn GpuScheduler::emit(GpuJob *job,unsigned on)
     return kIOReturnSuccess;
 }
 
-IOReturn GpuScheduler::place(bool *placed)
+IOReturn GpuScheduler::place(bool *placed,bool *ended)
 {
-    *placed=false;
+    *placed=*ended=false;
     if(halted_)return kIOReturnSuccess;
     IOReturn status=kIOReturnSuccess;
     for(;;) {                                          /* a job placed can be what an earlier one waits for */
@@ -87,7 +87,7 @@ IOReturn GpuScheduler::place(bool *placed)
         if(!next)pending_.last=best;
         *placed=true;
     }
-    complete();                                        /* a short one may have passed before it was on the list */
+    *ended=complete();                                 /* a short one may have passed before it was on the list */
     return status==kIOReturnBusy?kIOReturnSuccess:status;   /* a full ring: its next completion places more */
 }
 

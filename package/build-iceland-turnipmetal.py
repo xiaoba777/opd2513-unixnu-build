@@ -68,8 +68,8 @@ def main():
     require(display_header.is_file(), f'missing {display_header}')
     require((opd_dir / 'TurnipMetalDisplayProvider.cpp').is_file(),
             f'missing {opd_dir}/TurnipMetalDisplayProvider.cpp')
-    require(bool(re.search(r'\bGpuAbiVersion\s*=\s*2\b', gpu_abi.read_text())),
-            'gpu_abi.h is not GpuAbiVersion 2')
+    require(bool(re.search(r'\bGpuAbiVersion\s*=\s*3\b', gpu_abi.read_text())),
+            'gpu_abi.h is not GpuAbiVersion 3')
     require((package / 'UPSTREAM').is_file(), 'missing package/turnipmetal/UPSTREAM')
 
     defconfig = device / 'configs/iceland_macos_defconfig'
@@ -281,7 +281,7 @@ def main():
         'iceland_vm16k_in_compile_record': False,
         'defconfig_has_iceland_vm16k': defconfig_vm16k,
         'kernel_page_size': '4 KiB (ICELAND_VM16K absent; PAGE_SIZE is a runtime variable)',
-        'gpu_abi_version': 2,
+        'gpu_abi_version': 3,
         'gpu_abi_sha256': sha(gpu_abi),
         'upstream_manifest': str(package / 'UPSTREAM'),
         'upstream_manifest_sha256': sha(package / 'UPSTREAM'),

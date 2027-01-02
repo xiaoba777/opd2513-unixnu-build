@@ -73,7 +73,7 @@ print('Keyboard TCC, virtual HID, signature page and trust cache checks passed')
 # metadata, NativeMetal entries must be stripped, and the NGPUADD2 codec must
 # round-trip without changing entry order, modes or bodies.
 abi, chip = runtime['turnipmetal_contract'](Path('.'))
-assert (abi, chip) == (2, 0x44050a31), (abi, chip)
+assert (abi, chip) == (3, 0x44050a31), (abi, chip)
 for name in (
     'GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist',
     'Library/LaunchAgents/org.unixnu.ShaderCache.register.plist',

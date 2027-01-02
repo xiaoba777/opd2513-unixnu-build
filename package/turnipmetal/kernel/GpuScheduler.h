@@ -12,6 +12,7 @@ struct GpuJob {
     GpuConnection *owner=nullptr;
     GpuJob *earlier=nullptr,*later=nullptr;            /* its connection's unfinished jobs */
     uint64_t serial=0;                                 /* its place among its connection's jobs */
+    GpuBuffer *idle=nullptr;                           /* what its connection let go of and the GPU may use until this job is done */
     GpuTimeline *queue=nullptr;
     uint64_t value=0;                                  /* the queue's value once it is done */
     uint32_t context=0,seq=0;                          /* the GPU state it runs in; the ring's number for it */
@@ -51,8 +52,9 @@ public:
     bool init(GpuRings *);
     void add(GpuJob *job) {(job->ranges?binds_:pending_).add(job);}
     bool pending() const {return __atomic_load_n(&pending_.first,__ATOMIC_RELAXED) || __atomic_load_n(&binds_.first,__ATOMIC_RELAXED);}
-    /* Puts every job that can run on its ring; placed: whether there was one. The GPU is held awake. */
-    IOReturn place(bool *placed);
+    /* Puts every job that can run on its ring; placed: whether there was one; ended: whether one that the rings had is done. The GPU is held
+     * awake. */
+    IOReturn place(bool *placed,bool *ended);
     /* Jobs with ranges are done by the caller, once everything before them is: whether there is one, its taking, and its end. */
     bool bindable() const {return const_cast<GpuScheduler *>(this)->nextBind()!=nullptr;}
     GpuJob *takeBind();

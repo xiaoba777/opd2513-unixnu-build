@@ -24,8 +24,8 @@ uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv")
 
 namespace {
 GpuDevice *gDevice;
-IOService *gSurfaceRoot;
 uint32_t gGpuStartClaim;
+IOService *gSurfaceRoot;
 
 bool callerIsRenderServer()
 {
@@ -75,23 +75,6 @@ IOReturn GpuSurfacePort(task_t task,OSObject *surface,uint32_t *name)
     OSObject *root=surfaceRoot();
     return root?surfacePort(root,task,surface,name):kIOReturnNotReady;
 }
-
-/* An event on its way to another task: what the send right names. */
-class GpuEventPort final : public OSObject {
-    OSDeclareFinalStructors(GpuEventPort)
-public:
-    GpuTimeline *timeline=nullptr;                     /* counted */
-    /* Takes the caller's reference. */
-    static GpuEventPort *with(GpuTimeline *event)
-    {
-        auto *port=new GpuEventPort;
-        if(!port || !port->init()) {event->release();OSSafeReleaseNULL(port);return nullptr;}
-        port->timeline=event;
-        return port;
-    }
-    void free() APPLE_KEXT_OVERRIDE {if(timeline)timeline->release();OSObject::free();}
-};
-OSDefineMetaClassAndFinalStructors(GpuEventPort,OSObject)
 
 /* The sandbox profiles of the system's programs let them open a class of this name. */
 class AGXDeviceUserClient final : public IOUserClient {
@@ -151,7 +134,7 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
     enum : uint16_t {Arrays=UINT16_MAX};               /* a header and its arrays, which the device measures */
     static const struct {uint16_t in,out;} sizes[GpuMethodCount]={
         {0,sizeof(GpuInfo)},{sizeof(GpuBoCreate),sizeof(GpuBoCreated)},{sizeof(GpuBoState),sizeof(GpuBoState)},{0,sizeof(GpuQueueCreated)},
-        {sizeof(GpuEventCreate),sizeof(GpuEventCreated)},{sizeof(GpuHandle),sizeof(GpuPort)},{sizeof(GpuPoint),0},
+        {sizeof(GpuEventCreate),sizeof(GpuEventCreated)},{sizeof(GpuPoint),0},
         {Arrays,sizeof(GpuSubmitted)},{Arrays,0},{sizeof(GpuHandle),0},{sizeof(GpuWindow),sizeof(GpuWindow)},
         {sizeof(GpuWindowImage),sizeof(GpuWindowImage)},{Arrays,sizeof(GpuSubmitted)}};
     if(method>=GpuMethodCount)return kIOReturnUnsupported;
@@ -188,25 +171,9 @@ IOReturn AGXDeviceUserClient::call(uint32_t method,const void *in,uint32_t in_by
         GpuEventCreate create;
         GpuEventCreated created;
         request(&create);
-        if(create.zero || (create.port && create.initial))return kIOReturnBadArgument;
-        OSObject *named=nullptr;
-        if(create.port && copyObjectForPortNameInTask(task_,create.port,&named)!=kIOReturnSuccess)return kIOReturnBadArgument;
-        auto *port=OSDynamicCast(GpuEventPort,named);
-        status=create.port && !port?kIOReturnBadArgument:gDevice->createEvent(connection_,port?port->timeline:nullptr,create.initial,&created);
-        OSSafeReleaseNULL(named);
+        if(create.zero)return kIOReturnBadArgument;
+        status=gDevice->createEvent(connection_,task_,create.port,create.initial,&created);
         return status?status:reply(created);
-    }
-    case GpuMethodEventExport: {
-        GpuHandle event;
-        request(&event);
-        GpuTimeline *timeline=gDevice->copyEvent(connection_,event.handle);
-        if(!timeline)return kIOReturnBadArgument;
-        auto *port=GpuEventPort::with(timeline);
-        if(!port)return kIOReturnNoMemory;
-        GpuPort name{};
-        status=copyPortNameForObjectInTask(task_,port,&name.name);
-        port->release();
-        return status?status:reply(name);
     }
     case GpuMethodEventSignal: {
         GpuPoint point;
@@ -261,10 +228,7 @@ IOReturn GpuNewUserClient(IOService *provider,task_t task,void *security,uint32_
     return kIOReturnSuccess;
 }
 
-/* One owner starts the GPU for a boot.  The static 4K route intends the OPD
-   runtime AGXAccelerator to be that owner; a second path that reaches GpuStart
-   fails with kIOReturnBusy instead of replacing gDevice and starting the
-   device twice.  A failed start releases the claim so the owner may retry. */
+/* Enforce a single owner of the static 4K GPU. */
 IOReturn GpuStart(GpuDevice *device,IOService *service,GpuDeviceConfig config)
 {
     if(__atomic_load_n(&gDevice,__ATOMIC_ACQUIRE))return kIOReturnBusy;
@@ -272,11 +236,10 @@ IOReturn GpuStart(GpuDevice *device,IOService *service,GpuDeviceConfig config)
     if(!__atomic_compare_exchange_n(&gGpuStartClaim,&expected,1u,false,
                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
         return kIOReturnBusy;
-    if(!GpuWindowsStart()) {
+    if(!GpuWindowsStart() || !GpuSurfaceCachesStart(device,service,&config.services)) {
         __atomic_store_n(&gGpuStartClaim,0u,__ATOMIC_RELEASE);
         return kIOReturnNoMemory;
     }
-    GpuSurfaceCachesStart(device,service,&config.services);
     config.services.surface=findSurface;
     config.services.map=mapIn;config.services.unmap=unmap;config.services.page_done=pageDone;
     const IOReturn status=device->start(config);

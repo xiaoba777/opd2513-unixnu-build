@@ -125,17 +125,6 @@ static ArmSmmu4KStatus need_walk(const Space *s,const volatile uint64_t *table,u
     }
     return ArmSmmu4KSuccess;
 }
-ArmSmmu4KStatus ArmSmmu4KPagedNeed(const Space *s,uint64_t iova,uint64_t bytes,size_t *pages)
-{
-    if(!pages)return ArmSmmu4KArgument;
-    *pages=0;
-    if(!s || !s->prepared || s->poisoned)return ArmSmmu4KArgument;
-    ArmSmmu4KStatus status=check_range(s,iova,bytes);if(status)return status;
-    size_t need=0;uint64_t reads=0;
-    status=need_walk(s,s->root,s->start_level,iova,iova+bytes,&need,&reads);
-    if(!status)*pages=need;
-    return status;
-}
 /* The reservation: first in, first out, linked through each page's first word (the pages are off the tree). */
 static void reservation_push_back(Space *s,Reservation *r,uint64_t physical,volatile uint64_t *cpu)
 {

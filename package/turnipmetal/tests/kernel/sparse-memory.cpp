@@ -201,6 +201,25 @@ static void lifetimes()
     CHECK(rig.device.wiredBytes()==wired && ram.resident()<=resident+64);
 }
 
+/* A job from before the memory was made reaches it at the sparse buffer's addresses, and keeps it. */
+static void olderJobs()
+{
+    Rig rig;
+    Program a(rig);
+    const auto other=a.queue();
+    const auto go=a.event();
+    a.submit(other.handle,{{a.ib(1)},{},{{go.handle,1}}});
+    const GpuBoCreated memory=a.bo();
+    a.bind(a.q.handle,{a.sparse.handle,memory.handle,{{0,0,1}}});
+    a.bind(a.q.handle,{a.sparse.handle,0,{{0,0,1}}});
+    a.close(memory);
+    rig.settle();
+    CHECK(rig.reach(memory.iova));
+    CHECK(!rig.device.signal(a.c,{go.handle,1}));
+    rig.run();
+    CHECK(!rig.reach(memory.iova));
+}
+
 static void refusals()
 {
     Rig rig;
@@ -329,10 +348,28 @@ static void anything()
     CHECK(rig.device.wiredBytes()==memories.size()*MemoryPages*Page+GpuBuffer::sparseBytes(SparsePages*uint64_t(Page)) && rig.faults.empty());
 }
 
+/* Consecutive sparse bind jobs on one queue that wait for and signal IOSurfaceSharedEvents. */
+static void sharedBind()
+{
+    Rig rig;
+    Program a(rig);
+    const GpuBoCreated m1=a.bo(Page),m2=a.bo(Page);
+    *a.cpu(m1,0)=11;*a.cpu(m2,0)=22;
+    IOSurfaceSharedEvent *se=Rig::sharedEvent(1,{&a.task});
+    const GpuEventCreated ev=a.importEvent(1);
+    a.bind(a.q.handle,{a.sparse.handle,m1.handle,{{0,0,1}},{{ev.handle,1}},{{ev.handle,2}}});
+    a.bind(a.q.handle,{a.sparse.handle,m2.handle,{{1,0,1}},{},{{ev.handle,3}}});
+    rig.settle();
+    CHECK(!rig.load(a.at(0)) && !rig.load(a.at(1)));
+    se->signal(1);
+    rig.settle();
+    CHECK(rig.load(a.at(0))==11 && rig.load(a.at(1))==22 && se->completedValue()==3 && a.done()==2);
+}
+
 int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    nothing();binding();order();meanwhile();lifetimes();refusals();hung();scarce();anything();
+    nothing();binding();order();meanwhile();lifetimes();olderJobs();refusals();hung();scarce();anything();sharedBind();
     HostShutdown();
     if(!failures)std::puts("sparse memory: ok");
     return failures!=0;

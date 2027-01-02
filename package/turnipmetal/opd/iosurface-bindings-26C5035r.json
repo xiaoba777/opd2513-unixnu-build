@@ -10,8 +10,12 @@
     "__ZN20IOSurfaceDeviceCache10setCurrentEv": "0xfffffe000aeee298",
     "__ZN20IOSurfaceDeviceCache14setControlFuncEPvPFvS0_PS_jyyE": "0xfffffe000aeee280",
     "__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb": "0xfffffe000aeee2cc",
+    "__ZN20IOSurfaceSharedEvent14notifyListenerEP28IOSurfaceSharedEventListeneryyP8OSObjectPFvS3_PS_yyE": "0xfffffe000aed7d2c",
+    "__ZN20IOSurfaceSharedEvent14retainFromTaskEP4taskj": "0xfffffe000aed74a8",
     "__ZN20IOSurfaceSharedEvent15signalCompletedEy": "0xfffffe000aed67c8",
+    "__ZN28IOSurfaceSharedEventListener8listenerE22thread_call_priority_t": "0xfffffe000aed5354",
     "__ZN9IOSurface25deviceCacheForAcceleratorEPvjj": "0xfffffe000aedff28",
+    "__ZNK20IOSurfaceSharedEvent17getCompletedValueEv": "0xfffffe000aed7584",
     "__ZNK9IOSurface12getAllocSizeEv": "0xfffffe000aedf3d8",
     "__ZNK9IOSurface14getAllocOffsetEv": "0xfffffe000aee27bc",
     "__ZNK9IOSurface19getMemoryDescriptorEv": "0xfffffe000aee2648"

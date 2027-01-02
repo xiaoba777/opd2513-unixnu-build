@@ -111,9 +111,7 @@ typedef struct {
 uint64_t ArmSmmu4KPagedLeaf(const ArmSmmu4KPagedAttrs *,uint64_t physical);
 /* An empty space: one zeroed, published root page. The space must be zero-initialized. Capacity when the allocator refuses. */
 ArmSmmu4KStatus ArmSmmu4KPagedInit(ArmSmmu4KPagedSpace *,const ArmSmmu4KPagedConfig *,const ArmSmmu4KPagedPages *);
-/* Read-only: the table pages a map of [iova, iova + bytes) needs now; Overlap when a leaf there is valid. */
-ArmSmmu4KStatus ArmSmmu4KPagedNeed(const ArmSmmu4KPagedSpace *,uint64_t iova,uint64_t bytes,size_t *pages);
-/* The table pages such a map can need at most whatever is mapped (its whole subtree missing). */
+/* The table pages a map of [iova, iova + bytes) can need at most whatever is mapped (its whole subtree missing). */
 size_t ArmSmmu4KPagedWorstCase(const ArmSmmu4KPagedSpace *,uint64_t iova,uint64_t bytes);
 /* pages more table pages into the reservation; on an allocator failure every page this call took goes back (Capacity). */
 ArmSmmu4KStatus ArmSmmu4KPagedReserve(ArmSmmu4KPagedSpace *,size_t pages,ArmSmmu4KPagedReservation *);

@@ -126,20 +126,28 @@ static void concurrentPollAndRelease()
     std::vector<std::thread> threads;
     for (unsigned i = 0; i < pollers; ++i) threads.emplace_back(pollLoop);
     while (ready.load(std::memory_order_acquire) != pollers) std::this_thread::yield();
+    unsigned pending = 0;
     for (unsigned i = 0; i < 20000; ++i) {
         uint64_t current = 0;
         const uint32_t result = provider->snapshot(nullptr, surface, 0, &current);
+        if (result == static_cast<uint32_t>(TurnipMetalFrameBusy)) {
+            CHECK(current == 0);
+            std::this_thread::yield();
+            continue;
+        }
         CHECK(result == static_cast<uint32_t>(TurnipMetalFramePending));
         CHECK(current != 0);
         if (result != static_cast<uint32_t>(TurnipMetalFramePending) || !current) {
             bad.fetch_add(1, std::memory_order_relaxed);
             break;
         }
+        ++pending;
         token.store(current, std::memory_order_release);
         std::this_thread::yield();
         provider->release(nullptr, current);
         token.store(0, std::memory_order_release);
     }
+    CHECK(pending > 1000);
     running.store(false, std::memory_order_release);
     for (auto &thread : threads) thread.join();
     CHECK(bad.load() == 0);

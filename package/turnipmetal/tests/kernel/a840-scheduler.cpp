@@ -71,8 +71,8 @@ void sharedCompletionAndCurrent()
     scheduler.add(jobA);
     scheduler.add(jobB);
     scheduler.add(jobC);
-    bool placed = false;
-    CHECK(scheduler.place(&placed) == kIOReturnSuccess && placed);
+    bool placed = false, ended = false;
+    CHECK(scheduler.place(&placed, &ended) == kIOReturnSuccess && placed);
     CHECK(jobA->seq == 1 && jobB->seq == 2 && jobC->seq == 3);
     CHECK(rings.current() == 1);
 
@@ -101,8 +101,8 @@ void rewindUsesHeadLaneAndRestartReplays()
     scheduler.add(jobA);
     scheduler.add(jobB);
     scheduler.add(jobC);
-    bool placed = false;
-    CHECK(scheduler.place(&placed) == kIOReturnSuccess && placed);
+    bool placed = false, ended = false;
+    CHECK(scheduler.place(&placed, &ended) == kIOReturnSuccess && placed);
     CHECK(rings.current() == 1);
 
     GpuScheduler::Replay replay{};
@@ -115,7 +115,8 @@ void rewindUsesHeadLaneAndRestartReplays()
     rings.restart();
     CHECK(rings.current() == 0);
     placed = false;
-    CHECK(scheduler.place(&placed) == kIOReturnSuccess && placed);
+    ended = false;
+    CHECK(scheduler.place(&placed, &ended) == kIOReturnSuccess && placed);
     CHECK(jobB->seq == 4 && jobC->seq == 5);
     CHECK(rings.current() == 1);
     ring.done = jobC->seq;
@@ -134,8 +135,8 @@ void tickQueuesProbeBehindHead()
     Program a;
     GpuJob *job = makeJob(a);
     scheduler.add(job);
-    bool placed = false;
-    CHECK(scheduler.place(&placed) == kIOReturnSuccess && placed);
+    bool placed = false, ended = false;
+    CHECK(scheduler.place(&placed, &ended) == kIOReturnSuccess && placed);
     CHECK(rings.current() == 1);
     const unsigned before = ring.submitCalls;
     CHECK(scheduler.tick());

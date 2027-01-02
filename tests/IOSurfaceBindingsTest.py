@@ -17,10 +17,18 @@ EXPECTED = {
         0xFFFFFE000AEEE280, 0xFFFFFFF00AEEE280),
     "__ZN20IOSurfaceDeviceCache20processorDataUpdatedEb": (
         0xFFFFFE000AEEE2CC, 0xFFFFFFF00AEEE2CC),
+    "__ZN20IOSurfaceSharedEvent14notifyListenerEP28IOSurfaceSharedEventListeneryyP8OSObjectPFvS3_PS_yyE": (
+        0xFFFFFE000AED7D2C, 0xFFFFFFF00AED7D2C),
+    "__ZN20IOSurfaceSharedEvent14retainFromTaskEP4taskj": (
+        0xFFFFFE000AED74A8, 0xFFFFFFF00AED74A8),
     "__ZN20IOSurfaceSharedEvent15signalCompletedEy": (
         0xFFFFFE000AED67C8, 0xFFFFFFF00AED67C8),
+    "__ZN28IOSurfaceSharedEventListener8listenerE22thread_call_priority_t": (
+        0xFFFFFE000AED5354, 0xFFFFFFF00AED5354),
     "__ZN9IOSurface25deviceCacheForAcceleratorEPvjj": (
         0xFFFFFE000AEDFF28, 0xFFFFFFF00AEDFF28),
+    "__ZNK20IOSurfaceSharedEvent17getCompletedValueEv": (
+        0xFFFFFE000AED7584, 0xFFFFFFF00AED7584),
     "__ZNK9IOSurface12getAllocSizeEv": (
         0xFFFFFE000AEDF3D8, 0xFFFFFFF00AEDF3D8),
     "__ZNK9IOSurface14getAllocOffsetEv": (
@@ -48,7 +56,7 @@ def main() -> int:
         assert address + slide == final, f"{symbol}: final address drifted"
         assert address % 4 == 0 and final % 4 == 0
 
-    print("IOSurface fixed-address binding pin check passed (10 symbols, 26C5035r)")
+    print("IOSurface fixed-address binding pin check passed (14 symbols, 26C5035r)")
     return 0
 
 
