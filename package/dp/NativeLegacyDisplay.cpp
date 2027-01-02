@@ -3629,13 +3629,16 @@ public:
             // Do not rewrite registry properties on an identical request.
             // Always repair a missing publication or a mismatched software
             // clock, even when the DPU is already at the requested rate.
-            if(nhz==cur && vsyncHz==nhz && vsyncInterval && getProperty("IOMFBDisplayRefresh") &&
+            // An automatic downshift can already be scanning at 60 Hz. An explicit
+            // request for that mode must still pin the base rate in the DPU.
+            const bool selectBaseRate = nhz!=cur || nhz==60u;
+            if(!selectBaseRate && vsyncHz==nhz && vsyncInterval && getProperty("IOMFBDisplayRefresh") &&
                modePropertyMatches("DPTimingModeId",timingID)) {
                 uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
                 if(modePropertyMatches("DisplayWidth",w) && modePropertyMatches("DisplayHeight",h))
                     return kIOReturnSuccess;
             }
-            if(nhz!=cur) {
+            if(selectBaseRate) {
                 const int rc=iceland_dpu_dfps_set(nhz);
                 if(rc<0)return kIOReturnError;
             }

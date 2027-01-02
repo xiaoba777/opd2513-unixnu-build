@@ -582,6 +582,7 @@ extern "C" volatile uint32_t armcpu_smp_running __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_core_timer[8] __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_core_sgi[8] __attribute__((weak_import));
 extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]) __attribute__((weak_import));
+extern "C" void baldur_gpu_log_progress(unsigned elapsedSeconds) __attribute__((weak_import));
 extern "C" volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions, native_gop_gpu_failures;
 
 static void fb_opd_puts(const char *s) {
@@ -658,8 +659,25 @@ void fbStatsReport(void *, wait_result_t) {
     uint64_t freq = 19200000ULL;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     if (!freq) freq = 19200000ULL;
-    for (unsigned round = 1; round <= 40; ++round) {
+    constexpr unsigned detailedRounds = 40;
+    const unsigned totalRounds = baldur_gpu_log_progress ? 360 : detailedRounds;
+    for (unsigned round = 1; round <= totalRounds; ++round) {
         IOSleep(5000);
+        if (baldur_gpu_log_progress) baldur_gpu_log_progress(round * 5);
+        // Keep counting flips and vsync after startup without reading framebuffer pixels.
+        if (round > detailedRounds) {
+            char progress[192];
+            snprintf(progress, sizeof progress,
+                     "[fb] t=%us val=%u rej=%u flips=%u fail=%u vsync=%llu drop=%llu hz=%u\n",
+                     round * 5, unsigned(native_legacy_swap_validation_calls),
+                     unsigned(native_legacy_swap_rejected_count),
+                     &native_legacy_direct ? native_legacy_direct[0] : 0u,
+                     &native_legacy_direct ? native_legacy_direct[2] : 0u,
+                     static_cast<unsigned long long>(vsyncEvents[1]),
+                     static_cast<unsigned long long>(vsyncEvents[3]), unsigned(vsyncHz));
+            fb_opd_puts(progress);
+            continue;
+        }
         if (!loggedAddon && &native_gpu_addon_stage) {
             loggedAddon = true;
             char aline[192];

@@ -78,7 +78,7 @@ def main():
     assert "-DICELAND_VM16K=1" in default_cfg["CONFIG_XNU_EXTRA_CFLAGS"]
     assert default_board["payload"]["runtime"]["gpu_addon"] is False
 
-    # The profile is the same board, with only the GPU archive/argument changes.
+    # The profile changes the GPU route and opts in to adaptive panel refresh.
     expected = copy.deepcopy(default_board)
     expected["kernel"]["archives"] = default_board["kernel"]["archives"][:-2] + [
         "build-iceland-legacy-display.py --y700-gpu --output-dir build/native-legacy-display",
@@ -92,7 +92,9 @@ def main():
     assert default_args.count("iceland-gpu-dcvs=1") == 1
     expected_args = []
     for arg in default_args:
-        if arg == "iceland-gpu-dcvs=1":
+        if arg == "dpu-direct=1":
+            expected_args.extend([arg, "iceland-idle-hz=60"])
+        elif arg == "iceland-gpu-dcvs=1":
             expected_args.extend(Y700_GPU_ARGS)
         elif arg in Y700_REMOVED_BASE_ARGS:
             continue

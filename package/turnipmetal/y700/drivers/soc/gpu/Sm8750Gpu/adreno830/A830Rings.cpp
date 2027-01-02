@@ -30,7 +30,8 @@ IOReturn A830Rings::attach(const NativeAdrenoRingIo &io,const NativeAdrenoGpuBuf
     io_.more_cookie=this;
     io_.more=[](void *self) {
         A830Rings &rings=*static_cast<A830Rings *>(self);
-        if(rings.count_==1)return rings.ring_[Desktop].catchUp();
+        // Retirement also calls look() on a single ring. Serialize the entire
+        // fenced WPTR retry with it so an older write cannot land last.
         rings.look();
         return rings.failed()?kIOReturnTimeout:kIOReturnSuccess;
     };

@@ -165,6 +165,7 @@ kernel_args = [
   "ci-mps=0",
   "vsync=120",
   "dpu-direct=1",
+  "iceland-idle-hz=60",
   "iceland-llcc=3",
   "gpu-metal=2",
   "gpu-addon=1",

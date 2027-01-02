@@ -17,6 +17,7 @@ extern "C" {
 void baldur_gpu_heat(int32_t milliC, uint64_t ms, bool warm);
 void baldur_gpu_touch_down(void);
 void baldur_gpu_late(void);
+uint32_t iceland_dpu_dfps_hz(void) __attribute__((weak_import));
 uint32_t baldur_gpu_cur_mhz(void);
 int32_t iceland_battery_temp_deci(void);
 }
@@ -65,6 +66,7 @@ uintptr_t gGpuTsensBase;
 volatile uint32_t gGpuTsensState;
 volatile uint64_t gLastGpuHeatMs;
 volatile uint64_t gLastTouchBoostMs;
+volatile uint32_t gPanelFlips;
 volatile uint32_t gBatteryAtLimit;
 
 uint64_t nowMs()
@@ -175,13 +177,15 @@ void iceland_adreno840_irq_diag(uint32_t out[6])
 void iceland_gpu_display_latched(uint64_t latchAbs, uint32_t waitUs)
 {
     (void)latchAbs;
+    __atomic_fetch_add(&gPanelFlips, 1u, __ATOMIC_RELAXED);
     if (waitUs >= kLateFrameWaitUs)
         baldur_gpu_late();
 }
 
 uint64_t iceland_gpu_panel_sample(void)
 {
-    return 0u;
+    // Same sample ABI as IcelandGpuPower: milliseconds above confirmed flips.
+    return (nowMs() << 32) | __atomic_load_n(&gPanelFlips, __ATOMIC_RELAXED);
 }
 
 uint64_t iceland_gpu_limit_status(void)
@@ -193,7 +197,7 @@ void iceland_gpu_policy_telemetry(uint32_t out[2])
 {
     if (out) {
         out[0] = 0u;
-        out[1] = 0u;
+        out[1] = iceland_dpu_dfps_hz ? iceland_dpu_dfps_hz() : 0u;
     }
 }
 

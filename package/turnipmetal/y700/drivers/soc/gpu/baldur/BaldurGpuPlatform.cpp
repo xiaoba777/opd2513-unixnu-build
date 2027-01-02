@@ -44,7 +44,8 @@ static void baldurPlatRawLog(const char *fmt, ...) {
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     if (n <= 0) return;
-    for (int i = 0; i < n && buf[i]; ++i) opd2513_log_putc(buf[i]);
+    for (int index = 0; index < n && buf[index]; ++index) opd2513_log_putc(buf[index]);
+    if (size_t(n) >= sizeof(buf)) opd2513_log_putc('\n');
 }
 
 // BaldurGpuWatch.cpp
@@ -474,6 +475,7 @@ struct RingWatch {
     uint32_t stalls;
 };
 RingWatch gRing;
+bool gRingPublished;
 static_assert(uint32_t(A840Platform::State::Running) == 9 && uint32_t(A840Platform::State::Retain) == 13,
               "BaldurGpuRing.h names these two values of platform-state");
 
@@ -503,8 +505,10 @@ void ringFailed(const char *reason) {
     // Off this thread's stack, which a submission has already used.
     static BaldurGpuRing::Item items[BaldurGpuRing::kItems];
     static char line[BaldurGpuRing::kLineMax + 1];
-    BaldurGpuRing::report(items, ringItems(items), line, [](void *, const char *text) { IOLog("%s\n", text); },
-                          nullptr);
+    BaldurGpuRing::report(items, ringItems(items), line, [](void *, const char *text) {
+        IOLog("%s\n", text);
+        baldurPlatRawLog("[baldur-err] %s\n", text);
+    }, nullptr);
     gDevice.lose();
     baldurGpuWatchPoisoned();
 }
@@ -613,7 +617,10 @@ struct Machine {
     }
     static uint64_t nowUs() { return ::nowUs(nullptr); }
     static void sleepMs(unsigned ms) { IOSleep(ms); }
-    static void log(const char *line) { IOLog("BaldurGpu: %s\n", line); }
+    static void log(const char *line) {
+        IOLog("BaldurGpu: %s\n", line);
+        if (strncmp(line, "recovery:", 9) == 0) baldurPlatRawLog("[baldur-recovery] %s\n", line);
+    }
 };
 
 // machdep.sm8750_gpu_memory, as erhai's Sm8750Gpu has it: what the GPU holds, for whom, and how long its calls take.
@@ -748,6 +755,7 @@ IOReturn publishGpu(A840Platform &platform, A840GpuSpace &space, A840CpStart &st
     if (paired) gDevice.setClock(clocks.gpu, clocks.cpu);
     registerMemory();
     step = 4;
+    __atomic_store_n(&gRingPublished, true, __ATOMIC_RELEASE);
     baldurPlatRawLog("[baldur-pub] ok\n");
     return kIOReturnSuccess;
 }
@@ -807,6 +815,21 @@ uint32_t baldurGpuHead() {
     return __atomic_load_n(&rings[rings.current()].memptrs()[A830_MEMPTRS_RPTR / 4], __ATOMIC_ACQUIRE);
 }
 
+// The display reporter runs independently of the GPU worker. Only sample shared
+// memory and software counters here, even if the GPU is asleep or wedged.
+extern "C" void baldur_gpu_log_progress(unsigned elapsedSeconds) {
+    if (!__atomic_load_n(&gRingPublished, __ATOMIC_ACQUIRE)) return;
+    uint32_t submitted = 0, retired = 0;
+    const bool available = baldurGpuFences(&submitted, &retired);
+    baldurPlatRawLog("[baldur-progress] t=%us ms=%llu submitted=%u retired=%u head=%u lost=%u "
+                     "irq=%u entries=%llu signals=%u errors=0x%x stalls=%u\n",
+                     elapsedSeconds, static_cast<unsigned long long>(nowUs(nullptr) / 1000),
+                     submitted, retired, baldurGpuHead(), available ? 0u : 1u, completion ? 1u : 0u,
+                     completion ? static_cast<unsigned long long>(completion->entries()) : 0ULL,
+                     completion ? completion->signals() : 0u, completion ? completion->seen() : 0u,
+                     __atomic_load_n(&gRing.stalls, __ATOMIC_RELAXED));
+}
+
 // BaldurGpuIdle's call, its lock held: the interrupt named an error and the work completed all the same. The line is
 // opened again, some times; one that keeps naming errors stays masked, and the waits poll.
 void baldurGpuErrorPassed() {
@@ -826,6 +849,9 @@ bool recover(uint32_t retired) {
     BaldurGpuRecoveryPeer<Machine> peer;
     const uint64_t began = nowUs(nullptr);
     const auto o = BaldurGpuRecover::run(peer, retired);
+    baldurPlatRawLog("[baldur-recovery] result=%s retired=%u replayed=%u elapsed_ms=%llu\n",
+                     o.ok ? "resumed" : o.step, retired, o.replayed,
+                     static_cast<unsigned long long>((nowUs(nullptr) - began) / 1000));
     if (!o.begun) {
         IOLog("BaldurGpu: no recovery from the hang: %s\n", o.step);
         return false;
@@ -1021,11 +1047,13 @@ const char *cpStart(A840Platform &platform, void (*note)(uint32_t, uint32_t, uin
             if (published && gParts.recover) {
                 if (const char *lacks = platform.cannotRecover()) {
                     IOLog("BaldurGpu: no recovery from a hang and no rest in the dark: %s\n", lacks);
+                    baldurPlatRawLog("[baldur-recovery] unavailable=%s\n", lacks);
                     gParts.recover = false;
                 }
             }
             if (published && completion) {
                 const bool watched = baldurGpuIdleWatch(gParts.recover);
+                baldurPlatRawLog("[baldur-recovery] watching=%u recovery=%u\n", watched ? 1u : 0u, gParts.recover ? 1u : 0u);
                 if (watched && __atomic_load_n(&watchFirmware, __ATOMIC_ACQUIRE))
                     platform.watchFirmware(baldurGpuIdleFirmware);
                 IOLog("BaldurGpu: the CP's interrupt %u ends the waits; its errors are %s%s\n",

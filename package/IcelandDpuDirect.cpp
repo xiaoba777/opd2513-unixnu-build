@@ -5,6 +5,9 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOService.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSSerialize.h>
 #include <kern/clock.h>
 #include <kern/task.h>
 #include <kern/thread.h>
@@ -19,6 +22,7 @@
 extern "C" {
 void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void iceland_touch_sleep(bool asleep) __attribute__((weak_import));
+void iceland_input_boost(uint32_t durationMs) __attribute__((weak_import));
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                            uint32_t *readback, uint64_t *router) __attribute__((weak_import));
 IOReturn armcpu_spi_mask(uint32_t intid, bool masked) __attribute__((weak_import));
@@ -800,6 +804,29 @@ static volatile uint32_t gIdleRefreshEnabled = 0u;
 static uint32_t gIdleRefreshSwitches = 0u;
 static uint32_t gDfpsBaseHz = 120u;
 
+// Only called from the non-reentrant idle worker, never from a flip or ISR.
+static uint64_t readHidIdleUs() {
+    static IOService *inputService = nullptr;
+    if (!inputService) {
+        OSDictionary *matching = IOService::serviceMatching("IOHIDSystem");
+        if (!matching) return 0;
+        inputService = IOService::copyMatchingService(matching);
+        matching->release();
+        if (!inputService) return 0;
+    }
+    OSObject *property = inputService->copyProperty("HIDIdleTime");
+    if (!property) return 0;
+    uint64_t idleUs = 0;
+    if (OSNumber *number = OSDynamicCast(OSNumber, property)) {
+        idleUs = number->unsigned64BitValue() / 1000ULL;
+    } else if (OSSerialize *serialized = OSSerialize::withCapacity(256)) {
+        if (property->serialize(serialized)) idleUs = iceland_idle_refresh::parseHidIdleUs(serialized->text());
+        serialized->release();
+    }
+    property->release();
+    return idleUs;
+}
+
 static uint64_t idleRefreshNowUs() {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -931,42 +958,45 @@ static void dfpsWriteTiming(uint32_t hact, uint32_t hpw, uint32_t hbp, uint32_t 
 }  // namespace
 
 static bool dfpsWriteVtotalSeamlessLocked(uint32_t fromHz, uint32_t toHz) {
-    if (!gDfps.saved.valid || !mdssClocksAlive()) return false;
+    if (!gDpu.live || !gDfps.saved.valid || !mdssClocksAlive()) return false;
     const uint32_t fromV = iceland_idle_refresh::vtotalForHz(fromHz);
     const uint32_t toV   = iceland_idle_refresh::vtotalForHz(toHz);
-    if (!fromV || !toV) return false;
+    if (!fromV || !toV || gDfps.saved.vtotal120 != iceland_idle_refresh::kVtotal120 ||
+        gDfps.saved.vactive != 2400u) return false;
     const uintptr_t m = gDpu.mdss.va;
+    constexpr uint32_t bothInterfaces = (1u << 1) | (1u << 2);
+    if ((rd(m, 0x200f4u) & bothInterfaces) != bothInterfaces) return false;
+    if (!dfpsWaitLineWindow(200u, 1800u)) return false;
     for (int i = 0; i < 2; ++i) {
         const uint32_t io = dfpsIOff(i);
         const uint32_t intfCfg = rd(m, io + 0x04u);
         const uint32_t htot = rd(m, io + 0x08u) >> 16;
+        if (htot != gDfps.saved.htotal120) return false;
         const uint32_t vper = rd(m, io + 0x0cu);
         const uint32_t pf = rd(m, io + 0x170u);
-        const uint32_t dsiVt = rd(gDfps.dsi[i].va, kDsiVidTotal) >> 16;
+        const uint32_t dsiTotal = rd(gDfps.dsi[i].va, kDsiVidTotal);
         const char *why = iceland_idle_refresh::validateSeamlessVtotal(
-            fromV, toV, htot, vper, dsiVt, pf, (intfCfg & 0x80000000u) != 0u);
+            fromV, toV, htot, vper, dsiTotal, pf, (intfCfg & 0x80000000u) != 0u);
         if (why) {
-            if (gIdleRefreshSwitches < 8u) {
+            static unsigned rejectedTimings = 0;
+            if (++rejectedTimings <= 8u) {
                 iceland_power_log("dfps-idle: skip %u->%u intf%d (%s)\n", fromHz, toHz, i, why);
             }
             return false;
         }
     }
-    (void)dfpsWaitLineWindow(200u, 1800u);
+    // Only adjust the front porch. Keep the validated fetch and leave pipe
+    // flush ownership with the display submission path.
     for (int i = 0; i < 2; ++i) wr(gDfps.dsi[i].va, kDsiTimingDb, 1u);
     for (int i = 0; i < 2; ++i) {
         const uint32_t io = dfpsIOff(i);
-        const uint32_t htot = rd(m, io + 0x08u) >> 16;
+        const uint32_t htot = gDfps.saved.htotal120;
         wr(m, io + 0x0cu, toV * htot);
-        // Keep programmable fetch anchored at 120 Hz line (~2699), strictly < 2700 and < 5400.
-        wr(m, io + 0x170u, gDfps.saved.intfPf[i]);
-        const uintptr_t dv = gDfps.dsi[i].va;
-        const uint32_t dtot = rd(dv, kDsiVidTotal);
-        wr(dv, kDsiVidTotal, (dtot & 0xffffu) | ((toV - 1u) << 16));
+        wr(gDfps.dsi[i].va, kDsiVidTotal, (htot - 1u) | ((toV - 1u) << 16));
     }
     for (int i = 0; i < 2; ++i) wr(gDfps.dsi[i].va, kDsiTimingDb, 0u);
-    wr(m, 0x20110u, 0x6u);
-    wr(m, kCtl0Flush, gDpu.flushMask | 0x80000000u);
+    wr(m, 0x20110u, bothInterfaces);
+    wr(m, kCtl0Flush, 0x80000000u);
     __atomic_store_n(&gDfpsVtotal, toV, __ATOMIC_RELEASE);
     __atomic_store_n(&gDfps.saved.curHz, toHz, __ATOMIC_RELEASE);
     gIdleRefresh.setActiveHz(toHz);
@@ -978,18 +1008,29 @@ static bool dfpsWriteVtotalSeamlessLocked(uint32_t fromHz, uint32_t toHz) {
 
 static void idleRefreshWork(thread_call_param_t, thread_call_param_t) {
     if (!__atomic_load_n(&gIdleRefreshEnabled, __ATOMIC_ACQUIRE) || !gDfps.mapped || !gDfpsLock) return;
-    if (__atomic_load_n(&gVb.asleep, __ATOMIC_ACQUIRE) != 0u || !mdssClocksAlive()) return;
+    if (__atomic_load_n(&gVb.asleep, __ATOMIC_ACQUIRE) != 0u) return;
+    const uint64_t hidIdleUs = readHidIdleUs();
+    // Stay off the flip path and outside the timing lock for CPU/GPU votes.
+    if (&iceland_input_boost && gIdleRefresh.shouldBoostScroll(idleRefreshNowUs(), hidIdleUs))
+        iceland_input_boost(250u);
     IOLockLock(gDfpsLock);
+    if (__atomic_load_n(&gVb.asleep, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&gIdleRefresh.asleep, __ATOMIC_ACQUIRE) || gDfpsBaseHz != 120u || !gDpu.live) {
+        IOLockUnlock(gDfpsLock);
+        return;
+    }
     const uint32_t cur = __atomic_load_n(&gDfps.saved.curHz, __ATOMIC_ACQUIRE);
-    const uint32_t want = gIdleRefresh.desiredHz(idleRefreshNowUs());
-    if (gDfpsBaseHz == 120u && (cur == 120u || cur == 60u) && (want == 120u || want == 60u) && cur != want) {
+    const uint32_t want = gIdleRefresh.desiredHz(idleRefreshNowUs(), hidIdleUs);
+    if (cur != want) {
         (void)dfpsWriteVtotalSeamlessLocked(cur, want);
     }
-    const bool keepPolling = (__atomic_load_n(&gIdleRefreshEnabled, __ATOMIC_ACQUIRE) != 0u) &&
-                             (__atomic_load_n(&gVb.asleep, __ATOMIC_ACQUIRE) == 0u) &&
-                             (gDfpsBaseHz == 120u);
+    // A new flip checks HID immediately; retain a fallback for input without a flip.
+    const uint32_t active = __atomic_load_n(&gDfps.saved.curHz, __ATOMIC_ACQUIRE);
+    idleRefreshSchedule(active == 60u ? 100u : 1000u);
+    // A finger or burst may have arrived while the panel was switching down.
+    if (active == 60u && want == 60u && gIdleRefresh.desiredHz(idleRefreshNowUs(), hidIdleUs) == 120u)
+        idleRefreshSchedule(0u);
     IOLockUnlock(gDfpsLock);
-    if (keepPolling) idleRefreshSchedule(1000u);
 }
 
 extern "C" void iceland_dpu_idle_refresh_input(void) {
@@ -1395,7 +1436,9 @@ void icelandMdssVblankIsr(void *) {
         if (st & kIrqIntf2Ur) __atomic_fetch_add(&gVb.panelUr[1], 1u, __ATOMIC_RELAXED);
     }
     if (handled != 0u) {
-        wr(m, kMdpIntrClr, handled);
+        // The masked panel underrun bits are sticky too. Count each observed
+        // assertion once, not on every subsequent VSYNC. Leave other bits alone.
+        wr(m, kMdpIntrClr, handled | (st & (kIrqIntf1Ur | kIrqIntf2Ur)));
         const uint64_t now = mach_absolute_time();
         __atomic_store_n(&gVb.spuriousStreak, 0u, __ATOMIC_RELAXED);
         if ((handled & kIrqIntf1Vsync) != 0u) {
@@ -1554,7 +1597,8 @@ extern "C" void iceland_dpu_sleep(bool asleep) {
     if (prev == v) return;
     if (!asleep && __atomic_load_n(&gIdleRefreshEnabled, __ATOMIC_ACQUIRE)) {
         gIdleRefresh.setAsleep(false);
-        if (gDfpsBaseHz == 120u) idleRefreshSchedule(1000u);
+        gIdleRefresh.onInput(idleRefreshNowUs());
+        idleRefreshSchedule(0u);
     }
     if (gVb.lock && __atomic_load_n(&gVb.attachState, __ATOMIC_ACQUIRE) == 2u) {
         IOLockLock(gVb.lock);
@@ -1922,6 +1966,9 @@ extern "C" bool iceland_dpu_ov_commit_only(void) {
     gDpu.ovLastFlush = fl;
     wr(gDpu.mdss.va, kCtl0Flush, fl);
     gDpu.ovOnlyCommits++;
+    if (__atomic_load_n(&gIdleRefreshEnabled, __ATOMIC_ACQUIRE) && gIdleRefresh.onFlip(idleRefreshNowUs())) {
+        idleRefreshSchedule(0u);
+    }
     return true;
 }
 

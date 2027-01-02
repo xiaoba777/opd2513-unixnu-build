@@ -22,6 +22,8 @@ extern "C" void native_aes_static_init(void) __asm__("__GLOBAL__sub_I_NativeAES.
 extern "C" void sheng_fp_publish_platform_properties(void);
 extern "C" char PE_builtin_boot_args[] =
     "validation_disables=0x11040 baldur-gpu-need=1 "
+    // The Baldur hang recovery requires a restart deadline if the GPU cannot resume.
+    "baldur-gpu-recover=1 baldur-gpu-restart=60 "
     "iceland-cpu-idle-ms=1000 iceland-cpu-dark=1 "
     "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,"
     "identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,"

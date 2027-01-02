@@ -108,6 +108,18 @@ sudo dmesg | grep -iE "iceland-audio|iceland-adsp|HAL diag|cpufreq.*live"
 scp "unixnu@<平板IP>:/Library/Logs/DiagnosticReports/*.ips" .\crash-reports\
 ```
 
+### R66：区分 GPU 停滞和桌面空闲
+
+在持续切换窗口时，每隔 5 秒对照以下输出。若 `completed` 长时间不变且 WindowServer 的 `unfinished` 持续积压，即便 `issued == completed`、`lost=0` 也不能判定正常。桌面空闲时不增长则是正常现象。
+
+```sh
+ioreg -r -c BaldurGpu -d 1 -l -w 0 | awk '/"baldur-gpu-ring" =/'
+sysctl -n machdep.sm8750_gpu_memory
+sysctl kern.baldur_gpu.restart_armed kern.baldur_gpu.restarting
+```
+
+重启后在 `rawdump` 中对照 `[baldur-progress]` 的 `retired` 和 `[fb]` 的直接翻帧计数（前 200 秒为 `dir`，之后为 `flips`，最多记录 30 分钟）。仅 `vsync` 增长不能证明画面有更新。`[baldur-recovery] watching=1 recovery=1` 只表示已启用监控，实际恢复要查看 `result=`。本测试配置启用了 60 秒重启兜底，GPU 无法恢复时系统可能自动重启。
+
 ### 步骤 D：异常卡死 / 发热 / SSH 超时处理
 
 1. 长按电源键强制重启回到 Android。
@@ -165,9 +177,10 @@ export PATH="/opt/homebrew/opt/python@3.13/libexec/bin:/opt/homebrew/opt/rustup/
 ```sh
 cd /path/to/opd2513-unixnu-build
 bash scripts/test-gpu-policy.sh
+bash package/turnipmetal/tests/run-kernel-host.sh --single-ring
 ```
 
-> 说明：`package/turnipmetal/tests/run-kernel-host.sh` 仅适用于 Linux 主机，macOS 主机上的页统计模型不准确，预期不在此运行。
+> `--single-ring` 可在 macOS 上单独运行。它模拟 GMU 丢弃写入，检查单物理环提交与完成处理是否使用同一把锁，并覆盖重试成功和超时两条路径。不带参数的完整套件仍需在 Linux 上运行，因为 macOS 上的页统计模型不准确。
 
 ### 构建 4K TurnipMetal 内核
 

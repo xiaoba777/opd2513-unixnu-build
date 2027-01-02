@@ -26,10 +26,22 @@ flags=(
     -Iopd -Itests/kernel/fake -Itests/kernel -Ikernel -Ikernel/ArmSmmu4K -I.
 )
 
+# This ring test uses no host page accounting and can also run alone on macOS.
+gpu_source=y700/drivers/soc/gpu/Sm8750Gpu
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -c tests/kernel/HostSched.cpp -o "$tempdir/obj/HostSched.o"
+"${CC:-cc}" -std=c11 "${flags[@]}" -c "$gpu_source/kits/AdrenoPM4/AdrenoPM4.c" -o "$tempdir/pm4.o"
+"${CXX:-c++}" -std=c++23 "${flags[@]}" -I"$gpu_source/adreno830" -I"$gpu_source/kits/AdrenoPM4" \
+    tests/kernel/y700-single-ring.cpp "$gpu_source/adreno830/A830Rings.cpp" \
+    "$gpu_source/adreno830/NativeAdrenoRing.cpp" "$tempdir/pm4.o" "$tempdir/obj/HostSched.o" \
+    -pthread -o "$tempdir/y700-single-ring"
+ASAN_OPTIONS=detect_leaks=0 "$tempdir/y700-single-ring"
+echo "ok   y700-single-ring"
+if [[ ${1:-} == --single-ring ]]; then exit 0; fi
+
 for source in kernel/ArmSmmu4K/*.c; do
     "${CC:-cc}" -std=c11 "${flags[@]}" -c "$source" -o "$tempdir/obj/$(basename "$source" .c).o"
 done
-for source in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp tests/kernel/HostSched.cpp; do
+for source in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp; do
     "${CXX:-c++}" -std=c++23 "${flags[@]}" -c "$source" -o "$tempdir/obj/$(basename "$source" .cpp).o"
 done
 # The display provider links only into the test that supplies the GpuStarted() stub.
