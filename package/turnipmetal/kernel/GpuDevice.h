@@ -232,8 +232,8 @@ private:
     void drive();
     void work();
     void rebind();
-    bool giveBack();
-    void sweep();
+    bool giveBack(bool urgent=false);
+    void sweep(bool urgent=false);
     void probe();
     IOReturn waitMoment(const GpuMoment &,uint64_t deadline,GpuRun *run);
     static void sweepCall(void *self,void *);

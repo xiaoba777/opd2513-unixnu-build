@@ -136,7 +136,9 @@ void GpuDevice::dropHandleLocked(GpuConnection *c,GpuHandleEntry &e)
 {
     const GpuHandleEntry::Kind kind=e.kind;
     if(kind==GpuHandleEntry::Buffer) {e.buffer->closed=true;whenIdleLocked(e.buffer);}
-    if(kind==GpuHandleEntry::Surface)--e.surface->handles;
+    if(kind==GpuHandleEntry::Surface) {
+        if(!--e.surface->handles && !e.surface->jobs)e.surface->idle_since=ticks_;
+    }
     if(kind==GpuHandleEntry::Queue || kind==GpuHandleEntry::Event) {
         GpuTimeline *t=e.timeline;
         dropViewLocked(e.view);

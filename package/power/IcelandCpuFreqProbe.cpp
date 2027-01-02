@@ -754,12 +754,16 @@ void cpufreqWorker(void *arg, wait_result_t) {
 
             // Update domain utilization telemetry from PELT tracker snapshots
             uint32_t peakUtilPct = 0u;
+            uint32_t totalUtilPct = 0u;
             for (unsigned d = 0; d < scanDomains; ++d) {
                 uint32_t peakSlot = 0u;
                 for (uint64_t m = gSched.domainMask[d]; m; m &= m - 1) {
                     const unsigned cpu = unsigned(__builtin_ctzll(m));
                     const uint32_t s = gTracker.sample(cpu, nowAbs);
                     if (s > peakSlot) peakSlot = s;
+                    uint32_t corePct = (s * 100u) / iceland_cpu_gov::kSlotOne;
+                    if (corePct > 100u) corePct = 100u;
+                    totalUtilPct += corePct;
                 }
                 uint32_t pct = (peakSlot * 100u) / iceland_cpu_gov::kSlotOne;
                 if (pct > 100u) pct = 100u;
@@ -784,9 +788,7 @@ void cpufreqWorker(void *arg, wait_result_t) {
             const bool gpuLight  = (nowAbs < __atomic_load_n(&gGpuLightUntilAbs, __ATOMIC_ACQUIRE));
             const bool inputActive = (nowAbs < __atomic_load_n(&gTracker.inputBoostUntilAbs, __ATOMIC_ACQUIRE));
             const bool isDark = (&iceland_backlight_is_dark && iceland_backlight_is_dark());
-            const uint32_t d0Util = __atomic_load_n(&gCpuLiveUtilPct[0], __ATOMIC_RELAXED);
-            const uint32_t d1Util = __atomic_load_n(&gCpuLiveUtilPct[1], __ATOMIC_RELAXED);
-            bwPolicy.update(isDark, inputActive, d0Util, d1Util, dtMs);
+            bwPolicy.update(isDark, peakUtilPct, totalUtilPct, dtMs);
             if (bwPolicy.busy != lastBwBusy) {
                 lastBwBusy = bwPolicy.busy;
                 if (&baldur_gpu_cpu_busy) baldur_gpu_cpu_busy(lastBwBusy);
@@ -938,13 +940,11 @@ extern "C" void iceland_input_boost(uint32_t ms) {
     if (__atomic_load_n(&gSched.fastSwitchReady, __ATOMIC_ACQUIRE) != 0u) {
         CallbackScope scope;
         if (scope.admitted) {
-            const uint64_t prevUntil = __atomic_load_n(&gTracker.inputBoostUntilAbs, __ATOMIC_RELAXED);
             gTracker.boostInput(nowAbs, absFromMs(clampedMs));
             __atomic_fetch_add(&gSched.inputBoosts, 1u, __ATOMIC_RELAXED);
             raiseToBoost(nowAbs);
-            if (nowAbs >= prevUntil ||
-                (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
-                 &iceland_backlight_is_dark && iceland_backlight_is_dark())) {
+            if (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
+                &iceland_backlight_is_dark && iceland_backlight_is_dark()) {
                 thread_wakeup(event_t(&gBoostWait));
             }
         }

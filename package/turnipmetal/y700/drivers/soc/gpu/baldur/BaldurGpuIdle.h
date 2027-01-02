@@ -64,7 +64,7 @@ struct BaldurGpuDark {
 // is for the idle vote alone.
 struct BaldurLoad {
     static constexpr uint32_t kPeriodMs = 100;     // BaldurGpuIdle.cpp run()
-    static constexpr uint32_t kFloorKhz = 461000;
+    static constexpr uint32_t kFloorKhz = 578000;
     uint64_t time = 0, ticks = 0;
     bool valid = false;   // time and ticks are of the row in force
 
@@ -91,13 +91,13 @@ struct BaldurLoad {
         // 12 ticks per 625 ns. Divide first, then compare the exact
         // proportional target without intermediate kHz truncation.
         const uint64_t total = span / 625 * 12 + span % 625 * 12 / 625;
-        if (delta > total / 2) return ceiling;
+        if (delta * 5 > total * 2) return ceiling;
         const uint32_t least = floor(ceiling, khz);
-        if (delta * 5 > total * 2 && current >= least) return current;
+        if (delta * 10 > total * 3 && current >= least) return current;
         const __uint128_t demand = __uint128_t(delta) * 100 * khz(current);
         for (uint32_t row = least; row < ceiling; ++row) {
             const uint32_t clock = khz(row);
-            if (clock && __uint128_t(total) * 45 * clock >= demand) return row;
+            if (clock && __uint128_t(total) * 40 * clock >= demand) return row;
         }
         return ceiling;
     }
@@ -106,7 +106,7 @@ struct BaldurLoad {
 // Who asks for the start's row whatever the counter says: a finger on the screen and kHoldNs after it left (what it started
 // still moves), and a frame the display is waiting for (BaldurFenceWait::Late).
 struct BaldurBoost {
-    static constexpr uint64_t kHoldNs = 300000000;
+    static constexpr uint64_t kHoldNs = 800000000;
     uint64_t until = 0;
     bool finger = false;
     void hold(uint64_t now) { if (now + kHoldNs > until) until = now + kHoldNs; }

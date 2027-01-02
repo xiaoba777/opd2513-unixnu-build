@@ -207,38 +207,44 @@ struct CpuDarkCapPolicy {
 };
 
 struct CpuBandwidthPolicy {
-    static constexpr uint32_t kBusyEnterPct = 35u;
-    static constexpr uint32_t kBusyLeavePct = 20u;
-    static constexpr uint32_t kFlatEnterPct = 55u;
-    static constexpr uint32_t kFlatLeavePct = 35u;
-    static constexpr uint32_t kDualDom0Pct = 45u;
-    static constexpr uint32_t kDualDom1Pct = 30u;
-    static constexpr uint32_t kHoldMs = 600u;
+    static constexpr uint32_t kBusyEnterTotalPct = 140u;
+    static constexpr uint32_t kBusyLeaveTotalPct = 80u;
+    static constexpr uint32_t kFlatEnterTotalPct = 220u;
+    static constexpr uint32_t kFlatLeaveTotalPct = 130u;
+    static constexpr uint32_t kSingleCoreSaturatedPct = 95u;
+    static constexpr uint32_t kSaturatedMs = 600u;
+    static constexpr uint32_t kHoldMs = 400u;
 
     bool busy = false;
     bool flat = false;
     uint32_t busyQuietMs = 0u;
     uint32_t flatQuietMs = 0u;
+    uint32_t satMs = 0u;
 
     void reset() {
         busy = false;
         flat = false;
         busyQuietMs = 0u;
         flatQuietMs = 0u;
+        satMs = 0u;
     }
 
-    void update(bool dark, bool inputActive, uint32_t dom0UtilPct, uint32_t dom1UtilPct, uint32_t dtMs) {
-        const uint32_t peak = dom0UtilPct > dom1UtilPct ? dom0UtilPct : dom1UtilPct;
+    void update(bool dark, uint32_t peakUtilPct, uint32_t totalUtilPct, uint32_t dtMs) {
+        if (!dark && peakUtilPct >= kSingleCoreSaturatedPct) {
+            const uint32_t remain = kSaturatedMs - satMs;
+            satMs += dtMs < remain ? dtMs : remain;
+        } else {
+            satMs = 0u;
+        }
+        const bool singleSat = (satMs >= kSaturatedMs);
         if (dark) {
-            const bool wantBusy = (peak >= 50u);
-            const bool wantFlat = (peak >= 75u);
-            busy = wantBusy;
-            flat = wantFlat;
+            busy = (totalUtilPct >= 160u);
+            flat = (totalUtilPct >= 260u);
             busyQuietMs = 0u;
             flatQuietMs = 0u;
         } else {
-            const bool enterBusy = inputActive || peak >= kBusyEnterPct;
-            const bool stayBusy = inputActive || peak >= kBusyLeavePct;
+            const bool enterBusy = (totalUtilPct >= kBusyEnterTotalPct) || singleSat;
+            const bool stayBusy = (totalUtilPct >= kBusyLeaveTotalPct) || (peakUtilPct >= 85u && busy);
             if (enterBusy) {
                 busy = true;
                 busyQuietMs = 0u;
@@ -255,10 +261,8 @@ struct CpuBandwidthPolicy {
                 }
             }
 
-            const bool enterFlat = inputActive || peak >= kFlatEnterPct ||
-                                   (dom0UtilPct >= kDualDom0Pct && dom1UtilPct >= kDualDom1Pct);
-            const bool stayFlat = inputActive || peak >= kFlatLeavePct ||
-                                  (dom0UtilPct >= kFlatLeavePct && dom1UtilPct >= 25u);
+            const bool enterFlat = (totalUtilPct >= kFlatEnterTotalPct) || singleSat;
+            const bool stayFlat = (totalUtilPct >= kFlatLeaveTotalPct) || (peakUtilPct >= 90u && flat);
             if (enterFlat) {
                 flat = true;
                 flatQuietMs = 0u;

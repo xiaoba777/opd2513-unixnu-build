@@ -4,7 +4,8 @@
 #include <IOKit/IOLib.h>
 
 namespace {
-enum : uint32_t {IdleTicks=2};                         /* a surface unused for a whole tick */
+enum : uint32_t {IdleTicks=12,DropGraceTicks=2};      /* keep active surfaces wired 12 s; 2 s grace on closed handles for per-frame re-imports */
+constexpr uint64_t kSurfaceCacheSoftLimit=UINT64_C(512)<<20;
 constexpr GpuAccess kSharedPages={ArmSmmu4KRead|ArmSmmu4KWrite,true};
 constexpr uint64_t pageUp(uint64_t bytes) {return (bytes+GpuPageSize-1)&~uint64_t(GpuPageSize-1);}
 }
@@ -26,7 +27,7 @@ IOReturn GpuDevice::charge(uint64_t bytes,bool render_server)
             if(wired_+bytes+(render_server?0:keptLocked())<=config_.info.budget_bytes) {wired_+=bytes;return kIOReturnSuccess;}
         }
         if(swept)return kIOReturnNoResources;
-        sweep();                                       /* what was closed a moment ago may be all that is missing */
+        sweep(true);                                   /* what was closed a moment ago may be all that is missing */
     }
 }
 void GpuDevice::refund(uint64_t bytes)
@@ -383,13 +384,14 @@ void GpuDevice::releaseSurfaceWait(GpuSurfaceWait &wait)
 /* ---- giving back */
 
 /* One buffer or surface; false when nothing is left. A program that waits for pages_ gets its turn in between. */
-bool GpuDevice::giveBack()
+bool GpuDevice::giveBack(bool urgent)
 {
     GpuHeld pages(pages_);
     GpuBuffer *b=nullptr;
     GpuSurface *gone=nullptr,*cold=nullptr;
     {
         GpuHeld held(lock_);
+        const bool overBudget=urgent || surface_bytes_>kSurfaceCacheSoftLimit;
         for(GpuConnection *c=connections_;c && !b;c=c->next)if(c->idle && c->idle->after<=doneUpTo(c)) {
             b=c->idle;
             c->idle=b->next;
@@ -399,8 +401,10 @@ bool GpuDevice::giveBack()
         if(!b)for(GpuSurface **at=&surfaces_;*at;at=&(*at)->next) {
             GpuSurface *s=*at;
             if(s->jobs)continue;
-            if(!s->handles) {gone=s;*at=s->next;break;}
-            if(s->pages==GpuSurfacePages::Wired && ticks_-s->idle_since>=IdleTicks) {cold=s;s->pages=GpuSurfacePages::Leaving;s->jobs=1;break;}
+            if(!s->handles && (overBudget || ticks_-s->idle_since>=DropGraceTicks)) {gone=s;*at=s->next;break;}
+            if(s->handles && s->pages==GpuSurfacePages::Wired && (overBudget || ticks_-s->idle_since>=IdleTicks)) {
+                cold=s;s->pages=GpuSurfacePages::Leaving;s->jobs=1;break;
+            }
         }
     }
     if(b) {
@@ -416,9 +420,9 @@ bool GpuDevice::giveBack()
     }
     return b || gone || cold;
 }
-void GpuDevice::sweep()
+void GpuDevice::sweep(bool urgent)
 {
-    while(giveBack()) {}
+    while(giveBack(urgent)) {}
     bury();
 }
 void GpuDevice::tick()
