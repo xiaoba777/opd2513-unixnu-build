@@ -110,8 +110,6 @@ struct ShengAdspChannel {
     uint32_t head, count;
 };
 
-#define adspLog(...) do { if (&iceland_power_log) iceland_power_log(__VA_ARGS__); else IOLog(__VA_ARGS__); } while (0)
-
 namespace {
 ShengAdspChannel gClients[kClients];
 uint32_t gClientCount = 0;

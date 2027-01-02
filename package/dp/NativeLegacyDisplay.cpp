@@ -313,6 +313,7 @@ extern "C" bool native_adreno_surface_fence(uint64_t first_pa,uint64_t mid_pa,ui
 extern "C" void native_adreno_register_display_wake(void (*cb)(void *ctx),void *ctx) __attribute__((weak_import));
 extern "C" void native_adreno_arm_display_watch(uint32_t r0Target,uint32_t r1Target,uint32_t globalTarget,bool useSurface) __attribute__((weak_import));
 extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
+extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2))) __attribute__((weak_import));
 // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
 // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
 // begun, 3 fence passed, 4 flipped to a slot, 5 latched, 6 retired, 7 offered to the GPU copy, 8 blank frame. native_legacy_snap is the 64
@@ -1290,6 +1291,23 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // complete frame keeps the previous frame on screen (the timer below polls again). A non-Busy failure latches
     // for the request; its own surfaces plus the direct/overlay slots, deduplicated, form the fence list, and more
     // than four distinct surfaces fail closed.
+    static uint32_t turnipSnapshotAllowCpu(void *ctx,const void *surface,uint64_t now,uint64_t *token) {
+        const auto *p=static_cast<const TurnipMetalDisplayProvider *>(ctx);
+        if(!p || !p->snapshot)return (uint32_t)TurnipMetalFrameInvalid;
+        const uint32_t st=p->snapshot(p->context,surface,now,token);
+        // Surfaces not registered with TurnipMetal (CPU-rendered IOSurfaces, software overlays,
+        // or non-GPU buffers) have no pending TurnipMetal GPU write, matching GpuDevice::waitSurface().
+        return st==(uint32_t)TurnipMetalFrameUnknown?(uint32_t)TurnipMetalFrameComplete:st;
+    }
+    static uint32_t turnipPollForward(void *ctx,uint64_t token,uint64_t now,uint64_t *done) {
+        const auto *p=static_cast<const TurnipMetalDisplayProvider *>(ctx);
+        if(!p || !p->poll)return (uint32_t)TurnipMetalFrameInvalid;
+        return p->poll(p->context,token,now,done);
+    }
+    static void turnipReleaseForward(void *ctx,uint64_t token) {
+        const auto *p=static_cast<const TurnipMetalDisplayProvider *>(ctx);
+        if(p && p->release)p->release(p->context,token);
+    }
     bool turnipGpuWrote(const OriginalLegacySwapRequest *request,const DirectSlot *slot,E1Snapshot *outE1,
                         const DirectSlot * const *extraSlots,unsigned extraCount) {
         traceGpuComplete=false;
@@ -1298,6 +1316,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(!fenceTimer)return false;
         const uint64_t now=mach_absolute_time();
         const bool latched=turnipFailed;
+        unsigned count=0;
         uint32_t status=(uint32_t)TurnipMetalFrameLost;
         if(!latched) {
             if(turnipFrame.count) {
@@ -1307,7 +1326,6 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 status=(uint32_t)TurnipMetalFrameLost;
             } else {
                 const void *fenceSurfaces[TURNIPMETAL_DISPLAY_MAX_SURFACES];
-                unsigned count=0;
                 OSObject *requestSurfaces[4]={};
                 memcpy(requestSurfaces,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(requestSurfaces));
                 const void *requestPoints[4];
@@ -1320,8 +1338,17 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                         extraPoints[i]=(extraSlots && extraSlots[i])?static_cast<const void *>(extraSlots[i]->surface):nullptr;
                     const uint32_t gathered=TurnipMetalDisplayCollectSurfaces(requestPoints,4,
                         slot?static_cast<const void *>(slot->surface):nullptr,extraPoints,extraCount,fenceSurfaces,&count);
-                    status=gathered==(uint32_t)TurnipMetalFrameComplete?
-                        TurnipMetalDisplayFrameSnapshot(turnipProvider,&turnipFrame,fenceSurfaces,count,now):gathered;
+                    if(gathered==(uint32_t)TurnipMetalFrameComplete) {
+                        TurnipMetalDisplayProvider wrapped={
+                            const_cast<TurnipMetalDisplayProvider *>(turnipProvider),
+                            turnipSnapshotAllowCpu,
+                            turnipPollForward,
+                            turnipReleaseForward,
+                        };
+                        status=TurnipMetalDisplayFrameSnapshot(&wrapped,&turnipFrame,fenceSurfaces,count,now);
+                    } else {
+                        status=gathered;
+                    }
                 }
             }
         }
@@ -1347,9 +1374,13 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         if(!latched && status!=(uint32_t)TurnipMetalFramePending) {
             TurnipMetalDisplayFrameRelease(turnipProvider,&turnipFrame);
-            // Unknown, lost and invalid stay failed for this request: re-snapshotting later could start waiting for
-            // a write that appeared after the frame was sampled. Only a contended lock (Busy) is worth retrying.
-            if(status!=(uint32_t)TurnipMetalFrameBusy)turnipFailed=true;
+            // Unknown is mapped to Complete above; lost and invalid stay failed for this request.
+            // Only a contended lock (Busy) is worth retrying.
+            if(status!=(uint32_t)TurnipMetalFrameBusy) {
+                turnipFailed=true;
+                IOLog("disp: turnipGpuWrote failed closed status=%u count=%u extra=%u\n",status,count,extraCount);
+                if(&iceland_power_log)iceland_power_log("disp: turnipGpuWrote failed closed status=%u count=%u extra=%u\n",status,count,extraCount);
+            }
         }
         if(!fenceSince) {
             fenceSince=now;
@@ -1363,7 +1394,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             fenceSlow=true;
             native_legacy_direct[12]=native_legacy_direct[12]+1;
         }
-        if(fenceTimer)fenceTimer->setTimeoutUS(200);
+        if(fenceTimer && !turnipFailed)fenceTimer->setTimeoutUS(200);
         return false;
     }
     // A provider's failed query is not completion. Poll without blocking the display work loop;

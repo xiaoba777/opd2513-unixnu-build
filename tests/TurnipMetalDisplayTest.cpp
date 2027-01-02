@@ -278,6 +278,92 @@ int main()
                static_cast<uint32_t>(TurnipMetalFrameInvalid));
     }
 
+    // Wrapper mapping Unknown (CPU-rendered / non-TurnipMetal surfaces) to Complete.
+    {
+        auto wrapAllowCpu = [](const TurnipMetalDisplayProvider *base) {
+            TurnipMetalDisplayProvider w{};
+            w.context = const_cast<TurnipMetalDisplayProvider *>(base);
+            w.snapshot = [](void *ctx, const void *surface, uint64_t now, uint64_t *token) -> uint32_t {
+                const auto *p = static_cast<const TurnipMetalDisplayProvider *>(ctx);
+                const uint32_t st = p->snapshot(p->context, surface, now, token);
+                return st == static_cast<uint32_t>(TurnipMetalFrameUnknown)
+                    ? static_cast<uint32_t>(TurnipMetalFrameComplete) : st;
+            };
+            w.poll = [](void *ctx, uint64_t token, uint64_t now, uint64_t *done) -> uint32_t {
+                const auto *p = static_cast<const TurnipMetalDisplayProvider *>(ctx);
+                return p->poll(p->context, token, now, done);
+            };
+            w.release = [](void *ctx, uint64_t token) {
+                const auto *p = static_cast<const TurnipMetalDisplayProvider *>(ctx);
+                p->release(p->context, token);
+            };
+            return w;
+        };
+
+        // Mixed [Pending(88), Unknown] waits for 88 then completes and releases 88.
+        {
+            Fake fake;
+            TurnipMetalDisplayProvider base = providerFor(fake);
+            TurnipMetalDisplayProvider wrapped = wrapAllowCpu(&base);
+            fake.expectedNow = 7;
+            fake.snapshotSurfaces[0] = &surfaces[0];
+            fake.snapshotStatus[0] = static_cast<uint32_t>(TurnipMetalFramePending);
+            fake.snapshotTokens[0] = 88;
+            fake.snapshotSurfaces[1] = &surfaces[1];
+            fake.snapshotStatus[1] = static_cast<uint32_t>(TurnipMetalFrameUnknown);
+            fake.pollTokens[0] = 88;
+            fake.pollStatus[0] = static_cast<uint32_t>(TurnipMetalFrameComplete);
+            fake.pollDone[0] = 300;
+            fake.releaseTokens[0] = 88;
+            const void *list[2] = {&surfaces[0], &surfaces[1]};
+            TurnipMetalDisplayFrame frame{};
+            assert(TurnipMetalDisplayFrameSnapshot(&wrapped, &frame, list, 2, 7) ==
+                   static_cast<uint32_t>(TurnipMetalFramePending));
+            assert(frame.count == 1 && frame.token[0] == 88);
+            assert(TurnipMetalDisplayFramePoll(&base, &frame, 7) ==
+                   static_cast<uint32_t>(TurnipMetalFrameComplete));
+            assert(frame.done == 300);
+            TurnipMetalDisplayFrameRelease(&base, &frame);
+            assert(fake.releaseCalls == 1 && frame.count == 0 && !fake.wrong);
+        }
+
+        // All-Unknown returns Complete immediately with no held tokens.
+        {
+            Fake fake;
+            TurnipMetalDisplayProvider base = providerFor(fake);
+            TurnipMetalDisplayProvider wrapped = wrapAllowCpu(&base);
+            fake.expectedNow = 8;
+            fake.snapshotSurfaces[0] = &surfaces[0];
+            fake.snapshotStatus[0] = static_cast<uint32_t>(TurnipMetalFrameUnknown);
+            fake.snapshotSurfaces[1] = &surfaces[1];
+            fake.snapshotStatus[1] = static_cast<uint32_t>(TurnipMetalFrameUnknown);
+            const void *list[2] = {&surfaces[0], &surfaces[1]};
+            TurnipMetalDisplayFrame frame{};
+            assert(TurnipMetalDisplayFrameSnapshot(&wrapped, &frame, list, 2, 8) ==
+                   static_cast<uint32_t>(TurnipMetalFrameComplete));
+            assert(frame.count == 0 && fake.releaseCalls == 0 && !fake.wrong);
+        }
+
+        // Mixed [Pending(99), Lost] still fails closed with Lost and releases 99.
+        {
+            Fake fake;
+            TurnipMetalDisplayProvider base = providerFor(fake);
+            TurnipMetalDisplayProvider wrapped = wrapAllowCpu(&base);
+            fake.expectedNow = 9;
+            fake.snapshotSurfaces[0] = &surfaces[0];
+            fake.snapshotStatus[0] = static_cast<uint32_t>(TurnipMetalFramePending);
+            fake.snapshotTokens[0] = 99;
+            fake.snapshotSurfaces[1] = &surfaces[1];
+            fake.snapshotStatus[1] = static_cast<uint32_t>(TurnipMetalFrameLost);
+            fake.releaseTokens[0] = 99;
+            const void *list[2] = {&surfaces[0], &surfaces[1]};
+            TurnipMetalDisplayFrame frame{};
+            assert(TurnipMetalDisplayFrameSnapshot(&wrapped, &frame, list, 2, 9) ==
+                   static_cast<uint32_t>(TurnipMetalFrameLost));
+            assert(frame.count == 0 && fake.releaseCalls == 1 && !fake.wrong);
+        }
+    }
+
     std::puts("TurnipMetal display fence tests passed");
     return 0;
 }
