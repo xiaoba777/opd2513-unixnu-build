@@ -180,8 +180,67 @@ static void idleBackoffTests() {
     std::puts("CPU idle backoff & dark cap tests passed");
 }
 
+static void bandwidthPolicyTests() {
+    using namespace iceland_cpu_gov;
+    CpuBandwidthPolicy bw;
+    // Idle stays low.
+    bw.update(false, false, 10u, 5u, 200u);
+    assert(!bw.busy && !bw.flat);
+
+    // Touch immediately asserts both busy and flat.
+    bw.update(false, true, 5u, 5u, 10u);
+    assert(bw.busy && bw.flat);
+
+    // Holds across brief quiet (< 600 ms), then drops at >= 600 ms.
+    bw.update(false, false, 10u, 10u, 500u);
+    assert(bw.busy && bw.flat);
+    bw.update(false, false, 10u, 10u, 100u);
+    assert(!bw.busy && !bw.flat);
+
+    // High single-cluster load (>= 55%) asserts flat (and busy invariant).
+    bw.update(false, false, 60u, 0u, 200u);
+    assert(bw.busy && bw.flat);
+    // Stays flat while >= 35% (hysteresis).
+    bw.update(false, false, 40u, 0u, 1000u);
+    assert(bw.busy && bw.flat);
+    // Drops flat & busy after 600 ms below leave thresholds.
+    bw.update(false, false, 10u, 10u, 600u);
+    assert(!bw.busy && !bw.flat);
+
+    // Dual-cluster moderate load (45% / 30%) asserts flat.
+    bw.update(false, false, 45u, 30u, 200u);
+    assert(bw.busy && bw.flat);
+    // Stays flat at 35% / 25%.
+    bw.update(false, false, 35u, 25u, 1000u);
+    assert(bw.busy && bw.flat);
+
+    // Medium single-cluster load (35%) asserts busy only.
+    bw.reset();
+    bw.update(false, false, 35u, 0u, 200u);
+    assert(bw.busy && !bw.flat);
+    bw.update(false, false, 20u, 0u, 1000u);
+    assert(bw.busy && !bw.flat);
+    bw.update(false, false, 10u, 0u, 600u);
+    assert(!bw.busy && !bw.flat);
+
+    // Dark display drops immediately when below dark thresholds (50% / 75%).
+    bw.update(false, true, 80u, 80u, 100u);
+    assert(bw.busy && bw.flat);
+    bw.update(true, true, 40u, 40u, 10u);
+    assert(!bw.busy && !bw.flat);
+    bw.update(true, false, 55u, 0u, 10u);
+    assert(bw.busy && !bw.flat);
+    bw.update(true, false, 75u, 0u, 10u);
+    assert(bw.busy && bw.flat);
+    bw.update(true, false, 49u, 0u, 10u);
+    assert(!bw.busy && !bw.flat);
+
+    std::puts("CPU bandwidth policy tests passed");
+}
+
 int main() {
     firmwareTests();
     policyTests();
     idleBackoffTests();
+    bandwidthPolicyTests();
 }

@@ -8,7 +8,7 @@ cleanup_policy_tests() {
         "$tempdir/CpuPolicyTest" "$tempdir/CpuIdlePolicyTest" "$tempdir/BatteryIdlePolicyTest" \
         "$tempdir/IdleRefreshPolicyTest" "$tempdir/LlccPolicyTest" "$tempdir/WifiWaitPolicyTest" \
         "$tempdir/GpuPolicyTest" "$tempdir/MetalHudPolicyTest" \
-        "$tempdir/OskPolicyTest" "$tempdir/TapAutoPolicyTest" "$tempdir/TurnipMetalDisplayTest" \
+        "$tempdir/OskPolicyTest" "$tempdir/TapAutoPolicyTest" "$tempdir/TurnipMetalDisplayTest" "$tempdir/VolumeBacklightCurveTest" \
         "$tempdir/PadMonitor" "$tempdir/PadFpsHud" "$tempdir/PreemptA840Test" "$tempdir/ArmCpuBridgeTest" \
         "$tempdir/CpuIdleBridgeTest" "$tempdir/QcomOwnerLockTest"
     rm -rf "$tempdir/stubs"
@@ -37,7 +37,7 @@ python3 tests/Y700CompatContractTest.py
 python3 tests/Y700ProfileTest.py
 python3 tests/Y700FullImageTest.py
 
-for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest TapAutoPolicyTest TurnipMetalDisplayTest; do
+for suite in CpuPolicyTest CpuIdlePolicyTest BatteryIdlePolicyTest IdleRefreshPolicyTest LlccPolicyTest WifiWaitPolicyTest GpuPolicyTest MetalHudPolicyTest OskPolicyTest TapAutoPolicyTest TurnipMetalDisplayTest VolumeBacklightCurveTest; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
         "tests/$suite.cpp" -o "$tempdir/$suite"
     "$tempdir/$suite"

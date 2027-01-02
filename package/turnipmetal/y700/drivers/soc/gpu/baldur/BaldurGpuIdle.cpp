@@ -165,6 +165,7 @@ int gFollow = 1;                       // atomic: kern.baldur_gpu.active
 BaldurLoad gLoad;
 BaldurBoost gBoost;
 int gLevel;                    // the row in force, 0 not known
+uint32_t gCurMhz;              // atomic: cached MHz of gLevel for telemetry
 bool gFinger, gRush;           // atomic: the touch screen's answer; somebody wants the ceiling now
 // baldur-gpu-top, under gLock but for the atomics.
 uint32_t (*gTopKhz)(void *, uint32_t);   // every row's clock; null: the part is off
@@ -289,6 +290,11 @@ void share() {
 // Whether the row moves while work runs (baldur-gpu-active=1, baldur-gpu-top).
 bool moves() { return gKhz || gTopKhz; }
 
+void updateCurMhz(uint32_t row) {
+    const uint32_t khz = row ? (gTopKhz ? gTopKhz(gContext, row) : (gKhz ? gKhz(gContext, row) : 0)) : 0;
+    __atomic_store_n(&gCurMhz, khz / 1000, __ATOMIC_RELAXED);
+}
+
 // The row is above the start's from now on, or it is not. Under gLock.
 void raised(bool above) {
     if (above == (gRaisedNs != 0)) return;
@@ -316,6 +322,7 @@ bool vote(uint32_t level) {
     if (rc) IOLog("BaldurGpu: the vote for perf row %u failed (%#x): the row stays unknown, no more GMU votes\n", level, rc);
     trace(baldur_wake::Step::gpuRow, level | (rc ? 0x300u : 0x100u));
     __atomic_store_n(&gLevel, rc ? 0 : int(level), __ATOMIC_RELAXED);
+    updateCurMhz(rc ? 0 : level);
     raised(!rc && level > gHigh);
     return rc == kIOReturnSuccess;
 }
@@ -369,6 +376,7 @@ void startsAgain() {
     gIdle.stopped = false;
     __atomic_store_n(&gRow, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&gLevel, int(gHigh), __ATOMIC_RELAXED);
+    updateCurMhz(gHigh);
     raised(false);
     gLoad.forget();
     gHostLow = false;
@@ -450,6 +458,7 @@ void goOff() {
         gOffUs = uint32_t((now - began) / 1000);
         if (gOffUs > gOffMost) gOffMost = gOffUs;
         __atomic_store_n(&gLevel, 0, __ATOMIC_RELAXED);
+        updateCurMhz(0);
         return;
     }
     if (result == BaldurGpuRestResult::NotNow) {
@@ -953,6 +962,14 @@ void baldurGpuIdleLate() {
     if (__atomic_load_n(&gLevel, __ATOMIC_RELAXED) != __atomic_load_n(&gAim, __ATOMIC_RELAXED)) rushNow();
 }
 
+extern "C" void baldur_gpu_late(void) {
+    baldurGpuIdleLate();
+}
+
+extern "C" uint32_t baldur_gpu_cur_mhz(void) {
+    return __atomic_load_n(&gCurMhz, __ATOMIC_RELAXED);
+}
+
 // Armed only after baldurGpuIdleWatch. Wake even on the low row or after
 // the last failed vote. A firmware fault never sets the CP's gTold.
 void baldurGpuIdleFirmware() {
@@ -1108,6 +1125,7 @@ bool baldurGpuIdleScale(uint32_t (*khz)(void *, uint32_t), bool (*counter)(void 
     // The first look may have voted the lowest row already.
     if (gIdle.row == BaldurGpuIdle::Row::Low) (void)counter(gContext, false);
     __atomic_store_n(&gKhz, khz, __ATOMIC_RELEASE);
+    if (gLevel > 0) updateCurMhz(uint32_t(gLevel));
     const uint32_t row = BaldurLoad::floor(gHigh, [](uint32_t i) { return gKhz(gContext, i); });
     IOLockUnlock(gLock);
     for (auto *oid : activeControls) sysctl_register_oid(oid);
@@ -1133,6 +1151,7 @@ bool baldurGpuIdleTop(uint32_t (*khz)(void *, uint32_t), bool (*arm)(), bool (*s
     gArmClock = arm;
     gSampleClock = sample;
     gTopRow = row < 0 ? 0 : row;
+    if (gLevel > 0) updateCurMhz(uint32_t(gLevel));
     IOLockUnlock(gLock);
     if (row < 0) {
         IOLog("BaldurGpu: baldur-gpu-top=%u is no row's clock: no row above the start's\n", mhz);

@@ -41,6 +41,7 @@
 
 extern "C" {
 #include "LidClamshell.h"
+#include "IcelandBacklightCurve.h"
 extern kmod_info_t g_kernel_kmod_info;
 extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 int iceland_dpu_ubwc_live_test(uint64_t user_va, uint32_t size, uint32_t static_val,
@@ -79,14 +80,16 @@ constexpr uint32_t kPullUp          = 3u;
 constexpr uint8_t  kKtzAddr         = 0x11u;
 constexpr uint8_t  kRegDeviceId     = 0x00u;
 constexpr uint8_t  kRegBlEnable     = 0x01u;
+constexpr uint8_t  kRegBlCfg1       = 0x02u;
+constexpr uint8_t  kRegBlCfg2       = 0x03u;
 constexpr uint8_t  kRegBrtLsb       = 0x04u;
 constexpr uint8_t  kRegBrtMsb       = 0x05u;
 
-constexpr uint32_t kMaxLevel        = 3542u; // Stock manual ceiling (12-bit KTZ8869)
-constexpr uint32_t kDefaultLevel    = 1417u;
-constexpr uint32_t kMinNits         = 2u;
-constexpr uint32_t kMidNits         = 180u;
-constexpr uint32_t kMaxNits         = 600u;
+constexpr uint32_t kMaxLevel        = iceland_backlight::kMaxLevel;
+constexpr uint32_t kDefaultLevel    = iceland_backlight::kDefaultLevel;
+constexpr uint32_t kMinNits         = iceland_backlight::kMinNits;
+constexpr uint32_t kMidNits         = iceland_backlight::kMidNits;
+constexpr uint32_t kMaxNits         = iceland_backlight::kMaxNits;
 constexpr uint32_t kStepMs          = 16u;
 
 struct I2cBus {
@@ -251,12 +254,14 @@ bool ktzReadReg(const I2cBus &b, uint8_t reg, uint8_t *val) {
     return ok;
 }
 
-bool ktzReadState(unsigned idx, uint8_t *id, uint8_t *en, uint32_t *lvl) {
+bool ktzReadState(unsigned idx, uint8_t *id, uint8_t *en, uint8_t *cfg1, uint8_t *cfg2, uint32_t *lvl) {
     uint8_t lsb = 0, msb = 0;
     const bool ok = ktzReadReg(kBuses[idx], kRegDeviceId, id) &&
                     ktzReadReg(kBuses[idx], kRegBlEnable, en) &&
                     ktzReadReg(kBuses[idx], kRegBrtLsb, &lsb) &&
                     ktzReadReg(kBuses[idx], kRegBrtMsb, &msb);
+    if (cfg1) (void)ktzReadReg(kBuses[idx], kRegBlCfg1, cfg1);
+    if (cfg2) (void)ktzReadReg(kBuses[idx], kRegBlCfg2, cfg2);
     *lvl = ((uint32_t)msb << 4) | (lsb & 0x0fu);
     return ok;
 }
@@ -337,8 +342,7 @@ class IcelandBacklight : public IOService {
         if (r >> 63) self->beginFade((uint32_t)((r >> 16) & 0xffffu), (uint32_t)(r & 0xffffu));
         int steps = __atomic_exchange_n(&gKeySteps, 0, __ATOMIC_ACQ_REL);
         if (steps) {
-            int goal = (int)self->to + (steps > 16 ? 16 : steps < -16 ? -16 : steps) * 210;
-            uint32_t out = goal < 180 ? 180u : goal > (int)kMaxLevel ? kMaxLevel : (uint32_t)goal;
+            uint32_t out = iceland_backlight::stepLevel(self->to, steps);
             self->beginFade(out, 0);
             self->publishParams(out);
         }
@@ -415,7 +419,7 @@ class IcelandBacklight : public IOService {
         OSNumber *nCur = OSNumber::withNumber(val, 32);
         OSNumber *mMin = OSNumber::withNumber(kMinNits * 1000ULL, 32);
         OSNumber *mMax = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
-        OSNumber *mCur = OSNumber::withNumber((uint64_t)val * kMaxNits * 1000ULL / kMaxLevel, 32);
+        OSNumber *mCur = OSNumber::withNumber(iceland_backlight::milliNitsForLevel(val), 32);
         if (brt && mn && params && nMin && nMax && nCur && mMin && mMax && mCur) {
             brt->setObject("min", nMin); brt->setObject("max", nMax); brt->setObject("value", nCur);
             mn->setObject("min", mMin); mn->setObject("max", mMax); mn->setObject("value", mCur);
@@ -429,19 +433,19 @@ class IcelandBacklight : public IOService {
     }
 
     void publishCalibration() {
-        const int32_t table[3] = { (int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16) };
+        const auto &table = iceland_backlight::kMarketingTable;
         if (OSData *d = OSData::withBytes(table, sizeof(table))) { setProperty("backlight-marketing-table", d); d->release(); }
-        if (OSData *d = OSData::withBytes(&table[2], sizeof(table[2]))) { setProperty("LmaxProduct", d); d->release(); }
+        if (OSData *d = OSData::withBytes(&table[16], sizeof(table[16]))) { setProperty("LmaxProduct", d); d->release(); }
         if (OSNumber *n = OSNumber::withNumber(kMinNits, 32)) { setProperty("LminProduct", n); n->release(); }
         if (OSNumber *n = OSNumber::withNumber(kMidNits, 32)) { setProperty("LmidProduct", n); n->release(); }
         OSDictionary *cal = OSDictionary::withCapacity(6);
         if (cal) {
             const struct { const char *k; uint32_t v; } f[] = {
-                {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
-                {"lMinPanel",   kMinNits}, {"lMidPanel",   kMidNits}, {"lMaxPanel",   kMaxNits},
+                {"lMinProduct", (uint32_t)table[0]},  {"lMidProduct", (uint32_t)table[8]},  {"lMaxProduct", (uint32_t)table[16]},
+                {"lMinPanel",   (uint32_t)table[0]},  {"lMidPanel",   (uint32_t)table[8]},  {"lMaxPanel",   (uint32_t)table[16]},
             };
             for (const auto &it : f) {
-                if (OSNumber *n = OSNumber::withNumber((uint64_t)it.v << 16, 32)) {
+                if (OSNumber *n = OSNumber::withNumber(it.v, 32)) {
                     cal->setObject(it.k, n);
                     n->release();
                 }
@@ -513,13 +517,13 @@ public:
 
         for (unsigned i = 0; i < 2u; ++i) {
             setupBusPins(kBuses[i]);
-            uint8_t id = 0, en = 0;
+            uint8_t id = 0, en = 0, cfg1 = 0, cfg2 = 0;
             uint32_t lvl = 0;
-            if (ktzReadState(i, &id, &en, &lvl)) {
+            if (ktzReadState(i, &id, &en, &cfg1, &cfg2, &lvl)) {
                 gIcUsable[i] = true;
                 gInitLevel[i] = (int32_t)lvl;
-                iceland_power_log("[backlight] KTZ8869 %s: id=0x%02x en=0x%02x level=%u\n",
-                                  kBuses[i].name, id, en, lvl);
+                iceland_power_log("[backlight] KTZ8869 %s: id=0x%02x en=0x%02x cfg1=0x%02x cfg2=0x%02x level=%u\n",
+                                  kBuses[i].name, id, en, cfg1, cfg2, lvl);
             } else {
                 gIcUsable[i] = false;
                 gInitLevel[i] = -1;
@@ -688,14 +692,8 @@ public:
         uint32_t goal = __atomic_load_n(&gCurrentLevel, __ATOMIC_ACQUIRE);
         uint32_t ms = 0;
         if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
-            int32_t fixed = (int32_t)nits->unsigned32BitValue();
-            if (fixed <= 0) {
-                goal = 0;
-            } else {
-                uint64_t scale = (uint64_t)kMaxNits << 16;
-                uint64_t sc = ((uint64_t)fixed * kMaxLevel + scale / 2ULL) / scale;
-                goal = sc < 1 ? 1u : (sc > kMaxLevel ? kMaxLevel : (uint32_t)sc);
-            }
+            const int32_t fixed = (int32_t)nits->unsigned32BitValue();
+            goal = iceland_backlight::levelForNits(fixed);
         } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
             int32_t v = (int32_t)brt->unsigned32BitValue();
             goal = v < 0 ? 0u : ((uint32_t)v > kMaxLevel ? kMaxLevel : (uint32_t)v);

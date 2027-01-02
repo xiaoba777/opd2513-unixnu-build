@@ -33,6 +33,8 @@ void iceland_cpufreq_probe(void);
 void iceland_cpufreq_sleep(bool entering);
 void iceland_input_boost(uint32_t ms);
 void iceland_gpu_input_boost(uint32_t ms) __attribute__((weak_import));
+void baldur_gpu_cpu_busy(bool busy) __attribute__((weak_import));
+void baldur_gpu_cpu_flat(bool flat) __attribute__((weak_import));
 void iceland_gpu_activity_notify(uint32_t busyPct);
 int32_t iceland_soc_max_temp_deci(void);
 int32_t iceland_cpu_temp_deci(unsigned domain);
@@ -698,6 +700,9 @@ void cpufreqWorker(void *arg, wait_result_t) {
                           cpuDarkEnabled ? 1u : 0u);
 
         bool throttled[2] = {};
+        iceland_cpu_gov::CpuBandwidthPolicy bwPolicy{};
+        bool lastBwBusy = false;
+        bool lastBwFlat = false;
         uint64_t lastThermalUpNs = 0;
         uint64_t lastLogNs = 0;
         uint64_t lastLoopNs = nowNs();
@@ -707,6 +712,15 @@ void cpufreqWorker(void *arg, wait_result_t) {
         // Adaptive 200 ms..idle_ms thermal guard, ceiling enforcement, and telemetry loop (csw handles scaling).
         for (;;) {
             if (__atomic_load_n(&gCpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
+                bwPolicy.reset();
+                if (lastBwFlat) {
+                    lastBwFlat = false;
+                    if (&baldur_gpu_cpu_flat) baldur_gpu_cpu_flat(false);
+                }
+                if (lastBwBusy) {
+                    lastBwBusy = false;
+                    if (&baldur_gpu_cpu_busy) baldur_gpu_cpu_busy(false);
+                }
                 for (unsigned d = 0; d < scanDomains; ++d) {
                     if (!gSched.domains[d].count || !gSched.fcLock[d]) continue;
                     FcGuard guard(gSched.fcLock[d]);
@@ -770,6 +784,17 @@ void cpufreqWorker(void *arg, wait_result_t) {
             const bool gpuLight  = (nowAbs < __atomic_load_n(&gGpuLightUntilAbs, __ATOMIC_ACQUIRE));
             const bool inputActive = (nowAbs < __atomic_load_n(&gTracker.inputBoostUntilAbs, __ATOMIC_ACQUIRE));
             const bool isDark = (&iceland_backlight_is_dark && iceland_backlight_is_dark());
+            const uint32_t d0Util = __atomic_load_n(&gCpuLiveUtilPct[0], __ATOMIC_RELAXED);
+            const uint32_t d1Util = __atomic_load_n(&gCpuLiveUtilPct[1], __ATOMIC_RELAXED);
+            bwPolicy.update(isDark, inputActive, d0Util, d1Util, dtMs);
+            if (bwPolicy.busy != lastBwBusy) {
+                lastBwBusy = bwPolicy.busy;
+                if (&baldur_gpu_cpu_busy) baldur_gpu_cpu_busy(lastBwBusy);
+            }
+            if (bwPolicy.flat != lastBwFlat) {
+                lastBwFlat = bwPolicy.flat;
+                if (&baldur_gpu_cpu_flat) baldur_gpu_cpu_flat(lastBwFlat);
+            }
             const bool darkCapHeld = cpuDarkEnabled && !inputActive && darkCap.hold(isDark, peakUtilPct, dtMs);
             const auto limits = iceland_cpu_gov::cpuLimits(pMode, thUnlock);
 
@@ -913,11 +938,13 @@ extern "C" void iceland_input_boost(uint32_t ms) {
     if (__atomic_load_n(&gSched.fastSwitchReady, __ATOMIC_ACQUIRE) != 0u) {
         CallbackScope scope;
         if (scope.admitted) {
+            const uint64_t prevUntil = __atomic_load_n(&gTracker.inputBoostUntilAbs, __ATOMIC_RELAXED);
             gTracker.boostInput(nowAbs, absFromMs(clampedMs));
             __atomic_fetch_add(&gSched.inputBoosts, 1u, __ATOMIC_RELAXED);
             raiseToBoost(nowAbs);
-            if (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
-                &iceland_backlight_is_dark && iceland_backlight_is_dark()) {
+            if (nowAbs >= prevUntil ||
+                (__atomic_load_n(&gCpuDarkEnabled, __ATOMIC_RELAXED) != 0u &&
+                 &iceland_backlight_is_dark && iceland_backlight_is_dark())) {
                 thread_wakeup(event_t(&gBoostWait));
             }
         }

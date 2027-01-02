@@ -23,6 +23,7 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
 #include "GeniI2c.h"
 #include "IcelandTfa98xx.h"
+#include "IcelandVolumeCurve.h"
 #include "IcelandMicHw.h"
 #include "ShengAdsp.h"
 #include "ShengGpr.h"
@@ -601,15 +602,15 @@ void syncPlayback(AudioCtx *a) {
 //   1. 4th-order Butterworth HPF (2 cascaded biquads, Q30 coeffs / Q12 state):
 //      - Default 60 Hz (-16.6 dB @ 30 Hz: protects micro-woofer excursion while unlocking deep 60-120 Hz bass)
 //      - Boot-arg audio-hp=130 or audio-hp=150 selects stricter HPF; audio-hp=0 bypasses DSP chain.
-//   2. Stereo-linked 2.5:1 compressor over -24 dBFS (2068/32768) with +6.5 dB makeup (runs BEFORE EQ & exciter).
-//   3. Psychoacoustic sub-bass harmonic exciter (MaxxBass-style, 45-115 Hz LPF -> soft full-wave harmonic
+//   2. Psychoacoustic sub-bass harmonic exciter (MaxxBass-style, 45-115 Hz LPF -> soft full-wave harmonic
 //      generator -> 195 Hz BPF Q=0.90) synthesizing audible 120-260 Hz 2nd/3rd bass harmonics for micro-woofers
 //      with zero vocal distortion and zero DC offset.
-//   4. 4-band bold bass-forward tablet speaker EQ (-1.5 dB headroom trim, ~+12 dB net bass-to-mid contrast):
+//   3. 4-band bold bass-forward tablet speaker EQ (-1.5 dB headroom trim, ~+12 dB net bass-to-mid contrast):
 //      - 115 Hz +9.0 dB low shelf (S=0.78): massive deep low-end foundation
 //      - 175 Hz +5.5 dB bell (Q=0.80): tactile 4-woofer chest punch
 //      - 1.8 kHz -4.0 dB bell (Q=0.65): wide chassis midrange dip so bass truly stands out
 //      - 10.5 kHz +1.5 dB high shelf (S=0.707): crisp vocal & cymbal air
+//   4. Slewed Q14 perceptual volume curve correction (compensates ShengAudio.driver's -36*(1-s)^2 taper).
 //   5. Smooth peak soft-limiter (knee -3.1 dBFS = 23000, asymptotic ceiling -1.0 dBFS = 29204, zero TFA9866 clipping).
 static const int64_t kHp60Q30[2][5] = {
     { 1065990377LL, -2131980755LL, 1065990377LL, -2131947876LL, 1058271809LL },
@@ -635,20 +636,14 @@ static const int64_t kSubLp115Q30[1][5] = {
 static const int64_t kSubBp195Q30[1][5] = {
     {   15012006LL,           0LL,  -15012006LL, -2116769861LL, 1043717813LL }, // 195 Hz Q=0.90 BPF
 };
-static const uint16_t kCompGainQ14[33] = {
-    34627u, 34627u, 34627u, 27308u, 22979u, 20100u, 18017u, 16425u,
-    15161u, 14126u, 13261u, 12524u, 11887u, 11329u, 10837u, 10397u,
-    10002u,  9645u,  9320u,  9022u,  8749u,  8496u,  8263u,  8045u,
-     7842u,  7653u,  7475u,  7307u,  7149u,  7001u,  6860u,  6726u,
-     6599u,
-};
 static int64_t  gHpState[2][2][4];
 static int64_t  gEqState[2][4][4];
 static int64_t  gSubLpState[1][4];
 static int64_t  gSubBpState[1][4];
-static uint32_t gCompEnvQ16 = 0;
 static uint32_t gQuietCount = 0;
 static uint32_t gGateQ12 = 4096u;
+static uint32_t gVolCorrQ14 = 16384u;
+static uint32_t gVolTargetQ14 = 16384u;
 static uint32_t gSpeakerHpHz = 60u;
 
 static void resetSpeakerDsp() {
@@ -656,9 +651,9 @@ static void resetSpeakerDsp() {
     memset(gEqState, 0, sizeof(gEqState));
     memset(gSubLpState, 0, sizeof(gSubLpState));
     memset(gSubBpState, 0, sizeof(gSubBpState));
-    gCompEnvQ16 = 0u;
     gQuietCount = 0u;
     gGateQ12 = 4096u;
+    gVolCorrQ14 = gVolTargetQ14;
 }
 
 static inline int64_t runBiquads(int64_t x, int64_t (*st)[4], const int64_t (*k)[5], unsigned count) {
@@ -688,13 +683,31 @@ static inline int16_t softLimitSample(int32_t v) {
     return (int16_t)(neg ? -a : a);
 }
 
+static inline uint32_t stepVolCorrQ14() {
+    if (gVolCorrQ14 < gVolTargetQ14) {
+        const uint32_t diff = gVolTargetQ14 - gVolCorrQ14;
+        gVolCorrQ14 += (diff < 32u) ? diff : 32u;
+    } else if (gVolCorrQ14 > gVolTargetQ14) {
+        const uint32_t diff = gVolCorrQ14 - gVolTargetQ14;
+        gVolCorrQ14 -= (diff < 32u) ? diff : 32u;
+    }
+    return gVolCorrQ14;
+}
+
 static inline void processSpeakerPair(int16_t &lSample, int16_t &rSample) {
-    if (gSpeakerHpHz == 0u) return;
-    // True silence gate: prevent +6.5 dB idle compressor makeup from amplifying dither or IIR tails
+    const uint32_t volQ14 = stepVolCorrQ14();
+    if (gSpeakerHpHz == 0u) {
+        const int32_t lo = (int32_t)(((int64_t)lSample * (int64_t)volQ14 + (lSample >= 0 ? 8192LL : -8192LL)) >> 14);
+        const int32_t ro = (int32_t)(((int64_t)rSample * (int64_t)volQ14 + (rSample >= 0 ? 8192LL : -8192LL)) >> 14);
+        lSample = softLimitSample(lo);
+        rSample = softLimitSample(ro);
+        return;
+    }
+    // True silence gate: close idle IIR tails without chopping very quiet 1-bar playback.
     const int32_t inAbsL = lSample < 0 ? -lSample : lSample;
     const int32_t inAbsR = rSample < 0 ? -rSample : rSample;
     const int32_t inMag = inAbsL > inAbsR ? inAbsL : inAbsR;
-    if (inMag < 10) {
+    if (inMag < 2) {
         if (gQuietCount < 4800u) gQuietCount++; // ~100 ms hold before closing gate
         if (gQuietCount >= 4800u) {
             if (gGateQ12 > 8u) {
@@ -705,7 +718,6 @@ static inline void processSpeakerPair(int16_t &lSample, int16_t &rSample) {
                 memset(gEqState, 0, sizeof(gEqState));
                 memset(gSubLpState, 0, sizeof(gSubLpState));
                 memset(gSubBpState, 0, sizeof(gSubBpState));
-                gCompEnvQ16 = 0u;
                 lSample = 0;
                 rSample = 0;
                 return;
@@ -724,31 +736,7 @@ static inline void processSpeakerPair(int16_t &lSample, int16_t &rSample) {
     int64_t lx = runBiquads((int64_t)lSample << 12, gHpState[0], hpK, 2u);
     int64_t rx = runBiquads((int64_t)rSample << 12, gHpState[1], hpK, 2u);
 
-    // 2. Stereo-linked 2.5:1 compressor BEFORE bass EQ & exciter so bass kicks keep full dynamic punch
-    int32_t lAbs = (int32_t)((lx >= 0 ? lx : -lx) >> 12);
-    int32_t rAbs = (int32_t)((rx >= 0 ? rx : -rx) >> 12);
-    int32_t mag = (lAbs > rAbs) ? lAbs : rAbs;
-    if (mag > 32768) mag = 32768;
-    const uint32_t magQ16 = (uint32_t)mag << 16;
-    if (magQ16 > gCompEnvQ16) {
-        gCompEnvQ16 += (magQ16 - gCompEnvQ16) >> 7;
-    } else {
-        gCompEnvQ16 -= (gCompEnvQ16 - magQ16) >> 13;
-    }
-    const uint32_t eLin = gCompEnvQ16 >> 16;
-    const uint32_t idx = eLin >> 10;
-    uint32_t gQ14;
-    if (idx >= 32u) {
-        gQ14 = kCompGainQ14[32];
-    } else {
-        const int32_t g0 = kCompGainQ14[idx];
-        const int32_t g1 = kCompGainQ14[idx + 1u];
-        gQ14 = (uint32_t)(g0 + (((g1 - g0) * (int32_t)(eLin & 1023u)) >> 10));
-    }
-    lx = (lx * (int64_t)gQ14 + (lx >= 0 ? 8192LL : -8192LL)) >> 14;
-    rx = (rx * (int64_t)gQ14 + (rx >= 0 ? 8192LL : -8192LL)) >> 14;
-
-    // 3. Psychoacoustic sub-bass harmonic exciter (MaxxBass-style):
+    // 2. Psychoacoustic sub-bass harmonic exciter (MaxxBass-style):
     //    Isolate 45-115 Hz sub-bass, softly rectify to synthesize warm 2nd/3rd harmonics (120-260 Hz),
     //    bandpass at 195 Hz (strips DC + keeps vocals untouched), and blend into both channels.
     const int64_t mono = (lx + rx) >> 1;
@@ -756,11 +744,11 @@ static inline void processSpeakerPair(int16_t &lSample, int16_t &rSample) {
     const int64_t subAbs = (sub >= 0) ? sub : -sub;
     const int64_t shaped = (subAbs * 67108864LL) / (subAbs + 67108864LL);
     const int64_t harm = runBiquads(shaped, gSubBpState, kSubBp195Q30, 1u);
-    const int64_t harmMix = (harm * 9LL) >> 3;
+    const int64_t harmMix = (harm * 7LL) >> 3;
     lx += harmMix;
     rx += harmMix;
 
-    // 4. -1.5 dB headroom trim + 4-band bold bass-forward tablet speaker EQ (before soft-limiter)
+    // 3. -1.5 dB headroom trim + 4-band bold bass-forward tablet speaker EQ (before volume trim & soft-limiter)
     lx = (lx * 27LL) >> 5;
     rx = (rx * 27LL) >> 5;
     lx = runBiquads(lx, gEqState[0], kToneEqQ30, 4u);
@@ -771,7 +759,11 @@ static inline void processSpeakerPair(int16_t &lSample, int16_t &rSample) {
         rx = (rx * (int64_t)gGateQ12) >> 12;
     }
 
-    // 4. Smooth peak soft-limiter (ceiling -1.0 dBFS = 29204)
+    // 4. Slewed Q14 perceptual volume curve correction
+    lx = (lx * (int64_t)volQ14 + (lx >= 0 ? 8192LL : -8192LL)) >> 14;
+    rx = (rx * (int64_t)volQ14 + (rx >= 0 ? 8192LL : -8192LL)) >> 14;
+
+    // 5. Smooth peak soft-limiter (ceiling -1.0 dBFS = 29204)
     const int32_t lo = (int32_t)((lx + (lx >= 0 ? 2048LL : -2048LL)) >> 12);
     const int32_t ro = (int32_t)((rx + (rx >= 0 ? 2048LL : -2048LL)) >> 12);
     lSample = softLimitSample(lo);
@@ -810,6 +802,9 @@ bool submitPeriod(AudioCtx *a, uint64_t n) {
             if (longest >= 64u && loud) a->ctl->out_holes = a->ctl->out_holes + 1;
         }
         notePeak(tmp, kPeriodFrames * kChannels);
+        const ShengAudioDiag *diag = reinterpret_cast<const ShengAudioDiag *>(
+            reinterpret_cast<const uint8_t *>(a->ctl) + SHENG_AUDIO_DIAG_OFFSET);
+        gVolTargetQ14 = (diag->loads > 0u) ? iceland_audio::volumeCorrQ14(diag->volume_milli) : 16384u;
         for (uint32_t i = 0; i < kPeriodFrames; ++i) {
             processSpeakerPair(tmp[2u * i + 0u], tmp[2u * i + 1u]);
         }

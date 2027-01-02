@@ -206,4 +206,77 @@ struct CpuDarkCapPolicy {
     }
 };
 
+struct CpuBandwidthPolicy {
+    static constexpr uint32_t kBusyEnterPct = 35u;
+    static constexpr uint32_t kBusyLeavePct = 20u;
+    static constexpr uint32_t kFlatEnterPct = 55u;
+    static constexpr uint32_t kFlatLeavePct = 35u;
+    static constexpr uint32_t kDualDom0Pct = 45u;
+    static constexpr uint32_t kDualDom1Pct = 30u;
+    static constexpr uint32_t kHoldMs = 600u;
+
+    bool busy = false;
+    bool flat = false;
+    uint32_t busyQuietMs = 0u;
+    uint32_t flatQuietMs = 0u;
+
+    void reset() {
+        busy = false;
+        flat = false;
+        busyQuietMs = 0u;
+        flatQuietMs = 0u;
+    }
+
+    void update(bool dark, bool inputActive, uint32_t dom0UtilPct, uint32_t dom1UtilPct, uint32_t dtMs) {
+        const uint32_t peak = dom0UtilPct > dom1UtilPct ? dom0UtilPct : dom1UtilPct;
+        if (dark) {
+            const bool wantBusy = (peak >= 50u);
+            const bool wantFlat = (peak >= 75u);
+            busy = wantBusy;
+            flat = wantFlat;
+            busyQuietMs = 0u;
+            flatQuietMs = 0u;
+        } else {
+            const bool enterBusy = inputActive || peak >= kBusyEnterPct;
+            const bool stayBusy = inputActive || peak >= kBusyLeavePct;
+            if (enterBusy) {
+                busy = true;
+                busyQuietMs = 0u;
+            } else if (busy) {
+                if (stayBusy) {
+                    busyQuietMs = 0u;
+                } else {
+                    const uint32_t remain = kHoldMs - busyQuietMs;
+                    busyQuietMs += dtMs < remain ? dtMs : remain;
+                    if (busyQuietMs >= kHoldMs) {
+                        busy = false;
+                        busyQuietMs = 0u;
+                    }
+                }
+            }
+
+            const bool enterFlat = inputActive || peak >= kFlatEnterPct ||
+                                   (dom0UtilPct >= kDualDom0Pct && dom1UtilPct >= kDualDom1Pct);
+            const bool stayFlat = inputActive || peak >= kFlatLeavePct ||
+                                  (dom0UtilPct >= kFlatLeavePct && dom1UtilPct >= 25u);
+            if (enterFlat) {
+                flat = true;
+                flatQuietMs = 0u;
+            } else if (flat) {
+                if (stayFlat) {
+                    flatQuietMs = 0u;
+                } else {
+                    const uint32_t remain = kHoldMs - flatQuietMs;
+                    flatQuietMs += dtMs < remain ? dtMs : remain;
+                    if (flatQuietMs >= kHoldMs) {
+                        flat = false;
+                        flatQuietMs = 0u;
+                    }
+                }
+            }
+        }
+        if (flat) busy = true;
+    }
+};
+
 } // namespace iceland_cpu_gov

@@ -15,6 +15,9 @@ extern "C" {
 // Both are required by this Y700 4K image: the OPD battery probe provides the
 // battery temperature, and the Y700 GPU idle driver consumes the heat reading.
 void baldur_gpu_heat(int32_t milliC, uint64_t ms, bool warm);
+void baldur_gpu_touch_down(void);
+void baldur_gpu_late(void);
+uint32_t baldur_gpu_cur_mhz(void);
 int32_t iceland_battery_temp_deci(void);
 }
 
@@ -45,6 +48,8 @@ constexpr int32_t kGpuTempUnavailable = -1000;
 // The Y700 idle top consumes one GPU heat reading per second, with the
 // battery at its 42.0 C limit (2 C hysteresis) suppressing the top.
 constexpr uint64_t kGpuHeatPeriodMs = 1000ULL;
+constexpr uint64_t kTouchBoostPeriodMs = 50ULL;
+constexpr uint32_t kLateFrameWaitUs = 4000u;
 constexpr int32_t kBatteryLimitDeci = 420;
 constexpr int32_t kBatteryClearDeci = 400;
 
@@ -59,7 +64,15 @@ IOMemoryMap *gGpuTsensMap;
 uintptr_t gGpuTsensBase;
 volatile uint32_t gGpuTsensState;
 volatile uint64_t gLastGpuHeatMs;
+volatile uint64_t gLastTouchBoostMs;
 volatile uint32_t gBatteryAtLimit;
+
+uint64_t nowMs()
+{
+    uint64_t ns = 0u;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000ULL;
+}
 
 constexpr int32_t tsensTenths(uint32_t word)
 {
@@ -162,7 +175,8 @@ void iceland_adreno840_irq_diag(uint32_t out[6])
 void iceland_gpu_display_latched(uint64_t latchAbs, uint32_t waitUs)
 {
     (void)latchAbs;
-    (void)waitUs;
+    if (waitUs >= kLateFrameWaitUs)
+        baldur_gpu_late();
 }
 
 uint64_t iceland_gpu_panel_sample(void)
@@ -185,7 +199,7 @@ void iceland_gpu_policy_telemetry(uint32_t out[2])
 
 uint32_t iceland_gpu_real_mhz(void)
 {
-    return 0u;
+    return baldur_gpu_cur_mhz();
 }
 
 void iceland_gpu_sleep(bool entering)
@@ -195,14 +209,23 @@ void iceland_gpu_sleep(bool entering)
 
 void iceland_gpu_input_boost(uint32_t ms)
 {
-    (void)ms;
+    if (ms == 0u)
+        return;
+    const uint64_t now = nowMs();
+    uint64_t previous = __atomic_load_n(&gLastTouchBoostMs, __ATOMIC_RELAXED);
+    if (previous && now < previous + kTouchBoostPeriodMs)
+        return;
+    if (!__atomic_compare_exchange_n(&gLastTouchBoostMs, &previous, now, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return;
+    baldur_gpu_touch_down();
 }
 
 void iceland_gpu_telemetry(uint32_t out[6])
 {
     if (!out)
         return;
-    out[0] = 0u;
+    out[0] = baldur_gpu_cur_mhz();
     out[1] = 0u;
     out[2] = 0u;
     const int32_t gpuDeci = readGpuTempDeci();
