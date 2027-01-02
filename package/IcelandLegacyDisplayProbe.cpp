@@ -12,6 +12,8 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <sys/proc.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
@@ -575,6 +577,8 @@ extern void iceland_camera_init(void);
 extern volatile uint32_t native_legacy_swapstat[16];
 extern volatile uint32_t native_legacy_formats[10];
 extern volatile uint64_t native_legacy_c2_stats[8];
+extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
+extern volatile uint64_t native_legacy_swap_timeouts __attribute__((weak_import));
 
 namespace {
 extern "C" void opd2513_log_putc(char c);
@@ -637,7 +641,31 @@ static void fb_dump_snap_b64(const volatile uint32_t *fb) {
     fb_opd_puts("\n===FB_SNAP_END===\n");
 }
 
+// Read counter deltas during known animation, not an idle desktop. A tick need
+// not notify a client; a direct flip is not a confirmed latch. Never wait for
+// the display work loop here: the reader may be diagnosing that very stall.
+int displayState(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    if (req->newptr) return EPERM;
+    char text[512];
+    const int n = snprintf(text, sizeof text,
+        "accepted=%u rejected=%u kicks=%u fence_waits=%u flips=%u latches=%u retired=%u "
+        "arms=%llu ticks=%llu stops=%llu late=%llu hz=%u reports=%llu notify_calls=%llu "
+        "last_error=%#llx timeouts=%llu",
+        unsigned(native_legacy_swap_accepted_count), unsigned(native_legacy_swap_rejected_count),
+        unsigned(native_legacy_swapstat[1]), unsigned(native_legacy_swapstat[6]),
+        unsigned(native_legacy_swapstat[9]), unsigned(native_legacy_swapstat[10]), unsigned(native_legacy_swapstat[11]),
+        (unsigned long long)vsyncEvents[0], (unsigned long long)vsyncEvents[1], (unsigned long long)vsyncEvents[2],
+        (unsigned long long)vsyncEvents[3], unsigned(vsyncHz),
+        (unsigned long long)native_legacy_c2_stats[3], (unsigned long long)native_legacy_c2_stats[5],
+        (unsigned long long)native_legacy_c2_stats[6],
+        &native_legacy_swap_timeouts ? (unsigned long long)native_legacy_swap_timeouts : 0ull);
+    return n < 0 || size_t(n) >= sizeof text ? ENOMEM : SYSCTL_OUT(req, text, size_t(n) + 1u);
+}
+SYSCTL_OID_MANUAL(_kern, OID_AUTO, iceland_display, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
+                  displayState, "A", "Swaps, flips, vsync and swap notices of the built-in display");
+
 void fbStatsReport(void *, wait_result_t) {
+    sysctl_register_oid(&sysctl__kern_iceland_display);
     unsigned wantSnap = 0;
     (void)PE_parse_boot_argn("fb-snap", &wantSnap, sizeof wantSnap);
     bool dumpedFirst = false;
@@ -647,7 +675,6 @@ void fbStatsReport(void *, wait_result_t) {
     uint64_t prevGpresDone = 0;
     uint64_t prevDirectFlips = 0;
     uint64_t prevVsyncSent = 0;
-    extern volatile uint32_t native_legacy_direct[9] __attribute__((weak_import));
     extern volatile int native_gpu_addon_stage __attribute__((weak_import));
     extern volatile int native_gpu_addon_status __attribute__((weak_import));
     extern volatile int native_gpu_addon_files __attribute__((weak_import));
