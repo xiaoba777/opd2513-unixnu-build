@@ -316,7 +316,7 @@ static void report(void *context, IOReturn result, void *device, IOHIDReportType
 		KbLog(@"by itself: first HID report id=%u length=%ld head=%02x", number, (long)length, length > 0 ? bytes[0] : 0);
 	}
 	const double ms = stamp * gTick;
-	const enum ka_touch what = result ? KA_NOTHING : ka_report(&gFingers, bytes, (size_t)length, ms, gWide, gHigh);
+	const enum ka_touch what = result || !bytes || length <= 0 ? KA_NOTHING : ka_report(&gFingers, bytes, (size_t)length, ms, gWide, gHigh);
 	const double x = gFingers.x, y = gFingers.y;
 
 	if (what != KA_NOTHING)
@@ -567,10 +567,14 @@ static void report(void *context, IOReturn result, void *device, IOHIDReportType
 		t->waiting -= counts;
 		[t note:@"; at %.0f ms%s: %s%s in %.1f ms", from - t->lift, counts ? "" : " (only asked)", field ? "a field" : pid ? "none" : "no answer",
 			secure ? ", secure" : "", KbNow() - from];
+		// A reply can race a new tap, a window transition or the timeout block.
+		// Never teach the per-app cache from a superseded hit test.
+		if (self->_open != t || KbNow() - t->lift > KA_LATE || t->facts.gone)
+			return;
 		// A chat's search field, a browser's address, say nothing of the fields that matter.
 		if (field && !t->facts.bar && (t->app->app.kind != KA_CHAT || t->facts.low))
 			learn(t->app, false, false, true);
-		if (!counts || self->_open != t)
+		if (!counts)
 			return;
 		t->facts.asked = t->facts.asked || pid;		// 0: it does not run, or the program did not answer it
 		t->facts.field = field;

@@ -49,6 +49,12 @@ static void fingers()
 	is("two fingers at once", end({ { 0, { { 0, { 100, 100 } }, { 1, { 200, 100 } } } }, { 50, {} } }), "de");
 	is("a second finger", end({ { 0, { { 0, { 100, 100 } } } }, { 20, { { 0, { 100, 100 } }, { 1, { 200, 100 } } } }, { 40, { { 0, { 100, 100 } } } }, { 60, {} } }), "d--e");
 	is("a second finger in a place before", end({ { 0, { { 1, { 100, 100 } } } }, { 20, { { 0, { 200, 100 } }, { 1, { 100, 100 } } } }, { 40, { { 1, { 100, 100 } } } }, { 60, {} } }), "d--e");
+	Screen replaced;
+	(void)replaced.put(0, {{0, {100, 100}}});
+	uint8_t next[62] = {3, 3, 2, 205, 12, 153, 25}; // Same slot and point, new contact ID.
+	next[61] = 1;
+	ka_report(&replaced.f, next, sizeof next, 20, 1000, 500);
+	is("a contact replaced in the same slot", std::to_string(replaced.put(40, {})), std::to_string(KA_END));
 	is("another finger in the report the first one left", end({ { 0, { { 0, { 100, 100 } } } }, { 20, { { 1, { 100, 100 } } } }, { 60, {} } }), "d-e");
 	Screen s; uint8_t small[8] = { 3 }, other[62] = { 2 };
 	is("a short report", std::to_string(ka_report(&s.f, small, sizeof small, 0, 1, 1)), "0");
@@ -197,6 +203,11 @@ static void taps()
 	is("a button near a field the helper had found", Tap{ HALF, with(at(true, true, true), [](ka_tap &t) { t.found = true; }), had }.run(), "hide");
 	is("the same field, but no answer this time", make(HALF, with(at(true, true, true), [](ka_tap &t) { t.found = true; }), had, -1, true).run(), "show 600");
 	is("a slow program", make(NATIVE, at(true), none, 0, false, 700).run(), "show 700");
+	ka_tap stale = at(true);
+	stale.field = true;
+	ka_focus empty = {};
+	is("stale answer after main queue stall", ka_show(&stale, &NATIVE, &empty, KA_LATE + 1) ? "show" : "ignore", "ignore");
+	is("field at the deadline", ka_show(&stale, &NATIVE, &empty, KA_LATE) ? "show" : "ignore", "show");
 	is("one that says no late", make(NATIVE, at(true, false), none, -1, false, 700).run(), "hide");
 	Tap silent = make(NATIVE, at(true), none, -1, true); silent.run(); is("no answer: asked again", std::to_string(silent.asked), "2");
 	is("suggestions in a window of their own", Tap{ PAGE, with(at(true, false), [](ka_tap &t) { t.kin = t.up = true; }), had }.run(), "stays");

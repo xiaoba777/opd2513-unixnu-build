@@ -53,11 +53,12 @@ static const double ka_steps[] = { 30, 60, 100, 160, 260, 420, KA_LAST };
 // ---------------------------------------- fingers ----------------------------------------
 // OPD2513 NativeHidInput Report 3: report id 3, then ten slots of six bytes (tip switch + touch valid, contact id, x, y, each
 // 0 to 32767 along the panel's own axes), then the contact count byte. This replaces the Y700 TouchScreenHid.h layout: report id 1
-// and eight slots. Only the tip-switch bit and the coordinates take part in the tap rule.
+// and eight slots. Track contact identity too: a report slot may be reused between samples.
 
 struct ka_fingers {
 	bool down, hard;	// hard: never a tap
 	int slot;
+	uint8_t contact;
 	double at, x, y;	// of the press: ms; 0 to 1
 	double far;		// points from it, the most
 };
@@ -90,13 +91,14 @@ static inline enum ka_touch ka_report(struct ka_fingers *f, const uint8_t *b, si
 		f->down = true;
 		f->hard = on > 1;
 		f->slot = slot;
+		f->contact = p[1];
 		f->at = ms;
 		f->x = x;
 		f->y = y;
 		f->far = 0;
 		return KA_DOWN;
 	}
-	if (on > 1 || slot != f->slot)
+	if (on > 1 || slot != f->slot || p[1] != f->contact)
 		f->hard = true;
 	f->far = fmax(f->far, hypot((x - f->x) * w, (y - f->y) * h));
 	return KA_NOTHING;
@@ -210,7 +212,8 @@ static inline const char *ka_show(const struct ka_tap *t, const struct ka_app *a
 {
 	const bool sure = ka_sure(a), none = sure && !ka_there(now), late = ms >= KA_LAST;
 
-	if (t->shell || t->gone || a->kind == KA_OFF)
+	// A delayed main queue can run an old helper reply before its timeout block.
+	if (ms > KA_LATE || t->shell || t->gone || a->kind == KA_OFF)
 		return NULL;
 	if (t->field)
 		return "a field under the finger";
