@@ -21,7 +21,9 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_aes_static_init(void) __asm__("__GLOBAL__sub_I_NativeAES.cpp");
 extern "C" void sheng_fp_publish_platform_properties(void);
 extern "C" char PE_builtin_boot_args[] =
-    "validation_disables=0x11040 baldur-gpu-need=1 "
+    "validation_disables=0x11040 baldur-gpu-need=1 baldur-gpu-active=1 "
+    // The 1000-byte command line has no room for it; 128 KiB loses the start of the boot.
+    "msgbuf=1048576 "
     // The Baldur hang recovery requires a restart deadline if the GPU cannot resume.
     "baldur-gpu-recover=1 baldur-gpu-restart=60 "
     "iceland-cpu-idle-ms=1000 iceland-cpu-dark=1 "
