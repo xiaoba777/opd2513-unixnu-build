@@ -41,6 +41,8 @@ constexpr char kBaseClassName[] = "IOAccelerator";
 constexpr char kGraphicsFamilyKext[] = "com.apple.iokit.IOGraphicsFamily";
 constexpr char kMetalPluginName[] = "TurnipMetal";
 constexpr char kMetalPluginClass[] = "TurnipMetalDevice";
+constexpr char kGlBundleName[] = "AppleMetalOpenGLRenderer";
+constexpr uint32_t kGpuCoreCount = 6u;
 constexpr uint32_t kQualcommVendorId = 0x5143u;
 constexpr uint32_t kAcceleratorWaitMs = 3150;
 
@@ -218,10 +220,14 @@ IOReturn A840TurnipAcceleratorPublish(GpuDevice *device, const GpuDeviceConfig &
             break;
         }
         if (!accelerator->setProperty("MetalPluginName", kMetalPluginName) ||
-            !accelerator->setProperty("MetalPluginClassName", kMetalPluginClass)) {
+            !accelerator->setProperty("MetalPluginClassName", kMetalPluginClass) ||
+            !accelerator->setProperty("IOGLBundleName", kGlBundleName) ||
+            !accelerator->setProperty("IOMatchCategory", kBaseClassName) ||
+            !accelerator->setProperty("IOClass", kOsClassName)) {
             result = kIOReturnNoMemory;
             break;
         }
+        (void)accelerator->setProperty("gpu-core-count", uint64_t(kGpuCoreCount), 32);
         const uint32_t vendor = kQualcommVendorId;
         if (OSData *data = OSData::withBytes(&vendor, sizeof vendor)) {
             (void)accelerator->setProperty("vendor-id", data);
