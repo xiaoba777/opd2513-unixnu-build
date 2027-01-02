@@ -214,9 +214,9 @@ def make_fixture(root: Path, board_info) -> dict:
 def test_profile_contract(tmp: Path) -> None:
     board = make_board(tmp / "valid")
     info = mod["load_board"](board)
-    assert len(info.args) == 61
+    assert len(info.args) == 62
     assert info.args_line == " ".join(info.args)
-    assert len(info.args_line.encode()) == 970
+    assert len(info.args_line.encode()) == 979
     for required in mod["Y700_REQUIRED_ARGS"]:
         assert required in info.args
     assert info.defconfig_name == "iceland_macos_defconfig"

@@ -162,6 +162,7 @@ kernel_args = [
   "no-lc=1",
   "ca-triple-buffer=1",
   "ca-free-wakeup=1",
+  "ci-mps=0",
   "vsync=120",
   "dpu-direct=1",
   "iceland-llcc=3",

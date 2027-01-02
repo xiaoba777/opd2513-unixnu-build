@@ -33,7 +33,6 @@ Y700_GPU_ARGS = [
     "baldur-gpu-irq=1",
 ]
 Y700_REMOVED_BASE_ARGS = {
-    "ci-mps=0",
     "msgbuf=1048576",
     "debug=0x14e",
     "opd2513-panic-reboot=1",
