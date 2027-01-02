@@ -18,6 +18,33 @@ runtime = runpy.run_path(str(source))
 stage = runtime['STAGE_SCRIPT']
 subprocess.run(['/bin/sh', '-n'], input=stage, text=True, check=True)
 
+# Exercise only stage_app in a sandbox, never the boot script's absolute paths.
+with tempfile.TemporaryDirectory() as td:
+    app = stage[stage.index('stage_app() {'):stage.index('\nstage_app "PadMonitor.app"')]
+    assert 'shasum' not in app and '/usr/bin/cmp -s' in app
+    app = app.replace('/private/var/ngpu/apps/', './new/').replace('/Applications/', './live/')
+    app = app.replace('/usr/bin/ditto', '/bin/cp -R')
+    assert 'dst="./live/$dst_name"' in app and 'src="./new/$src_name"' in app
+    def stage_once(script=app):
+        return subprocess.check_output(['/bin/sh', '-c', 'set -u\n' + script +
+            '\nstage_app Test.app "Demo App.app" Test'], cwd=td, text=True)
+    src = Path(td) / 'new/Test.app/Contents/MacOS/Test'
+    dst = Path(td) / 'live/Demo App.app/Contents/MacOS/Test'
+    src.parent.mkdir(parents=True)
+    (Path(td) / 'live').mkdir()
+    src.write_bytes(b'one')
+    src.chmod(0o755)
+    assert 'staged ' in stage_once() and dst.read_bytes() == b'one'
+    assert stage_once() == ''
+    src.write_bytes(b'two')  # Same size is not enough.
+    assert 'failed comparing' in stage_once(app.replace('/usr/bin/cmp', 'cmp_error').replace(
+        'stage_app() {', 'cmp_error() { return 2; }\nstage_app() {'))
+    assert dst.read_bytes() == b'one'
+    assert 'staged ' in stage_once() and dst.read_bytes() == b'two'
+    src.unlink()
+    assert stage_once() == '' and dst.read_bytes() == b'two'
+
+
 def must_reject(func, *args):
     try:
         func(*args)

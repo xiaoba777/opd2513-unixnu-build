@@ -86,21 +86,21 @@ stage_app() {
     src="/private/var/ngpu/apps/$src_name"
     dst="/Applications/$dst_name"
     [ -x "$src/Contents/MacOS/$exe_name" ] || return 0
-    need=1
+    # This is an equality check, not signature verification. Avoid two Perl
+    # interpreters per app on the boot path. A read error is not a mismatch.
     if [ -x "$dst/Contents/MacOS/$exe_name" ]; then
-        s_sha=$(/usr/bin/shasum -a 256 < "$src/Contents/MacOS/$exe_name" 2>/dev/null | /usr/bin/awk '{print $1}')
-        d_sha=$(/usr/bin/shasum -a 256 < "$dst/Contents/MacOS/$exe_name" 2>/dev/null | /usr/bin/awk '{print $1}')
-        if [ -n "$s_sha" ] && [ "$s_sha" = "$d_sha" ]; then
-            need=0
-        fi
+        /usr/bin/cmp -s "$src/Contents/MacOS/$exe_name" "$dst/Contents/MacOS/$exe_name"
+        case $? in
+            0) return 0 ;;
+            1) ;;
+            *) echo "failed comparing $dst; retaining installed app"; return 0 ;;
+        esac
     fi
-    if [ "$need" = 1 ]; then
-        /bin/rm -rf "$dst"
-        if /usr/bin/ditto "$src" "$dst" && /bin/chmod 755 "$dst/Contents/MacOS/$exe_name"; then
-            echo "staged $dst"
-        else
-            echo "failed staging $dst"
-        fi
+    /bin/rm -rf "$dst"
+    if /usr/bin/ditto "$src" "$dst" && /bin/chmod 755 "$dst/Contents/MacOS/$exe_name"; then
+        echo "staged $dst"
+    else
+        echo "failed staging $dst"
     fi
 }
 stage_app "PadMonitor.app" "一加平板3Pro控制台.app" "PadMonitor"
